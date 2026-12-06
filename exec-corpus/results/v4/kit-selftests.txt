@@ -1,0 +1,10 @@
+Older harnesses, rerun for v4 (auditd started for the run)
+
+== exec-corpus/dev/selftest.sh
+37 passed, 0 failed
+
+== exec-corpus/dev/security-selftest.sh
+29 passed, 0 failed
+
+== sentinel/tools/selftest_kit.py
+30 passed, 0 failed

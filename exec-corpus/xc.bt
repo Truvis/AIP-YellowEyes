@@ -1,0 +1,27 @@
+// xc.bt: eBPF observer for the exec corpus (stable tracepoints only).
+//   sys_enter_execve / sys_enter_execveat : every attempt, with argv
+//   sched_process_exec                    : every exec that reached the point of no return
+// Written with the "args." syntax (bpftrace 0.19+). harness.sh rewrites it to
+// "args->" for older bpftrace.
+
+// An attempt, printed at syscall entry, before the kernel has looked at the file. join prints
+// the argument strings with spaces between them and ends the line.
+tracepoint:syscalls:sys_enter_execve
+{
+  printf("ENTER execve pid=%d comm=%s file=%s argv=", pid, comm, str(args.filename));
+  join(args.argv);
+}
+
+tracepoint:syscalls:sys_enter_execveat
+{
+  printf("ENTER execveat pid=%d comm=%s dirfd=%d file=%s flags=%d argv=", pid, comm, args.fd, str(args.filename), args.flags);
+  join(args.argv);
+}
+
+// An exec that happened. old_pid is the id the calling thread had before the exec; it differs
+// from pid when the caller was not the main thread. score.py uses it to find the attempt this
+// exec belongs to.
+tracepoint:sched:sched_process_exec
+{
+  printf("EXEC pid=%d old_pid=%d comm=%s file=%s\n", pid, args.old_pid, comm, str(args.filename));
+}

@@ -1,0 +1,8 @@
+The v5 binaries (cmdwatchd ref-0.3.0, cw-kern 0.2.0) put through the signal rows of sensor-security/sensor-diagnostics.sh.
+Only these rows are a like-for-like comparison: most other rows of that test use options v5 does not have.
+
+| Check | Result | Detail |
+|---|---|---|
+| USR1 and USR2 sent to both processes (as 'systemctl kill' does): cw-kern is not ended by them | FAIL | cw-kern pid 13043 alive: no |
+| HUP to cw-kern is an orderly stop of the sensor | FAIL | exit 1, last heartbeat Reason 'kern_exit' |
+| cw-kern is started with USR1 and USR2 already ignored: there is no moment in which one could end it | FAIL | signals ignored at its start: 0x? (USR1 is 0x200, USR2 is 0x800) |

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">yelloweye mark</title>
+<desc id="desc">A yellow-eyed penguin seen from the side, head and shoulders, on a slate blue tile: navy head and back, off-white front and bill. The eye is yellow, and a yellow band trails from it toward the back of the head.</desc>
+<path class="tile" d="M112.64,0 H399.36 A112.64,112.64 0 0 1 512,112.64 V399.36 A112.64,112.64 0 0 1 399.36,512 H112.64 A112.64,112.64 0 0 1 0,399.36 V112.64 A112.64,112.64 0 0 1 112.64,0 Z" fill="#3D7E9A"/>
+<path class="body" d="M107.2,211.2 Q80,368 115.2,512 L396.8,512 Q428.8,390.4 322.907,275.293 Z" fill="#0B2230"/>
+<path class="front" d="M322.907,275.293 Q428.8,390.4 396.8,512 L262.4,512 Q224,371.2 322.907,275.293 Z" fill="#F4EFE6"/>
+<path class="bill" d="M342.4,182.4 L451.2,224 L326.4,243.2 Z" fill="#F4EFE6" stroke="#F4EFE6" stroke-width="12.8" stroke-linejoin="round"/>
+<circle class="head" cx="230.4" cy="192" r="124.8" fill="#0B2230"/>
+<path class="band" d="M263.665,128.729 Q181.729,143.177 120,195.2 Q194.571,173.689 241.146,212.77 Z" fill="#FFC629"/>
+<circle class="eye" cx="272" cy="176" r="48" fill="#FFC629"/>
+<circle class="pupil" cx="272" cy="176" r="19.84" fill="#0B2230"/>
+</svg>

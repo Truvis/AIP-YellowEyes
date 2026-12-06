@@ -1,0 +1,281 @@
+Fault injection, kit v9. Each tool plants one fault at a time and requires a test to notice.
+All of it ran on the renamed sources and binaries at /opt/yelloweye, kernel 6.18.44-fc-v1252. The lists of planted bugs are
+part of what was renamed: an entry names the text it replaces, and that text has the new names in it. The first
+section shows that every entry still finds its text.
+
+== exec-corpus/dev/mutations_apply.py (do the entries of the three lists still find their text in the sources?)
+230 of 230 planted-bug entries apply
+
+== sensor/tools/mutation_check.py (bugs planted in the daemon, unit tests as the oracle)
+PASS  baseline: the unmodified code passes
+PASS  DEL (0x7f) written raw into JSON: caught (--- FAIL: TestJSONString (0.00s))
+PASS  semicolons left in syslog payloads: caught (--- FAIL: TestJSONString (0.00s))
+PASS  invalid UTF-8 bytes dropped instead of shown: caught (--- FAIL: TestJSONString (0.00s))
+PASS  U+2028 line separator written raw: caught (--- FAIL: TestJSONString (0.00s))
+PASS  the fast path copies a quote unescaped: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  the fast path copies a semicolon into syslog: caught (--- FAIL: TestJSONString (0.00s))
+PASS  a semicolon kept in the syslog header host: caught (--- FAIL: TestSyslogFit (0.00s))
+PASS  syslog: the caller waits for the receiver: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (5.00s))
+PASS  syslog: a message dropped at a full queue is not counted: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (0.20s))
+PASS  syslog: never connects again after a failure: caught (--- FAIL: TestSyslogSinkReconnects (2.24s))
+PASS  syslog: a failed write is not counted: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (0.21s))
+PASS  syslog: Close does not let the receiver take the queue: caught (--- FAIL: TestSyslogSinkCloseDrains (0.50s))
+PASS  syslog: a datagram the host refused stays counted as sent: caught (--- FAIL: TestSyslogSinkUDPRefusal (0.21s))
+PASS  syslog: the UDP refusal rule applied to other transports: caught (--- FAIL: TestSyslogSinkReconnects (0.39s))
+PASS  syslog: a broken connection is not counted: caught (--- FAIL: TestSyslogSinkReconnects (2.92s))
+PASS  syslog: a queue of any length is accepted: caught (--- FAIL: TestSyslogSinkRejectsBadSettings (0.00s))
+PASS  heartbeat slips by a frame when the statistics frame is a moment early: caught (--- FAIL: TestHeartbeatDueWithSlack (0.00s))
+PASS  a heartbeat with every statistics frame: caught (--- FAIL: TestHeartbeatDueWithSlack (0.00s))
+PASS  files: one file per day instead of per hour: caught (--- FAIL: TestFileSinkRotatesByHour (0.00s))
+PASS  cleanup: the file being written can be removed: caught (--- FAIL: TestFileSinkCleanup (0.00s))
+PASS  cleanup: names that are not ten digits are removed: caught (--- FAIL: TestFileSinkCleanup (0.00s))
+PASS  cleanup: younger files are removed: caught (--- FAIL: TestFileSinkCleanup (0.00s))
+PASS  timestamps one month off: caught (--- FAIL: TestISOTime (0.00s))
+PASS  record field length not checked: caught (--- FAIL: TestParseRecordRejects (0.00s))
+PASS  record length not compared with the frame: caught (--- FAIL: TestParseRecordRejects (0.00s))
+PASS  path segment length not checked: caught (--- FAIL: TestPathDecode (0.00s))
+PASS  second occurrence of a field overrides the first: caught (--- FAIL: TestParseRecordRejects (0.00s))
+PASS  syslog size guard edits the shared event: caught (--- FAIL: TestSyslogFit (0.00s))
+PASS  syslog size guard skips the last resort: caught (--- FAIL: TestSyslogFit (0.00s))
+PASS  events lost in the buffer are not counted: caught (--- FAIL: TestFileSinkFullDisk (0.01s))
+PASS  events that did reach the file counted as lost: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+PASS  no fresh line after a torn one: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+PASS  the buffer is kept after a failed write and written again: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+PASS  a group-writable output directory is accepted: caught (--- FAIL: TestPrepareDirRefusesSharedDirectories (0.00s))
+PASS  a FIFO is accepted as the events file: caught (--- FAIL: TestPrepareDirRefusesSharedDirectories (0.00s))
+PASS  files on network filesystems are hashed: caught (--- FAIL: TestHasherSkips (0.00s))
+PASS  a file that changed size since exec is hashed: caught (--- FAIL: TestHasherSkips (0.00s))
+PASS  a handler panic kills the sensor: caught (--- FAIL: TestPanicIsContained (0.00s))
+PASS  ptrace target taken from the number the caller passed: caught (--- FAIL: TestKernelEventDetails (0.00s))
+PASS  a mismatched memfd is not flagged: caught (--- FAIL: TestKernelEventDetails (0.00s))
+PASS  empty command line left empty: caught (--- FAIL: TestArgvEdgeCases (0.00s))
+PASS  argv truncation not measured: caught (--- FAIL: TestArgvEdgeCases (0.00s))
+PASS  command lines not redacted: caught (--- FAIL: TestExecFileExitFlow (0.00s))
+PASS  chroot root not applied to absolute names: caught (--- FAIL: TestUserPath (0.00s))
+PASS  IPv4 addresses read from the wrong bytes: caught (--- FAIL: TestIPString (0.00s))
+PASS  a symlink target resolved as if it were a path: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+PASS  an O_TMPFILE create not marked: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+PASS  a result from a filtered process not marked: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+PASS  process cache grows without bound: caught (--- FAIL: TestCacheBound (0.00s))
+PASS  unaccounted records not reported: caught (--- FAIL: TestStatsFrame (0.00s))
+PASS  an unavailable counter reported as a huge loss: caught (--- FAIL: TestStatsFrame (0.00s))
+PASS  the needle pre-filter skips a rule it should run: caught (--- FAIL: TestHasAny (0.00s))
+PASS  log: the caller waits for stderr: caught (--- FAIL: TestLoggerNeverBlocks (3.01s))
+PASS  log: no limit on lines per second: caught (--- FAIL: TestLoggerRateCap (0.11s))
+PASS  log: the level is ignored: caught (--- FAIL: TestLoggerLevelsAndFormat (0.00s))
+PASS  log: no priority prefix for the journal: caught (--- FAIL: TestLoggerLevelsAndFormat (0.00s))
+PASS  log: dropped lines are never mentioned: caught (--- FAIL: TestLoggerNeverBlocks (0.11s))
+PASS  log: a failing stderr is not noticed: caught (--- FAIL: TestLoggerSurvivesBrokenStderr (0.01s))
+PASS  modules: running ones reported as missing: caught (--- FAIL: TestModuleLists (0.00s))
+PASS  event types of modules not asked for reported as missing: caught (--- FAIL: TestActionsMissing (0.00s))
+PASS  accepted connections attributed to the socket program: caught (--- FAIL: TestActionsMissing (0.00s))
+PASS  an event type left out of the table of what programs produce: caught (--- FAIL: TestActionsMissing (0.00s))
+PASS  a hello of any size is taken in: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  ye-kern's own lines are only shown at debug level: caught (--- FAIL: TestRelayStderr (3.01s))
+PASS  the snapshot mode is not recorded: caught (--- FAIL: TestDegradedIsReported (3.01s))
+PASS  the degraded warning does not name the event types: caught (--- FAIL: TestDegradedIsReported (3.00s))
+PASS  heartbeat: missing modules not reported: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  heartbeat: missing programs not reported: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  heartbeat: missing event types not reported: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  heartbeat: the loader's exit code is left out: caught (--- FAIL: TestLoaderFailureInHeartbeat (0.00s))
+PASS  heartbeat: every heartbeat claims a loader failure: caught (--- FAIL: TestLoaderFailureInHeartbeat (0.00s))
+PASS  heartbeat: the loader's own reason is replaced by the generic one: caught (--- FAIL: TestLoaderFailureInHeartbeat (0.00s))
+PASS  doctor: a 5.10 kernel passes for one that can run everything: caught (--- FAIL: TestDoctorFindings (0.21s))
+PASS  doctor: an output directory open to others is accepted: caught (--- FAIL: TestDoctorFindings (0.26s))
+PASS  doctor: a low descriptor limit goes unmentioned: caught (--- FAIL: TestDoctorFindings (0.24s))
+PASS  doctor: programs that cannot run are not turned into event types: caught (--- FAIL: TestDoctorDegradedNamesEventTypes (0.00s))
+PASS  doctor: old lines of a running sensor are taken for its answer: caught (--- FAIL: TestDoctorTestsTheRunningSensor (1.07s))
+PASS  doctor: loss in a running sensor's heartbeat is not a warning: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.46s))
+PASS  doctor: a degraded running sensor is not a warning: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.49s))
+PASS  doctor: a module the running sensor says is off is tested and failed: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.52s))
+PASS  doctor: a line that only mentions a heartbeat is taken for one: caught (--- FAIL: TestDoctorTestsTheRunningSensor (0.31s))
+PASS  doctor: what it prints from a heartbeat is not made plain: caught (--- FAIL: FuzzHeartbeatFinding (0.00s))
+PASS  doctor: a running sensor without files goes unmentioned: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.49s))
+PASS  hint: descriptor exhaustion is not recognized when wrapped: caught (--- FAIL: TestResourceHint (0.00s))
+PASS  hint: a denied output directory is called a missing parent: caught (--- FAIL: TestDirHint (0.00s))
+PASS  loader: the unpacked-kit exception also covers a file somewhere else: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: anyone's file next to yelloweyed is accepted: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: the unpacked-kit exception is gone: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: the account running the sensor may not own it: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: a group-writable ye-kern is accepted: caught (--- FAIL: TestCheckKernFile (0.00s))
+PASS  loader: a directory is taken for ye-kern: caught (--- FAIL: TestDoctorFindings (0.18s))
+PASS  loader: every directory counts as next to yelloweyed: caught (--- FAIL: TestBesideSelf (0.00s))
+PASS  loader: a link next to yelloweyed counts as a file there: caught (--- FAIL: TestBesideSelf (0.00s))
+PASS  doctor: a loader that is a directory gets the advice for a replaced file: caught (--- FAIL: TestDoctorFindings (0.19s))
+PASS  state dump: the watcher of an answered request speaks for the next one: caught (--- FAIL: TestStateDumpRequestsDoNotAnswerForEachOther (0.18s))
+PASS  syslog: the traditional header carries no host name on udp and tcp: caught (--- FAIL: TestSyslogHeaderFormats (0.00s))
+PASS  syslog: RFC 5424 is the header unless the traditional one is asked for: caught (--- FAIL: TestSyslogHeaderFormats (0.00s))
+PASS  syslog: rfc5424 is accepted for a unix socket: caught (--- FAIL: TestSyslogHeaderFormats (0.00s))
+PASS  syslog: an unknown header format is accepted: caught (--- FAIL: TestSyslogHeaderFormats (0.00s))
+PASS  syslog: a host name with other characters goes into the traditional header as it is: caught (--- FAIL: TestSyslogHeaderFormats (0.00s))
+PASS  the process stays dumpable: caught (--- FAIL: TestNoDump (0.00s))
+PASS  doctor: a short queue between journald and the syslog daemon goes unmentioned: caught (--- FAIL: TestDoctorJournaldSocket (0.05s))
+PASS  doctor: the queue warning for any value, systemd's included: caught (--- FAIL: TestDoctorJournaldSocket (0.06s))
+PASS  doctor: any unix socket is taken for journald's: caught (--- FAIL: TestDoctorJournaldSocket (0.04s))
+PASS  doctor: journald's socket is not recognised through the /dev/log link: caught (--- FAIL: TestDoctorJournaldSocket (0.04s))
+PASS  doctor: nothing said about journald when the target is its socket: caught (--- FAIL: TestDoctorJournaldSocket (0.05s))
+PASS  pidns: every namespace passes for the host's: caught (--- FAIL: TestPidNamespaceLink (0.00s))
+PASS  pidns: a link that is not a PID namespace link is read as one: caught (--- FAIL: TestPidNamespaceLink (0.00s))
+PASS  pidns: without a view every process is declared gone: caught (--- FAIL: TestProcViewAndCache (0.00s))
+PASS  pidns: a placeholder is named from /proc whatever the namespace: caught (--- FAIL: TestProcViewAndCache (0.00s))
+PASS  pidns: the sweep asks /proc whatever the namespace: caught (--- FAIL: TestProcViewAndCache (0.00s))
+PASS  pidns: the snapshot reads command lines from /proc whatever the namespace: caught (--- FAIL: TestSnapshotCommandLineComesFromTheView (0.00s))
+PASS  pidns: process id 0 passes for a proc filesystem's self: caught (--- FAIL: TestSelfIn (0.00s))
+PASS  pidns: a wrong assumption about the daemon's number stands until the round times out: caught (--- FAIL: TestSelfCheckLearnsTheKernelsPid (0.00s))
+PASS  pidns: a stranger's file of the same name is taken for the self-check's: caught (--- FAIL: TestSelfCheckLearnsTheKernelsPid (0.00s))
+PASS  pidns: a confirmed number is given up for a stranger's: caught (--- FAIL: TestSelfCheckLearnsTheKernelsPid (0.00s))
+PASS  pidns: lookups go on in a --procfs that is not the host's: caught (--- FAIL: TestSelfCheckLearnsTheKernelsPid (0.01s))
+PASS  pidns: lookups go on in /proc after the kernel said it is not the host's: caught (--- FAIL: TestSelfCheckLearnsTheKernelsPid (0.00s))
+PASS  pidns: the host's namespace is not recognised by the daemon's own number: caught (--- FAIL: TestSelfCheckLearnsTheKernelsPid (0.00s))
+PASS  pidns: the heartbeat does not say which PID namespace: caught (--- FAIL: TestSyslogSinkUDPRefusal (0.21s))
+PASS  pidns: the heartbeat always says lookups are on: caught (--- FAIL: TestHeartbeatSaysWhereItRuns (0.00s))
+PASS  log: the heartbeat does not count the log lines that did not get out: caught (--- FAIL: TestHeartbeatSaysWhereItRuns (0.00s))
+PASS  log: a failed write is not counted as a lost line: caught (--- FAIL: TestHeartbeatCountsLostLogLines (2.00s))
+PASS  log: the heartbeat never says that the log is broken: caught (--- FAIL: TestHeartbeatCountsLostLogLines (0.01s))
+PASS  log: a line dropped for a full queue is not counted as lost: caught (--- FAIL: TestHeartbeatCountsLostLogLines (0.01s))
+PASS  pidns doctor: the live test wants the doctor's number here: caught (--- FAIL: TestDoctorLiveTestInAPidNamespace (0.00s))
+PASS  pidns doctor: anybody's connection to the port passes: caught (--- FAIL: TestDoctorLiveTestInAPidNamespace (0.00s))
+PASS  pidns doctor: no event tells the kernel's number: caught (--- FAIL: TestDoctorLiveTestInAPidNamespace (0.00s))
+PASS  pidns doctor: a namespace of its own is reported as fine: caught (--- FAIL: TestDoctorPidNamespaceFindings (0.01s))
+PASS  pidns doctor: a measurement against the link is ignored: caught (--- FAIL: TestDoctorPidNamespaceFindings (0.02s))
+PASS  pidns doctor: a --procfs of another container is not noticed: caught (--- FAIL: TestDoctorPidNamespaceFindings (0.02s))
+PASS  pidns doctor: a directory without self passes for --procfs: caught (--- FAIL: TestDoctorPidNamespaceFindings (0.01s))
+
+132 of 132 planted bugs caught
+
+One line above differs from the line of kit v8 in more than a time. The bug "pidns: the heartbeat does not say
+which PID namespace" is reported as caught through TestSyslogSinkUDPRefusal, a test of the syslog output that
+the bug does not touch; in v8 the line names TestHeartbeatSaysWhereItRuns. The tool prints the first test that
+failed, so in that run the syslog test failed, and came first. The planted bug, run again by itself, is caught
+by the test written for it:
+
+== sensor/tools/mutation_check.py "the heartbeat does not say which pid namespace"
+PASS  baseline: the unmodified code passes
+PASS  pidns: the heartbeat does not say which PID namespace: caught (--- FAIL: TestHeartbeatSaysWhereItRuns (0.00s))
+
+1 of 1 planted bugs caught
+
+What the syslog test said when it failed in that run was not kept: the tool keeps the first line only. The
+test was repeated three ways, on the unchanged code:
+
+== go test -count=40 -run 'TestSyslogSinkUDPRefusal$' . (in sensor/daemon, nothing else running)
+ok  	yelloweye.local/sensor	8.376s
+40 runs, 0 failures
+
+== go test -count=120 -run 'TestSyslogSinkUDPRefusal$' -v . (while four busy loops compete for the machine's two CPUs)
+go test exit status 0
+runs that passed: 120
+runs that failed: 0
+runs skipped: 0
+
+== go test -count=2500 -failfast -run 'TestSyslogSinkUDPRefusal$' -v . (stopped after 15 minutes at the latest)
+go test exit status 1
+passed: 2006
+failed: 1
+    output_test.go:240: closed port: 11 of 40 datagrams counted as lost, 11 broken connections
+    output_test.go:247: 40 datagrams went to a closed port and 11 were counted as lost: the kernel's refusals were swallowed
+--- FAIL: TestSyslogSinkUDPRefusal (0.21s)
+FAIL
+FAIL	yelloweye.local/sensor	421.712s
+FAIL
+the number counted as lost in each run (of 40 sent to the closed port):
+    11 counted as lost: 1 run(s)
+    26 counted as lost: 1 run(s)
+    33 counted as lost: 1 run(s)
+    39 counted as lost: 2004 run(s)
+the kernel's ICMP counters after these runs (/proc/net/snmp), since this boot:
+    OutRateLimitGlobal 0
+    OutRateLimitHost 0
+    OutDestUnreachs 94771
+So the test failed once in 2,007 runs: it asks that at least 20 of the 40 refusals be counted, and one run counted
+11. The kernel sent an error message for every refused datagram and held none back by a rate limit (the two
+RateLimit counters are 0), so in the rare runs with a lower count the answers reached the sending socket late and
+several sends shared one, which is the effect the test's own comment describes when it takes half as the floor.
+
+== exec-corpus/dev/diagnostics_mutations.py strict sigusr --procfs "anyone's" "tracepoint with other" "eperm for faccessat2" "closed stderr" "exits with 2"
+   (bugs planted in the loader and the daemon, sensor-diagnostics.sh as the oracle; these words select 13 of the 63)
+PASS  baseline: the unmodified code passes
+PASS  --strict is ignored for programs: caught by 1 row(s), first: --strict and a program that cannot load: exit 12
+PASS  --strict is ignored for the snapshot: caught by 1 row(s), first: --strict and no startup snapshot: exit 12
+PASS  a tracepoint with other arguments counts as present: caught by 3 row(s), first: ye-kern --check-btf against a kernel whose socket-state tracepoint passes its ar
+PASS  a module-load tracepoint with other arguments is taken for a host without modules: caught by 1 row(s), first: ye-kern --self-test: the fallback decisions for kernels this host is not (5.8, 5
+PASS  ye-kern takes EPERM for faccessat2 as the answer, as the C library does: caught by 2 row(s), first: ye-kern --check with faccessat2 answered by EPERM: it finds the kernel's BTF all
+PASS  a closed stderr kills the daemon (SIGPIPE): caught by 1 row(s), first: stderr closed (EPIPE): the sensor keeps running and stops in order
+PASS  a mistake in the arguments exits with 2, like a crash: caught by 4 row(s), first: unknown module: named, exit 64 (a mistake in the arguments: not worth a restart)
+PASS  an unknown option exits with 2, as Go's flag package does by itself: caught by 1 row(s), first: an option that does not exist: exit 64 as well, not the 2 that Go's flag package
+PASS  a --procfs that is not the host's keeps being used: caught by 1 row(s), first: --procfs pointed at the namespace's own /proc: the first self-check notices, loo
+PASS  --procfs is accepted and ignored: caught by 2 row(s), first: the same with the host's /proc mounted and --procfs: the actor has its own name,
+PASS  anyone's ye-kern next to yelloweyed is started: caught by 2 row(s), first: another account's ye-kern next to root's yelloweyed: refused
+PASS  SIGUSR1 does nothing: caught by 3 row(s), first: USR1 prints the state
+PASS  SIGUSR2 does not change the level: caught by 1 row(s), first: USR2 switches debug logging on and off without a restart
+
+13 of 13 planted bugs caught
+
+== exec-corpus/dev/health_mutations.py (faults planted in the query models, health_score.py as the oracle)
+caught   gaps: range one short: FAIL  reportid-gaps: 37 scattered events removed [positive] reported 36
+caught   gaps: a duplicate counts as two ids: FAIL  reportid-gaps: 10 removed and 10 others delivered twice [variation] MissingEvents 0, DuplicateRows 0: du
+caught   gaps: sessions not kept apart: FAIL  reportid-gaps: two sessions of one host, holes in one [variation] [('0bd6ca02', 1731)]: ReportId restart
+caught   gaps: no slack at the window edges: FAIL  reportid-gaps: window ends between two events written out of time order [variation] ids 193 and 194 (mad
+caught   gaps: newest events not left out: FAIL  reportid-gaps: holes in the newest 15 minutes [negative] 1 row(s) 5 minutes after the last event (late a
+caught   locate: block starts one early: FAIL  reportid-gaps-locate: the removed block is located [positive] [(128, 205)], removed 129 to 205
+caught   silence: threshold inverted: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason no row (expected stop)
+caught   silence: decided on the sensor's clock: FAIL  sensor-silence: host clock set 20 hours ahead, then the daemon killed [variation] 0 row(s) 16 minutes af
+caught   integrity: windowed on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: the window is
+caught   integrity: scan limited to the lookback on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: the window is
+caught   silence: oldest heartbeat instead of newest: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason start (expected stop)
+caught   integrity: capacity loss treated as tampering: FAIL  sensor-integrity: one process floods file events [negative] 1 row(s) over 2112 events (1067 file creatio
+caught   integrity: ring theft not reported: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 921 records; reported
+caught   integrity: failed self-check not reported: FAIL  sensor-integrity: the sensor's own test events are held back [positive] 0 failed self-check(s) reported;
+caught   integrity: faked syscall not reported: FAIL  sensor-integrity: seccomp-faked syscalls, --verify-entry [positive] 0 syscall_skipped report(s) about []
+caught   integrity: severity of ring theft is Low: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 921 records; reported
+caught   integrity: process not carried: FAIL  sensor-integrity: descriptor swapped by a second thread [positive] 612 object_mismatch report(s) in 2 ro
+caught   loss: counts reports, not events: FAIL  sensor-loss: one process floods file events [positive] 2085 written + 1 reported lost = 2086; the proces
+caught   loss: rate limiting left out: FAIL  sensor-loss: one process floods file events [positive] 2085 written + 0 reported lost = 2085; the proces
+caught   rate-limited: wrong reason: FAIL  sensor-rate-limited: one process floods file events [positive] [('', None, [])], flooder pid 6456
+caught   health: ring theft needs no attention: FAIL  sensor-health: another process reads the ring buffer [positive] Attention 'self-check failed', Unaccount
+caught   health: failed self-check needs no attention: FAIL  sensor-health: the sensor's own test events are held back [positive] Attention '', SelfCheck file:FAILED
+caught   health: a sensor that runs degraded needs no attention: FAIL  sensor-health: a kernel program that cannot load (the syscall program, forced) [positive] Attention '...
+caught   health: degraded, but the event types are not named: FAIL  sensor-health: a kernel program that cannot load (the syscall program, forced) [positive] Attention 'run
+caught   health: a sensor in a PID namespace of its own needs no attention: FAIL  sensor-health: a sensor in a PID namespace of its own (a container started without the host's) [positive
+caught   health: a PID namespace of its own is reported even when the host's /proc is given: FAIL  sensor-health: the same with the host's /proc given to the sensor (--procfs) [variation] Attention 'runs
+caught   health: a broken log needs no attention: FAIL  sensor-health: a sensor whose own log is not being written (journald was stopped and started) [positive]
+caught   health: dropped log lines are taken for a broken log: FAIL  sensor-health: log lines were dropped earlier, the log works again [negative] Attention 'its own log is 
+caught   health: the snapshot mode of an older sensor is lost: FAIL  sensor-health: heartbeats of a sensor before ref-0.4.0 (no such fields) [variation] Attention '', Snapsh
+caught   silence: the loader's exit code is not carried: FAIL  sensor-silence: a sensor that could not start (--strict, a program missing) [positive] exit code 12; Las
+caught   silence: the loader's reason is not carried: FAIL  sensor-silence: a sensor that could not start (--strict, a program missing) [positive] exit code 12; Las
+caught   health: rate limiting raises attention: FAIL  sensor-health: one process floods file events [negative] Attention 'kernel dropped records', RateLimited
+caught   syslog: semicolon removal not modelled: FAIL  LinuxSensorEventsSyslog: the same event sent without the sensor's \u003b escaping [control] arrives chan
+caught   syslog parser: wrong process name: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 385 
+caught   syslog parser: numbers become strings: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 385 
+
+35 of 35 faults caught
+
+== exec-corpus/dev/telemetry_mutations.py (sensor output damaged, score_telemetry.py as the oracle; the output of a
+   second default run of telemetry/run.sh, made for this, which passed like the first)
+PASS  baseline: the untouched run passes
+PASS  every FileDeleted event missing: scorer reported 9 failure(s)
+PASS  a rename reports the wrong previous path: scorer reported 2 failure(s)
+PASS  one event written twice: scorer reported 2 failure(s)
+PASS  one event lost after it was numbered: scorer reported 2 failure(s)
+PASS  a delete logged for a file that was not deleted: scorer reported 3 failure(s)
+PASS  a secret left in a command line: scorer reported 3 failure(s)
+PASS  an event without its acting process: scorer reported 2 failure(s)
+PASS  a relative FolderPath: scorer reported 3 failure(s)
+PASS  a connection attributed to the wrong pid: scorer reported 2 failure(s)
+PASS  an accepted connection with the wrong remote port: scorer reported 2 failure(s)
+PASS  a wrong exit code: scorer reported 2 failure(s)
+PASS  a raw newline inside a file name: scorer reported 5 failure(s)
+PASS  a syslog message that differs from the file: scorer reported 1 failure(s)
+PASS  a syslog message missing: scorer reported 1 failure(s)
+PASS  a notice about a process that no act provoked: scorer reported 1 failure(s)
+PASS  a seccomp-faked delete logged without its SyscallFiltered mark: scorer reported 1 failure(s)
+PASS  a final heartbeat with a non-zero Unaccounted counter: scorer reported 2 failure(s)
+PASS  a raced create logged twice: scorer reported 2 failure(s)
+PASS  a mismatched memfd given a file name: scorer reported 2 failure(s)
+PASS  a hard link logged without HardLinkOf: scorer reported 2 failure(s)
+PASS  a heartbeat that calls an arriving event type missing: scorer reported 2 failure(s)
+PASS  a heartbeat that calls a working module missing: scorer reported 3 failure(s)
+PASS  a missing program that the heartbeat fields do not mention: scorer reported 12 failure(s)
+PASS  control: an event that closes a known gap is not a failure: scorer reported 0 failure(s)
+
+25 passed, 0 failed

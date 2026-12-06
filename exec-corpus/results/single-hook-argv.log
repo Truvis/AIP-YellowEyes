@@ -1,0 +1,6 @@
+Attaching 1 probe...
+EXEC pid=1998 ppid=1997 comm=mark-T09 file=/tmp/xc/bin/mark-T09 loginuid=4294967295 sessionid=4294967295 argv=mark-T09\x00MARK-T09\x00
+EXEC pid=1999 ppid=1974 comm=mark-T13 file=/tmp/xc/bin/mark-T13 loginuid=4294967295 sessionid=4294967295 argv=mark-T13\x00MARK-T13\x00
+EXEC pid=2000 ppid=1974 comm=memfd:mark-T14 file=/dev/fd/4 loginuid=4294967295 sessionid=4294967295 argv=mark-T14\x00MARK-T14\x00
+EXEC pid=2006 ppid=2001 comm=mark-T16 file=/tmp/xc/bin/mark-T16 loginuid=4294967295 sessionid=4294967295 argv=/tmp/xc/bin/mark-T16\x00MARK-T16\x00
+EXEC pid=2007 ppid=1974 comm=mark-T15 file=/tmp/xc/bin/mark-T15 loginuid=4294967295 sessionid=4294967295 argv=mark-T15\x00MARK-T15\x00

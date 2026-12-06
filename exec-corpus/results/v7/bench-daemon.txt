@@ -1,0 +1,24 @@
+go test -run '^$' -bench . -benchmem -benchtime 2s -count 3, final code (cmdwatchd ref-0.5.0), go1.24.7, 2 vCPUs
+v6 for comparison (results/v6/bench-daemon.txt): 1332 ns/op 118.6 inbytes/rec 689.9 outbytes/rec
+
+BenchmarkPipeline-2            	 1602792	      1546 ns/op	       118.6 inbytes/rec	       689.8 outbytes/rec	     230 B/op	       7 allocs/op
+BenchmarkPipeline-2            	 1662440	      1442 ns/op	       118.6 inbytes/rec	       689.8 outbytes/rec	     230 B/op	       7 allocs/op
+BenchmarkPipeline-2            	 1651807	      1450 ns/op	       118.6 inbytes/rec	       689.8 outbytes/rec	     230 B/op	       7 allocs/op
+BenchmarkRedactPrefilter-2     	  703342	      3651 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactPrefilter-2     	  656614	      3798 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactPrefilter-2     	  625898	      3775 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactNoPrefilter-2   	  124220	     20422 ns/op	     936 B/op	      20 allocs/op
+BenchmarkRedactNoPrefilter-2   	  129018	     20166 ns/op	     937 B/op	      20 allocs/op
+BenchmarkRedactNoPrefilter-2   	  123786	     20673 ns/op	     937 B/op	      20 allocs/op
+BenchmarkJSONString-2          	41538172	        64.62 ns/op	       0 B/op	       0 allocs/op
+BenchmarkJSONString-2          	41652700	        63.57 ns/op	       0 B/op	       0 allocs/op
+BenchmarkJSONString-2          	41082709	        66.92 ns/op	       0 B/op	       0 allocs/op
+ok  	cmdwatch.local/sensor	35.875s
+
+The same benchmark for kit v6's daemon and this one, back to back on the same machine, two rounds (2026-11-24, after the run above).
+The absolute numbers of the day are higher than in results/v6: the redaction code, which is byte-identical in both kits, measures
+3.7 to 4.1 us today against 3.0 to 3.2 us in v6's file. Compared on the same day, this daemon's event path is not slower than v6's.
+v6 BenchmarkPipeline-2 1699 ns/op; BenchmarkPipeline-2 1676 ns/op; BenchmarkRedactPrefilter-2 4077 ns/op; BenchmarkRedactPrefilter-2 4082 ns/op;
+v7 BenchmarkPipeline-2 1513 ns/op; BenchmarkPipeline-2 1548 ns/op; BenchmarkRedactPrefilter-2 3889 ns/op; BenchmarkRedactPrefilter-2 3762 ns/op;
+v6 BenchmarkPipeline-2 1631 ns/op; BenchmarkPipeline-2 1665 ns/op; BenchmarkRedactPrefilter-2 4014 ns/op; BenchmarkRedactPrefilter-2 3849 ns/op;
+v7 BenchmarkPipeline-2 1487 ns/op; BenchmarkPipeline-2 1592 ns/op; BenchmarkRedactPrefilter-2 3745 ns/op; BenchmarkRedactPrefilter-2 3937 ns/op;

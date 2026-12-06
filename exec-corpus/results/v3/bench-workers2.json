@@ -1,0 +1,294 @@
+{
+  "n": 10000,
+  "runs": 3,
+  "workers": 2,
+  "results": [
+    {
+      "observer": "no observer",
+      "runs": [
+        {
+          "elapsed": 4.8449,
+          "failed": 0,
+          "child_user": 7.8504,
+          "child_sys": 1.1718,
+          "self_user": 0.0008,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 9.320000000000022,
+          "captured": null,
+          "lost": null
+        },
+        {
+          "elapsed": 4.4463,
+          "failed": 0,
+          "child_user": 7.0288,
+          "child_sys": 0.9511,
+          "self_user": 0.0011,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 8.099999999999994,
+          "captured": null,
+          "lost": null
+        },
+        {
+          "elapsed": 4.6454,
+          "failed": 0,
+          "child_user": 7.729,
+          "child_sys": 1.1177,
+          "self_user": 0.001,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 9.139999999999986,
+          "captured": null,
+          "lost": null
+        }
+      ]
+    },
+    {
+      "observer": "auditd, execve rule, backlog_limit 64",
+      "runs": [
+        {
+          "elapsed": 5.7853,
+          "failed": 0,
+          "child_user": 7.6216,
+          "child_sys": 1.3598,
+          "self_user": 0.001,
+          "self_sys": 0.0,
+          "observer_cpu": 1.0799999999999998,
+          "busy": 10.640000000000015,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 5.9816,
+          "failed": 0,
+          "child_user": 8.1789,
+          "child_sys": 1.4262,
+          "self_user": 0.0011,
+          "self_sys": 0.0,
+          "observer_cpu": 0.9199999999999999,
+          "busy": 11.180000000000007,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 5.345,
+          "failed": 0,
+          "child_user": 7.5472,
+          "child_sys": 1.3177,
+          "self_user": 0.0012,
+          "self_sys": 0.0,
+          "observer_cpu": 1.0500000000000003,
+          "busy": 10.410000000000025,
+          "captured": 10000,
+          "lost": 0
+        }
+      ]
+    },
+    {
+      "observer": "auditd, execve rule, backlog_limit 8192",
+      "runs": [
+        {
+          "elapsed": 5.9509,
+          "failed": 0,
+          "child_user": 8.1074,
+          "child_sys": 1.4502,
+          "self_user": 0.0,
+          "self_sys": 0.0011,
+          "observer_cpu": 1.0999999999999996,
+          "busy": 11.170000000000016,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 5.5345,
+          "failed": 0,
+          "child_user": 7.9067,
+          "child_sys": 1.3403,
+          "self_user": 0.0011,
+          "self_sys": 0.0,
+          "observer_cpu": 1.0300000000000002,
+          "busy": 10.770000000000039,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 4.8393,
+          "failed": 0,
+          "child_user": 7.3722,
+          "child_sys": 1.1176,
+          "self_user": 0.0008,
+          "self_sys": 0.0,
+          "observer_cpu": 0.9299999999999997,
+          "busy": 9.610000000000014,
+          "captured": 10000,
+          "lost": 0
+        }
+      ]
+    },
+    {
+      "observer": "eBPF printf per exec (bpftrace, perf buffer)",
+      "runs": [
+        {
+          "elapsed": 4.966,
+          "failed": 0,
+          "child_user": 7.7956,
+          "child_sys": 1.2793,
+          "self_user": 0.0009,
+          "self_sys": 0.0006,
+          "observer_cpu": 0.22999999999999998,
+          "busy": 9.689999999999998,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 5.1049,
+          "failed": 0,
+          "child_user": 7.6964,
+          "child_sys": 1.2493,
+          "self_user": 0.0014,
+          "self_sys": 0.0,
+          "observer_cpu": 0.22999999999999998,
+          "busy": 9.660000000000025,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 4.8362,
+          "failed": 0,
+          "child_user": 7.9113,
+          "child_sys": 1.191,
+          "self_user": 0.0014,
+          "self_sys": 0.0,
+          "observer_cpu": 0.24,
+          "busy": 9.639999999999986,
+          "captured": 10000,
+          "lost": 0
+        }
+      ]
+    },
+    {
+      "observer": "eBPF in-kernel count only (bpftrace map)",
+      "runs": [
+        {
+          "elapsed": 4.5838,
+          "failed": 0,
+          "child_user": 7.2802,
+          "child_sys": 1.0413,
+          "self_user": 0.0011,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 8.54000000000002,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 4.7091,
+          "failed": 0,
+          "child_user": 7.4498,
+          "child_sys": 1.0587,
+          "self_user": 0.0012,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 8.779999999999973,
+          "captured": 10000,
+          "lost": 0
+        },
+        {
+          "elapsed": 4.4772,
+          "failed": 0,
+          "child_user": 7.4133,
+          "child_sys": 1.0447,
+          "self_user": 0.0,
+          "self_sys": 0.0014,
+          "observer_cpu": 0.009999999999999995,
+          "busy": 8.75,
+          "captured": 10000,
+          "lost": 0
+        }
+      ]
+    },
+    {
+      "observer": "snoopy via /etc/ld.so.preload",
+      "runs": [
+        {
+          "elapsed": 5.7577,
+          "failed": 0,
+          "child_user": 9.0323,
+          "child_sys": 1.802,
+          "self_user": 0.0013,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 11.360000000000014,
+          "captured": 10000,
+          "lost": null
+        },
+        {
+          "elapsed": 5.6101,
+          "failed": 0,
+          "child_user": 8.9459,
+          "child_sys": 1.7259,
+          "self_user": 0.0009,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 10.980000000000018,
+          "captured": 10000,
+          "lost": null
+        },
+        {
+          "elapsed": 5.8623,
+          "failed": 0,
+          "child_user": 8.977,
+          "child_sys": 1.7151,
+          "self_user": 0.0011,
+          "self_sys": 0.0,
+          "observer_cpu": 0.0,
+          "busy": 11.0,
+          "captured": 10000,
+          "lost": null
+        }
+      ]
+    },
+    {
+      "observer": "fixture sensor (bpftrace -> python -> JSONL)",
+      "runs": [
+        {
+          "elapsed": 5.6259,
+          "failed": 0,
+          "child_user": 7.7956,
+          "child_sys": 1.3462,
+          "self_user": 0.0011,
+          "self_sys": 0.0,
+          "observer_cpu": 1.61,
+          "busy": 11.04000000000002,
+          "captured": 10000,
+          "lost": null
+        },
+        {
+          "elapsed": 6.0078,
+          "failed": 0,
+          "child_user": 8.0364,
+          "child_sys": 1.4385,
+          "self_user": 0.0014,
+          "self_sys": 0.0,
+          "observer_cpu": 1.5499999999999998,
+          "busy": 11.550000000000011,
+          "captured": 10000,
+          "lost": null
+        },
+        {
+          "elapsed": 5.7991,
+          "failed": 0,
+          "child_user": 7.6987,
+          "child_sys": 1.3551,
+          "self_user": 0.0014,
+          "self_sys": 0.0,
+          "observer_cpu": 1.57,
+          "busy": 11.04000000000002,
+          "captured": 10000,
+          "lost": null
+        }
+      ]
+    }
+  ]
+}

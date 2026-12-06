@@ -1,0 +1,45 @@
+{
+  "location": "__LOCATION__",
+  "properties": {
+    "description": "Linux sensor Defender-profile JSON Lines from /var/log/yelloweye to LinuxSensorEvents_CL",
+    "streamDeclarations": {
+      "Custom-Json-LinuxSensorEvents": {
+        "columns": "__COLUMNS_FROM_TABLE_JSON__"
+      }
+    },
+    "dataSources": {
+      "logFiles": [
+        {
+          "streams": [
+            "Custom-Json-LinuxSensorEvents"
+          ],
+          "filePatterns": [
+            "/var/log/yelloweye/events-*.json"
+          ],
+          "format": "json",
+          "name": "yelloweyeDefenderProfile"
+        }
+      ]
+    },
+    "destinations": {
+      "logAnalytics": [
+        {
+          "workspaceResourceId": "__WORKSPACE_RESOURCE_ID__",
+          "name": "sentinelWorkspace"
+        }
+      ]
+    },
+    "dataFlows": [
+      {
+        "streams": [
+          "Custom-Json-LinuxSensorEvents"
+        ],
+        "destinations": [
+          "sentinelWorkspace"
+        ],
+        "transformKql": "source\n| extend ProcessCommandLine = replace(@'([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@]+:)[^@\\s/]+@', @'\\1[REDACTED]@', ProcessCommandLine), InitiatingProcessCommandLine = replace(@'([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@]+:)[^@\\s/]+@', @'\\1[REDACTED]@', InitiatingProcessCommandLine)\n| extend ProcessCommandLine = replace(@'(?i)(authorization:\\s*(?:bearer|basic|token|digest)\\s+)[^\\s''\"]+', @'\\1[REDACTED]', ProcessCommandLine), InitiatingProcessCommandLine = replace(@'(?i)(authorization:\\s*(?:bearer|basic|token|digest)\\s+)[^\\s''\"]+', @'\\1[REDACTED]', InitiatingProcessCommandLine)\n| extend ProcessCommandLine = replace(@'(?i)((?:^|\\s)--?(?:password|passwd|pass|pwd|secret|client[-_]secret|token|access[-_]token|auth[-_]token|api[-_]?key)(?:=|\\s+))[^\\s''\"]+', @'\\1[REDACTED]', ProcessCommandLine), InitiatingProcessCommandLine = replace(@'(?i)((?:^|\\s)--?(?:password|passwd|pass|pwd|secret|client[-_]secret|token|access[-_]token|auth[-_]token|api[-_]?key)(?:=|\\s+))[^\\s''\"]+', @'\\1[REDACTED]', InitiatingProcessCommandLine)\n| extend ProcessCommandLine = replace(@'(?i)\\b([a-z0-9_]*(?:password|passwd|secret|token|api_?key|access_key)[a-z0-9_]*=)[^\\s''\"]+', @'\\1[REDACTED]', ProcessCommandLine), InitiatingProcessCommandLine = replace(@'(?i)\\b([a-z0-9_]*(?:password|passwd|secret|token|api_?key|access_key)[a-z0-9_]*=)[^\\s''\"]+', @'\\1[REDACTED]', InitiatingProcessCommandLine)\n| extend ProcessCommandLine = iff(ProcessCommandLine contains @'curl', replace(@'((?:^|\\s)(?:-u|--user)\\s+[^:\\s''\"]+:)[^\\s''\"]+', @'\\1[REDACTED]', ProcessCommandLine), ProcessCommandLine), InitiatingProcessCommandLine = iff(InitiatingProcessCommandLine contains @'curl', replace(@'((?:^|\\s)(?:-u|--user)\\s+[^:\\s''\"]+:)[^\\s''\"]+', @'\\1[REDACTED]', InitiatingProcessCommandLine), InitiatingProcessCommandLine)\n| extend ProcessCommandLine = iff(ProcessCommandLine contains @'mysql', replace(@'((?:^|\\s)-p)[^\\s''\"-][^\\s''\"]*', @'\\1[REDACTED]', ProcessCommandLine), ProcessCommandLine), InitiatingProcessCommandLine = iff(InitiatingProcessCommandLine contains @'mysql', replace(@'((?:^|\\s)-p)[^\\s''\"-][^\\s''\"]*', @'\\1[REDACTED]', InitiatingProcessCommandLine), InitiatingProcessCommandLine)\n| extend ProcessCommandLine = iff(ProcessCommandLine contains @'sshpass', replace(@'(\\bsshpass\\s+-p\\s*)[^\\s''\"]+', @'\\1[REDACTED]', ProcessCommandLine), ProcessCommandLine), InitiatingProcessCommandLine = iff(InitiatingProcessCommandLine contains @'sshpass', replace(@'(\\bsshpass\\s+-p\\s*)[^\\s''\"]+', @'\\1[REDACTED]', InitiatingProcessCommandLine), InitiatingProcessCommandLine)\n| extend ProcessCommandLine = replace(@'\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}', @'[REDACTED-JWT]', ProcessCommandLine), InitiatingProcessCommandLine = replace(@'\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}', @'[REDACTED-JWT]', InitiatingProcessCommandLine)\n| extend ProcessCommandLine = replace(@'\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b', @'[REDACTED-AWS-KEY-ID]', ProcessCommandLine), InitiatingProcessCommandLine = replace(@'\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b', @'[REDACTED-AWS-KEY-ID]', InitiatingProcessCommandLine)\n| project-away FilePath",
+        "outputStream": "Custom-LinuxSensorEvents_CL"
+      }
+    ]
+  }
+}

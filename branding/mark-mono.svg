@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">yelloweye mark, one colour</title>
+<desc id="desc">A yellow-eyed penguin seen from the side, head and shoulders, in one colour: the eye and the band behind it are cut out of the head.</desc>
+<path class="mono-body" d="M107.2,211.2 Q80,368 115.2,512 L262.4,512 Q224,371.2 322.907,275.293 Z M322.907,275.293 Q428.8,390.4 396.8,512 L379.2,512 Q411.2,390.4 305.307,275.293 Z" fill="currentColor"/>
+<path class="mono-bill" d="M342.4,182.4 L451.2,224 L326.4,243.2 Z" fill="currentColor" stroke="currentColor" stroke-width="12.8" stroke-linejoin="round"/>
+<path class="mono-head" fill-rule="evenodd" d="M105.6,192 A124.8,124.8 0 1 0 355.2,192 A124.8,124.8 0 1 0 105.6,192 Z M263.665,128.729 Q181.729,143.177 120,195.2 Q194.571,173.689 241.146,212.77 A48,48 0 1 0 263.665,128.729 Z" fill="currentColor"/>
+<circle class="mono-pupil" cx="272" cy="176" r="19.84" fill="currentColor"/>
+</svg>

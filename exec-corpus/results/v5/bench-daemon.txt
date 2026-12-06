@@ -1,0 +1,16 @@
+go test -run '^$' -bench . -benchmem -benchtime 2s -count 3, final code (cmdwatchd ref-0.3.0), go1.24.7, 2 vCPUs
+v4 for comparison (REVIEW-V4.md section 1.2): pipeline 1.23 to 1.34 us per record and 7 allocations, redaction 2.9 to 3.1 us, JSON string 61 to 63 ns
+
+BenchmarkPipeline-2            	 1978702	      1230 ns/op	       118.6 inbytes/rec	       689.9 outbytes/rec	     230 B/op	       7 allocs/op
+BenchmarkPipeline-2            	 1903681	      1277 ns/op	       118.6 inbytes/rec	       689.9 outbytes/rec	     231 B/op	       7 allocs/op
+BenchmarkPipeline-2            	 1801150	      1306 ns/op	       118.6 inbytes/rec	       689.9 outbytes/rec	     230 B/op	       7 allocs/op
+BenchmarkRedactPrefilter-2     	  797052	      2976 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactPrefilter-2     	  810111	      3037 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactPrefilter-2     	  876699	      2876 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactNoPrefilter-2   	  162218	     15984 ns/op	     937 B/op	      20 allocs/op
+BenchmarkRedactNoPrefilter-2   	  149888	     14200 ns/op	     936 B/op	      20 allocs/op
+BenchmarkRedactNoPrefilter-2   	  178593	     14794 ns/op	     936 B/op	      20 allocs/op
+BenchmarkJSONString-2          	41630230	        58.04 ns/op	       0 B/op	       0 allocs/op
+BenchmarkJSONString-2          	41121144	        61.51 ns/op	       0 B/op	       0 allocs/op
+BenchmarkJSONString-2          	40429843	        68.19 ns/op	       0 B/op	       0 allocs/op
+ok  	cmdwatch.local/sensor	34.325s

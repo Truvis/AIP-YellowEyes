@@ -1,0 +1,16 @@
+exec-corpus/uring-check.sh, rerun for v8 (kernel 6.18.44-fc-v819)
+
+syscall open     -> 4
+syscall connect  -> 0
+io_uring openat  -> 5
+io_uring connect -> 0
+
+
+
+Operation                                      syscall-entry hook     TCP-stack tracepoint   fanotify (VFS)
+file create via open()                         seen                   n/a                    seen
+file create via io_uring OPENAT                MISSED                 n/a                    seen
+TCP connect via connect()                      seen                   seen                   n/a
+TCP connect via io_uring CONNECT               MISSED                 seen                   n/a
+
+(syscall-entry connects seen: 1 of 2; TCP-stack connects seen: 2 of 2)

@@ -1,0 +1,26 @@
+{
+  "description": "Event contract for the Defender-profile JSON Lines output. The sensor, validate_events.py and the KQL functions all follow this file. Columns and types come from table.json.",
+  "required_always": ["TimeGenerated", "DeviceName", "DeviceId", "SensorBootId", "SensorVersion", "ActionType", "ReportId"],
+  "required_by_action": {
+    "ProcessCreated": ["FileName", "FolderPath", "ProcessId", "ProcessCommandLine", "ProcessCreationTime", "ProcessUniqueId", "AccountName", "AccountUid", "InitiatingProcessId"],
+    "ProcessExited": ["ProcessId", "ProcessUniqueId"],
+    "FileCreated": ["FileName", "FolderPath", "InitiatingProcessId"],
+    "FileModified": ["FileName", "FolderPath", "InitiatingProcessId"],
+    "FileDeleted": ["FileName", "FolderPath", "InitiatingProcessId"],
+    "FileRenamed": ["FileName", "FolderPath", "PreviousFileName", "PreviousFolderPath", "InitiatingProcessId"],
+    "FileModeChanged": ["FileName", "FolderPath", "FileMode", "InitiatingProcessId"],
+    "ConnectionRequest": ["RemoteIP", "RemotePort", "LocalIP", "LocalPort", "Protocol", "InitiatingProcessId"],
+    "ConnectionSuccess": ["RemoteIP", "RemotePort", "LocalIP", "LocalPort", "Protocol", "InitiatingProcessId"],
+    "ConnectionFailed": ["RemoteIP", "RemotePort", "LocalIP", "LocalPort", "Protocol", "InitiatingProcessId"],
+    "InboundConnectionAccepted": ["RemoteIP", "RemotePort", "LocalIP", "LocalPort", "Protocol", "InitiatingProcessId"],
+    "ListeningConnectionCreated": ["LocalIP", "LocalPort", "Protocol", "InitiatingProcessId"],
+    "BpfProgramLoaded": ["InitiatingProcessId"],
+    "KernelModuleLoaded": ["InitiatingProcessId"],
+    "ProcessTraced": ["InitiatingProcessId"],
+    "MemfdCreated": ["InitiatingProcessId"],
+    "CredentialsChanged": ["InitiatingProcessId"],
+    "SensorHeartbeat": [],
+    "SensorDropped": ["AdditionalFields"]
+  },
+  "populated_by_agent": ["Computer", "FilePath"]
+}

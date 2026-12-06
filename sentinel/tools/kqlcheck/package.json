@@ -1,0 +1,9 @@
+{
+  "name": "linux-sensor-kqlcheck",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static parse and type check of the kit's KQL with Microsoft's Kusto.Language analyzer",
+  "main": "kqlcheck.js",
+  "scripts": { "check": "node kqlcheck.js" },
+  "dependencies": { "@kusto/language-service-next": "*" }
+}

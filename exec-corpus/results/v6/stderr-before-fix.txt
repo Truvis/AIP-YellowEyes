@@ -1,0 +1,9 @@
+The v5 daemon (ref-0.3.0, sha256 e2ccceed...) when it has a line to print (its syslog target does not exist) and nobody reads stderr.
+Run by a scratch script; the same two situations are part of sensor-security/sensor-diagnostics.sh for the current build.
+v5, stderr closed: alive after 4 s: False; events written in those 4 s: 0; exit: -13
+v5, stderr stalled: alive after 4 s: True; events written in those 4 s: 0; exit: -15
+exit -13 is SIGPIPE: the daemon was ended by its own log line. In the stalled case it never got as far as starting the loader.
+
+The same daemon started with SIGPIPE already ignored, as systemd starts a service (IgnoreSIGPIPE=yes is its default):
+control: a child started this way has SigIgn 0000000001001000 (SIGPIPE is 0x1000): ignored
+v5, stderr closed, SIGPIPE ignored at start: alive after 4 s: False; events written in those 4 s: 0; exit: -13

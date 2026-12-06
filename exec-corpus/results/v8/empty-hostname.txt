@@ -1,0 +1,107 @@
+A host whose name is the empty string (REVIEW-V8.md, section 4.1)
+
+Kit v8 binaries (sensor/bin) and sources, sandbox, kernel 6.18.44-fc-v880, 2026-11-24.
+
+What it shows:
+  1. With an empty host name the daemon runs, and every event it writes has ReportId 0 and no DeviceName.
+  2. With an empty host name and no machine id the daemon ends at its first heartbeat with a Go panic, exit
+     status 2, before it has written one event.
+  3. The number that should have gone into ReportId goes into the column after it. For most events that is a
+     text column, where it changes nothing. For the exit of a process the sensor has no record of it is
+     ProcessId, which then holds the event number (3 below) and not the process id (4242).
+
+== 1 and 2: the shipped daemon in namespaces of its own
+    unshare --uts --mount bash inner.sh sensor/bin/cmdwatchd DIR/a/events            (ended with SIGTERM after 4 s)
+    unshare --uts --mount bash inner.sh sensor/bin/cmdwatchd DIR/b/events EMPTYFILE  (ended by itself)
+inner.sh:
+    #!/usr/bin/env bash
+    # inner.sh BIN OUTDIR [EMPTYFILE]: runs inside a UTS and mount namespace of its own (scratch,
+    # REVIEW-V8 section 4.1). Sets the host name to the empty string, optionally hides
+    # /etc/machine-id behind an empty file, and becomes the daemon.
+    python3 -I -c 'import socket; socket.sethostname("")' || exit 99
+    if [ -n "${3:-}" ]; then mount --bind "$3" /etc/machine-id || exit 98; fi
+    exec "$1" --out-dir "$2" --heartbeat 1s
+
+Run a (empty host name; /etc/machine-id as the sandbox has it). The daemon's own messages:
+    cmdwatchd: started: cmdwatchd ref-0.5.0, cw-kern 0.3.2, Linux 6.18.44-fc-v880, modules process,file,network,kernel, snapshot full, output to files in DIR/a/events
+    cmdwatchd: stopped after 4s: 8 events written
+    exit status 0
+Its events. Shown are the action type, ReportId, whether DeviceName is there, and the name of the column that
+follows ReportId in the line (its value only if it is a number):
+      #   ActionType             ReportId  DeviceName  the column after ReportId
+      1   SensorHeartbeat        0         absent      AdditionalFields = (text, not shown)
+      2   FileCreated            0         absent      FileName = (text, not shown)
+      3   SensorHeartbeat        0         absent      AdditionalFields = (text, not shown)
+      4   SensorHeartbeat        0         absent      AdditionalFields = (text, not shown)
+      5   SensorHeartbeat        0         absent      AdditionalFields = (text, not shown)
+      6   ProcessExited          0         absent      FileName = (text, not shown)
+      7   SensorHeartbeat        0         absent      AdditionalFields = (text, not shown)
+      8   SensorHeartbeat        0         absent      AdditionalFields = (text, not shown)
+    position of ReportId in the line (counted from 0): [5]
+
+Run b (empty host name; an empty file mounted over /etc/machine-id, so the device id falls back to the host
+name). The daemon's own messages:
+    cmdwatchd: started: cmdwatchd ref-0.5.0, cw-kern 0.3.2, Linux 6.18.44-fc-v880, modules process,file,network,kernel, snapshot full, output to files in DIR/b/events
+    panic: runtime error: index out of range [6] with length 6
+
+    goroutine 1 [running, locked to thread]:
+    main.(*Sensor).emit(0xc000176a80?, 0xc000300000?, {0x3c0?, 0x0?, 0x77e0c0?})
+    	cmdwatch.local/sensor/sensor.go:182 +0x116
+    main.(*Sensor).heartbeat(0xc0000a3508, {0x5fa935, 0x5}, {0xc000115eb8?, 0x5d5840?, 0x77e0c0?})
+    	cmdwatch.local/sensor/health.go:230 +0xf4e
+    main.main()
+    	cmdwatch.local/sensor/main.go:528 +0x309b
+    exit status 2; DIR/b/events is empty
+
+== 3: a unit test added to a copy of sensor/daemon (not part of the kit)
+    cp -a sensor/daemon COPY ; (add zz_review_test.go) ; cd COPY
+    GOFLAGS=-mod=mod GOTOOLCHAIN=local CGO_ENABLED=0 go test -run TestReviewEmptyIdentity -v -count=1 .
+zz_review_test.go:
+    package main
+
+    import (
+    	"testing"
+    	"time"
+    )
+
+    // TestReviewEmptyIdentity is not part of the kit. It shows what happens to ReportId when the
+    // host name, or the host name and the device id, are empty strings (REVIEW-V8 section 4.1).
+    // Each case writes two heartbeats and then the exit of a process the sensor has no record of,
+    // an event whose first column of its own is the number ProcessId (4242 here).
+    func TestReviewEmptyIdentity(t *testing.T) {
+    	for _, tc := range []struct{ what, name, dev string }{
+    		{"A host name and device id present", "testhost", "dev"},
+    		{"B empty host name", "", "dev"},
+    		{"C empty host name and empty device id", "", ""},
+    	} {
+    		func() {
+    			defer func() {
+    				if r := recover(); r != nil {
+    					t.Logf("%s: panic: %v", tc.what, r)
+    				}
+    			}()
+    			s, c := testSensor(t)
+    			s.host.Name, s.host.DeviceID = tc.name, tc.dev
+    			s.heartbeat("start", s.started)
+    			s.heartbeat("interval", s.started.Add(time.Minute))
+    			feed(t, s, newRec(CW_K_EXIT, 0, 9e9, 4242, 6e9, 1000).u32(CW_F_EXIT, 0).bytes())
+    			for i, e := range c.events(t) {
+    				_, hasName := e["DeviceName"]
+    				t.Logf("%s: event %d %v: ReportId %v, DeviceName present: %v, ProcessId %v", tc.what, i+1, e["ActionType"], e["ReportId"], hasName, e["ProcessId"])
+    			}
+    		}()
+    	}
+    }
+
+Output:
+    === RUN   TestReviewEmptyIdentity
+        zz_review_test.go:31: A host name and device id present: event 1 SensorHeartbeat: ReportId 1, DeviceName present: true, ProcessId <nil>
+        zz_review_test.go:31: A host name and device id present: event 2 SensorHeartbeat: ReportId 2, DeviceName present: true, ProcessId <nil>
+        zz_review_test.go:31: A host name and device id present: event 3 ProcessExited: ReportId 3, DeviceName present: true, ProcessId 4242
+        zz_review_test.go:31: B empty host name: event 1 SensorHeartbeat: ReportId 0, DeviceName present: false, ProcessId <nil>
+        zz_review_test.go:31: B empty host name: event 2 SensorHeartbeat: ReportId 0, DeviceName present: false, ProcessId <nil>
+        zz_review_test.go:31: B empty host name: event 3 ProcessExited: ReportId 0, DeviceName present: false, ProcessId 3
+        zz_review_test.go:21: C empty host name and empty device id: panic: runtime error: index out of range [6] with length 6
+    --- PASS: TestReviewEmptyIdentity (0.00s)
+    PASS
+    ok  	cmdwatch.local/sensor	0.003s

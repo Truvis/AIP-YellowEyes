@@ -1,0 +1,15 @@
+// Defender-shaped view of Linux sensor network events (mirrors DeviceNetworkEvents column names).
+// TCP only. ConnectionSuccess and ConnectionFailed are outgoing connections and name the
+// process that started the connect. InboundConnectionAccepted is written when a process
+// accepts a connection, ListeningConnectionCreated when a socket starts to listen (it has no
+// remote columns). A failed connection has the reason in AdditionalFields (Error or Errno).
+// ConnectionRequest is one of Defender's action types and part of the table's contract. The
+// reference sensor does not write it.
+LinuxSensorEvents_CL
+| where ActionType in ("ConnectionRequest", "ConnectionSuccess", "ConnectionFailed", "InboundConnectionAccepted", "ListeningConnectionCreated")
+| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, RemoteIP, RemotePort, LocalIP, LocalPort,
+          Protocol, ContainerId,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessId,
+          InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
+          InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
+          LoginUid, LoginSessionId, AdditionalFields, SensorVersion, SensorBootId, ReportId

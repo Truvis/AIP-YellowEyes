@@ -1,0 +1,15 @@
+// uring.bt: syscall-entry observers vs. one below the syscall layer.
+// "args." syntax needs bpftrace 0.19+; uring-check.sh rewrites it for older versions.
+// The two probes at syscall entry. uring_ops does each operation twice: once with the plain
+// system call, which these probes see, and once through io_uring, where the kernel carries the
+// operation out without an openat or a connect system call being made.
+tracepoint:syscalls:sys_enter_openat /comm == "uring_ops"/
+{ printf("SYS_ENTER_OPENAT pid=%d file=%s\n", pid, str(args.filename)); }
+
+tracepoint:syscalls:sys_enter_connect /comm == "uring_ops"/
+{ printf("SYS_ENTER_CONNECT pid=%d\n", pid); }
+
+// TCP stack: fires however the connect was issued (newstate 2 = TCP_SYN_SENT)
+// 47011 is the port uring-check.sh gives uring_ops to listen on and to connect to.
+tracepoint:sock:inet_sock_set_state /args.dport == 47011 && args.newstate == 2/
+{ printf("INET_SOCK_SET_STATE SYN_SENT pid=%d comm=%s dport=%d\n", pid, comm, args.dport); }

@@ -1,0 +1,22 @@
+// argv_spoof.bt: exec-time identity vs event-time identity for the same process.
+// At exec: the arguments as the kernel set them up, read from the memory the process
+// descriptor points at (mm->arg_start to mm->arg_end). The process is remembered for the
+// probes below.
+tracepoint:sched:sched_process_exec /comm == "argv_spoof"/
+{
+  $mm = curtask->mm;
+  printf("EXEC pid=%d comm=%s argv=%r\n", pid, comm, buf(uptr($mm->arg_start), $mm->arg_end - $mm->arg_start));
+  @watch[pid] = 1;
+}
+// At a later open: the same memory read again, and comm. That is what a sensor does that looks
+// the command line up when an event happens. Opens of /proc/self and of the dynamic loader's
+// own files are left out.
+tracepoint:syscalls:sys_enter_openat /@watch[pid]/
+{
+  if (strncmp(str(args.filename), "/proc/self/", 11) != 0 && strncmp(str(args.filename), "/etc/ld.so", 10) != 0 && strncmp(str(args.filename), "/lib", 4) != 0) {
+    $mm = curtask->mm;
+    printf("OPEN pid=%d comm=%s argv_reread=%r file=%s\n", pid, comm, buf(uptr($mm->arg_start), $mm->arg_end - $mm->arg_start), str(args.filename));
+  }
+}
+// The entry is removed when the process exits.
+tracepoint:sched:sched_process_exit /@watch[pid]/ { delete(@watch[pid]); }

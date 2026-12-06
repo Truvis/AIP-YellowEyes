@@ -1,0 +1,58 @@
+What "SecureBits=noroot-locked" sets (REVIEW-V8.md, section 4.3)
+
+Sandbox, kernel 6.18.44-fc-v880, as root, 2026-11-24. setpriv (util-linux) sets the secure bits of a process
+with the same prctl call systemd uses, and names them as systemd does, with an underscore for the hyphen.
+
+What it shows: the word noroot-locked sets one bit, the lock. The lock alone leaves noroot off and makes it
+impossible to turn on (2). A root process under the lock alone keeps every capability across an exec; under
+noroot and its lock it keeps none (3). The unit in sensor/cmdwatchd.service has the lock alone.
+
+That systemd passes exactly the bits of the setting to the kernel is read from its source, not measured in a
+service: secure_bits_from_string() in src/shared/securebits-util.c maps "noroot-locked" to
+1 << SECURE_NOROOT_LOCKED and nothing else, and exec_invoke() in src/core/exec-invoke.c calls
+prctl(PR_SET_SECUREBITS, secure_bits) with the context's value (systemd v255:
+https://raw.githubusercontent.com/systemd/systemd/v255/src/shared/securebits-util.c and
+https://raw.githubusercontent.com/systemd/systemd/v255/src/core/exec-invoke.c).
+
+== Output
+    $ setpriv --version
+    setpriv from util-linux 2.39.3
+
+    1. The lock bit alone, which is what "SecureBits=noroot-locked" sets:
+    $ setpriv --securebits +noroot_locked setpriv --dump
+    Securebits: noroot_locked
+
+    2. With the lock bit set, noroot can no longer be turned on:
+    $ setpriv --securebits +noroot_locked setpriv --securebits +noroot true
+    setpriv: set process securebits failed: Operation not permitted
+    exit status 127
+
+    3. What a root process keeps across an exec: without secure bits, with the lock bit alone, with both bits:
+    $ grep -E ^Cap(Prm|Eff) /proc/self/status
+    CapPrm:	000001fffeffffff
+    CapEff:	000001fffeffffff
+    $ setpriv --securebits +noroot_locked grep -E ^Cap(Prm|Eff) /proc/self/status
+    CapPrm:	000001fffeffffff
+    CapEff:	000001fffeffffff
+    $ setpriv --securebits +noroot,+noroot_locked grep -E ^Cap(Prm|Eff) /proc/self/status
+    CapPrm:	0000000000000000
+    CapEff:	0000000000000000
+
+== securebits.sh
+    #!/usr/bin/env bash
+    # securebits.sh: what the words of systemd's SecureBits= setting do to a process (scratch,
+    # REVIEW-V8 section 4.3). Uses setpriv (util-linux), which sets the same bits by the same names
+    # with an underscore. Run as root. Reads /proc/self/status only.
+    run() { echo "\$ $*"; "$@"; local rc=$?; [ "$rc" = 0 ] || echo "exit status $rc"; }
+    run setpriv --version
+    echo
+    echo '1. The lock bit alone, which is what "SecureBits=noroot-locked" sets:'
+    run setpriv --securebits +noroot_locked setpriv --dump | grep -iE '^\$|securebits'
+    echo
+    echo '2. With the lock bit set, noroot can no longer be turned on:'
+    run setpriv --securebits +noroot_locked setpriv --securebits +noroot true
+    echo
+    echo '3. What a root process keeps across an exec: without secure bits, with the lock bit alone, with both bits:'
+    run grep -E '^Cap(Prm|Eff)' /proc/self/status
+    run setpriv --securebits +noroot_locked grep -E '^Cap(Prm|Eff)' /proc/self/status
+    run setpriv --securebits +noroot,+noroot_locked grep -E '^Cap(Prm|Eff)' /proc/self/status

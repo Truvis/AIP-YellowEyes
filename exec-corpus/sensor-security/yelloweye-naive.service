@@ -1,0 +1,12 @@
+# The unit most people write first, kept for comparison only. Do not deploy.
+[Unit]
+Description=yelloweye eBPF telemetry sensor (naive)
+
+# No User=, so the sensor would run as root with every capability, and nothing of the system
+# is closed to it. run.sh prints the exposure score of this unit next to the hardened one's.
+[Service]
+ExecStart=/usr/libexec/yelloweye/yelloweye --out /var/log/yelloweye --state /var/lib/yelloweye
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

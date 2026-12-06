@@ -1,0 +1,6 @@
+Five-minute soak (SEED=11 ROUNDS=6 SOAK=300), build before the version bump (same code paths):
+PASS chaos: 6 rounds: nothing left behind, output sound, goodbye written: seed 11; ways: {'hup': 1, 'int': 1, 'pause-term': 1, 'term-kern': 3}; 5 rounds got as far as the start heartbeat, 1 were ended before it
+PASS soak: open descriptors do not grow: cmdwatchd 9 to 9, cw-kern 26 to 26 over 105 samples
+PASS soak: memory does not grow under steady load: cmdwatchd RSS 7.0 MB early, 8.3 MB late, 8.3 MB after the load; cw-kern 28.7 MB early, 28.7 MB late
+PASS soak: the process cache shrinks again when the load stops: CacheSize 76 at start, 357 at most, 90 at the end; evictions 0
+PASS soak: nothing lost, every self-check passed: 32161 events; KernelDropped 0, Unaccounted 0, DecodeErrors 0, OutputErrors 0, self-checks passed 68, failed 0, rate limited 0

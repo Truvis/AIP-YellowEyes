@@ -1,0 +1,30 @@
+// Missing events. ReportId is a per-start sequence (one per SensorBootId), numbered after
+// filtering, so a hole in it is an event the sensor wrote that did not reach the table: lost
+// in transit, or removed from the file before the agent read it.
+// Exact (no dcount), and without a global sort: the id range of each session is taken from
+// the window, the ids seen are counted with 2 minutes of slack on both sides (ReportId order
+// and TimeGenerated order can differ by the reader's delay), and the difference is what is
+// missing. The newest 15 minutes are left out: events still on their way would look lost.
+// Not covered: events lost at the very end of a session leave no hole. sensor-silence.kql
+// covers a sensor that stops reporting.
+let start = ago(1d);
+let end = ago(15m);
+let slack = 2m;
+// sessions: the lowest and the highest id of every sensor session that shows in the window.
+let sessions = LinuxSensorEvents_CL
+    | where TimeGenerated between (start .. end)
+    | summarize FirstId = min(ReportId), LastId = max(ReportId) by DeviceName, SensorBootId;
+// How often each id was seen (Copies), in the window widened by the slack; then only the ids
+// inside the range of their session.
+LinuxSensorEvents_CL
+| where TimeGenerated between ((start - slack) .. (end + slack))
+| summarize Copies = count() by DeviceName, SensorBootId, ReportId
+| lookup kind=inner sessions on DeviceName, SensorBootId
+| where ReportId between (FirstId .. LastId)
+// Seen is the number of different ids. What the range has beyond that is missing.
+// DuplicateRows are rows that arrived more than once, which is not a loss.
+| summarize Seen = count(), DuplicateRows = sum(Copies) - count() by DeviceName, SensorBootId, FirstId, LastId
+| extend MissingEvents = (LastId - FirstId + 1) - Seen
+| where MissingEvents > 0
+| project DeviceName, SensorBootId, MissingEvents, FirstId, LastId, Seen, DuplicateRows
+| order by MissingEvents desc

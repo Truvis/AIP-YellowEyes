@@ -1,0 +1,16 @@
+# Keep every file of the kit byte for byte, in the repository and in every checkout.
+#
+# Why this file exists: the kit's claims are about bytes. sensor/install.sh compares the
+# binaries with sensor/bin/SHA256SUMS, exec-corpus/build.sh compares the prebuilt test programs
+# with exec-corpus/prebuilt/x86_64/SHA256SUMS, exec-corpus/results/ holds the evidence the
+# reviews quote, and a shell script runs only with LF line ends. Git on Windows is commonly set to rewrite line ends (core.autocrlf=true). A
+# checkout made that way would turn every script, source and result file of the working tree
+# into a different file, and the scripts would stop running where the tree is used from Linux.
+#
+# "-text" tells Git not to attempt any line-end conversion on commit or on checkout for the
+# paths it matches, and "*" matches every path in the kit. No file of the kit contains a
+# carriage return, so there is nothing a conversion could be wanted for.
+#
+# This file and .gitignore are there for keeping the kit in a Git repository. The tar archives
+# of kit v8 and earlier (linux-sensor-kit-v8.tar.gz) do not have them.
+* -text

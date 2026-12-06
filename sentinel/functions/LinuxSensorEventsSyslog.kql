@@ -1,0 +1,39 @@
+// params: lookback:timespan = 1d
+// The sensor's events when they arrive through syslog (--syslog) and the Syslog table: the same
+// columns and types as LinuxSensorEvents_CL. Generated from table.json by tools/gen_syslog_parser.py.
+// TimeGenerated is the sensor's event time, taken from the JSON. The Syslog table's own
+// TimeGenerated is when the collector handled the message, and only that column can limit the
+// scan, so lookback filters on it with 15 minutes of slack. Filter again on the event time
+// if the exact window matters.
+// The sensor writes \u003b for every semicolon, because Log Analytics removes semicolons from
+// syslog messages; parse_json restores them.
+Syslog
+| where TimeGenerated > ago(lookback + 15m)
+| where ProcessName == "yelloweye"
+| extend j = parse_json(SyslogMessage)
+| where isnotempty(j.ActionType)
+| project TimeGenerated = todatetime(j.TimeGenerated), Computer, FilePath = "", DeviceName = tostring(j.DeviceName),
+          DeviceId = tostring(j.DeviceId), SensorBootId = tostring(j.SensorBootId),
+          SensorVersion = tostring(j.SensorVersion), ActionType = tostring(j.ActionType),
+          ReportId = tolong(j.ReportId), FileName = tostring(j.FileName), FolderPath = tostring(j.FolderPath),
+          SHA256 = tostring(j.SHA256), FileSize = tolong(j.FileSize), FileMode = tostring(j.FileMode),
+          PreviousFileName = tostring(j.PreviousFileName), PreviousFolderPath = tostring(j.PreviousFolderPath),
+          ProcessId = tolong(j.ProcessId), ProcessCommandLine = tostring(j.ProcessCommandLine),
+          ProcessCreationTime = todatetime(j.ProcessCreationTime), ProcessUniqueId = tostring(j.ProcessUniqueId),
+          ProcessComm = tostring(j.ProcessComm), ExecPath = tostring(j.ExecPath),
+          ProcessCurrentDirectory = tostring(j.ProcessCurrentDirectory), ProcessTty = tostring(j.ProcessTty),
+          IsMemfdExec = tobool(j.IsMemfdExec), IsLoaderExec = tobool(j.IsLoaderExec),
+          AccountName = tostring(j.AccountName), AccountUid = tolong(j.AccountUid), LoginUid = tolong(j.LoginUid),
+          LoginSessionId = tolong(j.LoginSessionId), ContainerId = tostring(j.ContainerId),
+          InitiatingProcessFileName = tostring(j.InitiatingProcessFileName),
+          InitiatingProcessFolderPath = tostring(j.InitiatingProcessFolderPath),
+          InitiatingProcessId = tolong(j.InitiatingProcessId),
+          InitiatingProcessCommandLine = tostring(j.InitiatingProcessCommandLine),
+          InitiatingProcessCreationTime = todatetime(j.InitiatingProcessCreationTime),
+          InitiatingProcessUniqueId = tostring(j.InitiatingProcessUniqueId),
+          InitiatingProcessAccountName = tostring(j.InitiatingProcessAccountName),
+          InitiatingProcessParentId = tolong(j.InitiatingProcessParentId),
+          InitiatingProcessParentFileName = tostring(j.InitiatingProcessParentFileName),
+          RemoteIP = tostring(j.RemoteIP), RemotePort = toint(j.RemotePort), LocalIP = tostring(j.LocalIP),
+          LocalPort = toint(j.LocalPort), Protocol = tostring(j.Protocol),
+          AdditionalFields = tostring(j.AdditionalFields)

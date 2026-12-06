@@ -1,0 +1,100 @@
+# The drawings rendered a second time with CairoSVG 2.7.1 (Ubuntu package python3-cairosvg, Python 3.12.3),
+# an SVG program that shares no parsing code with librsvg 2.58.0, which rendered the bitmaps that ship.
+# 2026-12-05. The scripts behind this file were one-offs and are not part of this folder.
+#
+# 1. As an eye sees it. Each drawing was rendered at the size of its shipped bitmap; both renders were laid
+#    on a white page and on a black page and compared there. Differences are counted on a scale of 0 to
+#    255 per colour channel. Up to about 30 is what two programs give when each smooths the same outline in
+#    its own way.
+social-preview.png: on white: largest difference 11, pixels over 32: 0; on black: largest difference 11, pixels over 32: 0
+png/avatar-512.png: on white: largest difference 0, pixels over 32: 0; on black: largest difference 0, pixels over 32: 0
+png/logo-light.png: on white: largest difference 16, pixels over 32: 0; on black: largest difference 13, pixels over 32: 0
+png/logo-dark.png: on white: largest difference 16, pixels over 32: 0; on black: largest difference 13, pixels over 32: 0
+png/icon-16.png: on white: largest difference 16, pixels over 32: 0; on black: largest difference 12, pixels over 32: 0
+png/icon-32.png: on white: largest difference 13, pixels over 32: 0; on black: largest difference 13, pixels over 32: 0
+png/icon-48.png: on white: largest difference 19, pixels over 32: 0; on black: largest difference 19, pixels over 32: 0
+png/icon-64.png: on white: largest difference 15, pixels over 32: 0; on black: largest difference 12, pixels over 32: 0
+png/icon-128.png: on white: largest difference 29, pixels over 32: 0; on black: largest difference 29, pixels over 32: 0
+png/icon-256.png: on white: largest difference 19, pixels over 32: 0; on black: largest difference 16, pixels over 32: 0
+largest visible difference in any file: 29 of 255
+#
+# 2. The same comparison on the raw files, transparency included. The differences of 255 below are all on
+#    pixels that are transparent in both renders (opacity at most 8 of 255, one pixel at 4 against 11):
+#    there a file still stores colour values, which nobody sees and which the two programs fill differently.
+social-preview.png: 1280x640, largest channel difference 11, pixels differing by more than 32: 0 of 819200
+png/avatar-512.png: 512x512, largest channel difference 0, pixels differing by more than 32: 0 of 262144
+png/logo-light.png: 1896x480, largest channel difference 255, pixels differing by more than 32: 41 of 910080
+png/logo-dark.png: 1896x480, largest channel difference 255, pixels differing by more than 32: 41 of 910080
+png/icon-16.png: 16x16, largest channel difference 20, pixels differing by more than 32: 0 of 256
+png/icon-32.png: 32x32, largest channel difference 13, pixels differing by more than 32: 0 of 1024
+png/icon-48.png: 48x48, largest channel difference 19, pixels differing by more than 32: 0 of 2304
+png/icon-64.png: 64x64, largest channel difference 255, pixels differing by more than 32: 15 of 4096
+png/icon-128.png: 128x128, largest channel difference 128, pixels differing by more than 32: 25 of 16384
+png/icon-256.png: 256x256, largest channel difference 255, pixels differing by more than 32: 25 of 65536
+#
+# 3. The bitmap checks of check_logo.py, run on the CairoSVG renders in place of the shipped bitmaps.
+PASS  png.size            CairoSVG render of social-preview.svg at 1280 x 640: 1280 x 640 pixels
+PASS  png.matches-svg     CairoSVG render of social-preview.svg at 1280 x 640: social-preview.svg at 1 pixels to the unit
+PASS  png.bird            CairoSVG render of social-preview.svg at 1280 x 640: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of social-preview.svg at 1280 x 640: 2041 yellow pixels, all at the eye (the area predicts 2061)
+PASS  png.foot            CairoSVG render of social-preview.svg at 1280 x 640: the pixels of the squares read yelloweye
+PASS  png.size            CairoSVG render of png/sources/avatar-512.svg at 512 x 512: 512 x 512 pixels
+PASS  png.matches-svg     CairoSVG render of png/sources/avatar-512.svg at 512 x 512: png/sources/avatar-512.svg at 1 pixels to the unit
+PASS  png.bird            CairoSVG render of png/sources/avatar-512.svg at 512 x 512: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of png/sources/avatar-512.svg at 512 x 512: 9356 yellow pixels, all at the eye (the area predicts 9380)
+PASS  png.matches-svg     CairoSVG render of logo-light.svg at 1896 x 480: logo-light.svg at 3 pixels to the unit
+PASS  png.bird            CairoSVG render of logo-light.svg at 1896 x 480: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of logo-light.svg at 1896 x 480: 8211 yellow pixels, all at the eye (the area predicts 8244)
+PASS  png.matches-svg     CairoSVG render of logo-dark.svg at 1896 x 480: logo-dark.svg at 3 pixels to the unit
+PASS  png.bird            CairoSVG render of logo-dark.svg at 1896 x 480: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of logo-dark.svg at 1896 x 480: 8211 yellow pixels, all at the eye (the area predicts 8244)
+PASS  png.size            CairoSVG render of mark.svg at 16 x 16: 16 x 16 pixels
+PASS  png.matches-svg     CairoSVG render of mark.svg at 16 x 16: mark.svg at 0.03125 pixels to the unit
+PASS  png.bird            CairoSVG render of mark.svg at 16 x 16: the bird is where its drawing has it (14 places)
+PASS  png.yellow          CairoSVG render of mark.svg at 16 x 16: 10 yellow pixels, all at the eye (the area predicts 9)
+PASS  png.size            CairoSVG render of mark.svg at 32 x 32: 32 x 32 pixels
+PASS  png.matches-svg     CairoSVG render of mark.svg at 32 x 32: mark.svg at 0.0625 pixels to the unit
+PASS  png.bird            CairoSVG render of mark.svg at 32 x 32: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of mark.svg at 32 x 32: 39 yellow pixels, all at the eye (the area predicts 37)
+PASS  png.size            CairoSVG render of mark.svg at 48 x 48: 48 x 48 pixels
+PASS  png.matches-svg     CairoSVG render of mark.svg at 48 x 48: mark.svg at 0.09375 pixels to the unit
+PASS  png.bird            CairoSVG render of mark.svg at 48 x 48: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of mark.svg at 48 x 48: 89 yellow pixels, all at the eye (the area predicts 82)
+PASS  png.size            CairoSVG render of mark.svg at 64 x 64: 64 x 64 pixels
+PASS  png.matches-svg     CairoSVG render of mark.svg at 64 x 64: mark.svg at 0.125 pixels to the unit
+PASS  png.bird            CairoSVG render of mark.svg at 64 x 64: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of mark.svg at 64 x 64: 146 yellow pixels, all at the eye (the area predicts 147)
+PASS  png.size            CairoSVG render of mark.svg at 128 x 128: 128 x 128 pixels
+PASS  png.matches-svg     CairoSVG render of mark.svg at 128 x 128: mark.svg at 0.25 pixels to the unit
+PASS  png.bird            CairoSVG render of mark.svg at 128 x 128: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of mark.svg at 128 x 128: 579 yellow pixels, all at the eye (the area predicts 586)
+PASS  png.size            CairoSVG render of mark.svg at 256 x 256: 256 x 256 pixels
+PASS  png.matches-svg     CairoSVG render of mark.svg at 256 x 256: mark.svg at 0.5 pixels to the unit
+PASS  png.bird            CairoSVG render of mark.svg at 256 x 256: the bird is where its drawing has it (15 places)
+PASS  png.yellow          CairoSVG render of mark.svg at 256 x 256: 2338 yellow pixels, all at the eye (the area predicts 2345)
+39 passed, 0 failed
+#
+# 4. mark-mono.svg has no bitmap in the set. Both programs rendered it, the two renders were compared, and
+#    twelve places were read from each: solid where the bird is solid, clear where it is open.
+mark-mono.svg at 512 x 512, librsvg against CairoSVG: largest difference in opacity 27 of 255, pixels differing by more than 32: 0 of 262144
+the place on the line along the front: (12.12, 12.50) units
+librsvg 2.58.0: 12 of 12 places are solid or clear as designed
+CairoSVG 2.7.1: 12 of 12 places are solid or clear as designed
+#
+# 5. Why the tile is a path and not a rect with an rx attribute. A first run of this comparison, with the
+#    tile as a rect, gave 1062 differing pixels in each lockup, 120 of them away from every edge of the
+#    picture, all along the round corners of the tile. The cause is in CairoSVG: shapes.py, function rect,
+#    draws a round corner with rel_curve_to(c1, 0, rx, c2, rx, ry), where a quarter circle needs
+#    (rx, ry - c2) as the second control point. That curve lies up to 2.7 percent of the radius inside the
+#    quarter circle. The test below draws the same rounded square once as a rect and once as a path with
+#    arcs, 160 units wide, rendered at 480 pixels by both programs. librsvg draws the two alike; CairoSVG
+#    draws only the path as librsvg does. The pixel at (423, 14) lies 2.1 pixels inside the true corner,
+#    so it should be fully opaque (255).
+rect-rsvg.png vs rect-cairo.png : largest alpha difference 255, pixels differing by more than 32 in alpha: 708
+path-rsvg.png vs path-cairo.png : largest alpha difference 21, pixels differing by more than 32 in alpha: 0
+rect-rsvg.png vs path-rsvg.png : largest alpha difference 0, pixels differing by more than 32 in alpha: 0
+rect-cairo.png vs path-cairo.png : largest alpha difference 255, pixels differing by more than 32 in alpha: 712
+rect-rsvg.png alpha at (423, 14): 255
+rect-cairo.png alpha at (423, 14): 193
+path-rsvg.png alpha at (423, 14): 255
+path-cairo.png alpha at (423, 14): 255

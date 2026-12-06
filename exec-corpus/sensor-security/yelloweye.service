@@ -1,0 +1,84 @@
+# yelloweye.service: hardened unit for an eBPF telemetry sensor (template; adjust paths).
+# Not the unit the kit installs: that one is sensor/yelloweyed.service. This file is the design
+# that part 4 of run.sh scores next to yelloweye-naive.service, with
+# systemd-analyze security --offline=yes yelloweye.service. The installed unit has moved on
+# since this was written: it answers a filtered system call with ENOSYS, does not allow
+# perf_event_open, and has LimitCORE=0. Those changes were not carried back to this template.
+# Assumes the loader attaches with tp_btf/raw_tp/LSM programs (no tracefs) and does its startup
+# process snapshot with a BPF task iterator (no /proc/<pid> reads of other users' processes).
+[Unit]
+Description=yelloweye eBPF telemetry sensor
+Documentation=file:///usr/share/doc/yelloweye/README.md
+After=local-fs.target
+# Start early so the boot's processes are seen; ordering before network services is optional.
+DefaultDependencies=yes
+
+[Service]
+# notify: the unit counts as started when the sensor says READY=1, not when the process
+# exists. NotifyAccess=main: only the main process may say so. WatchdogSec: the sensor has to
+# report at least every 30 s, or systemd aborts it and starts it again.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/libexec/yelloweye/yelloweye --out /var/log/yelloweye --state /var/lib/yelloweye
+Restart=always
+RestartSec=1s
+WatchdogSec=30s
+# Identity: a dedicated system account; its primary group is the AMA reader group, so the
+# files it writes (UMask 0027 -> 0640) are readable by the agent and nobody else.
+User=yelloweye
+Group=yelloweye-logreaders
+UMask=0027
+LogsDirectory=yelloweye
+LogsDirectoryMode=0750
+StateDirectory=yelloweye
+StateDirectoryMode=0700
+# Privilege: exactly what loading and attaching tracing/LSM programs needs (Linux 5.8+).
+# CAP_BPF + CAP_PERFMON can still read all kernel memory through BPF, so treat the
+# account as highly privileged; what this removes is write and control power.
+AmbientCapabilities=CAP_BPF CAP_PERFMON
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+NoNewPrivileges=yes
+# This sets the lock bit only: it freezes the noroot flag in the state it has, which is off,
+# because noroot itself is not listed (systemd.exec(5), capabilities(7)).
+SecureBits=noroot-locked
+# Kernels before 5.11 charge BPF maps to RLIMIT_MEMLOCK; systemd raises it before dropping root.
+LimitMEMLOCK=infinity
+# Filesystem: read-only OS, no home directories, private /tmp and /dev.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Process visibility stays default: a sensor must be able to name every process.
+ProtectProc=default
+# ProcSubset stays default too: /proc/sys/kernel/random/boot_id feeds SensorBootId.
+# Kernel-facing surface: bpf and perf_event_open are outside @system-service (they live in
+# @privileged and @debug), so they are added explicitly. Nothing else from those sets.
+SystemCallFilter=@system-service bpf perf_event_open
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# AF_UNIX only: sd_notify and the journal. No sockets of any network family, no netlink.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateNetwork=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+DevicePolicy=closed
+# Resource guard rails: throttle rather than kill (a killed sensor is a blind sensor).
+MemoryHigh=384M
+CPUWeight=50
+OOMScoreAdjust=-900
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

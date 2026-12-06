@@ -1,0 +1,104 @@
+exec-corpus/sensor-security/run.sh, run again for v9 (the four parts; kernel 6.18.44-fc-v1252)
+
+## 1. TOCTOU: syscall-entry hook vs opened file (200000 opens, path flipped by a second thread)
+
+
+truth opens: phantom-SECRET00=120466 phantom-decoy000=79534 failed=0
+sys_enter hook recorded: SECRET00=136595 decoy000=63405
+opened-file view (fd -> struct file at sys_exit): SECRET00=120466 decoy000=79534
+mislabelled by the sys_enter hook: 78753 of 200000 (39.38%): SECRET00 opened but decoy recorded=31312, decoy opened but SECRET00 recorded=47441
+
+## 2. argv/comm spoofing after exec
+proc_cmdline_after=[kworker/u8:2-events_unbound]
+
+
+EXEC pid=4091 comm=argv_spoof argv=./argv_spoof spoof-marker --db-password=NotARealSecret123 
+OPEN pid=4091 comm=kworker/u8:2 argv_reread=[kworker/u8:2-events_unbound]                              file=spoof-marker
+
+## 3. Capabilities for a tracing program, and bpf_probe_write_user
+root (all capabilities)                      load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+root without CAP_SYS_ADMIN                   load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534 + CAP_BPF + CAP_PERFMON            load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534, yelloweye.service privilege model load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534 + CAP_BPF only                     load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+uid 65534 + CAP_PERFMON only                 load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+uid 65534, no capabilities                   load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+
+
+
+BPF_PROG_LOAD calls seen by a sys_enter/exit_bpf tracepoint observer (uid, comm, result):
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[0, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[0, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[0, bpftrace, ok]: 1
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+AUDIT_BPF check skipped: kernel audit not enabled with a daemon
+
+## 4. systemd unit exposure (systemd-analyze security --offline=yes; lower is better)
+  Overall exposure level for yelloweye-naive.service: 9.4 UNSAFE :-{
+  Overall exposure level for yelloweye.service: 1.0 OK :-)
+  systemd-analyze verify yelloweye.service: clean (ExecStart swapped for /usr/bin/true)
+
+kernel 6.18.44-fc-v1252; lockdown: securityfs not mounted; LSMs: 
+kernel.unprivileged_bpf_disabled=2 kernel.perf_event_paranoid=2
+
+A note on part 3. The observer's lines "@prog_load[...]" came out one by one, each with the count 1, where the
+file of kit v8 has one line for each kind with its count. The events are the same 22: added up, the lines above
+give the five counts of v8 (1, 2, 4, 4, 11). The observer is a bpftrace script that the rename did not touch,
+so the v8 kit's own run.sh was run on this machine as a control; its part 3 follows. It prints the lines the
+same way, so the difference comes with the machine (another build of the kernel than v8 ran on, bpftrace
+0.20.2), not with the rename.
+
+## 3. Capabilities for a tracing program, and bpf_probe_write_user
+root (all capabilities)                      load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+root without CAP_SYS_ADMIN                   load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534 + CAP_BPF + CAP_PERFMON            load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534, cmdwatch.service privilege model  load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534 + CAP_BPF only                     load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+uid 65534 + CAP_PERFMON only                 load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+uid 65534, no capabilities                   load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+
+
+
+BPF_PROG_LOAD calls seen by a sys_enter/exit_bpf tracepoint observer (uid, comm, result):
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[0, bpf_caps, failed]: 1
+  @prog_load[0, bpf_caps, failed]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[0, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[0, bpftrace, ok]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+  @prog_load[65534, bpf_caps, failed]: 1
+AUDIT_BPF check skipped: kernel audit not enabled with a daemon
+

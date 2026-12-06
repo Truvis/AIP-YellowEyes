@@ -1,0 +1,4 @@
+The Python model of sentinel/queries/sensor-rate-limited.kql (sentinel/tools/query_model.py) over the output of the
+swarm run of telemetry/stress.sh: 40 processes, each creating and deleting 300 files, sensor started with --rate 20 --burst 100.
+4144 events in the run; the query returns 40 rows, one per process: {'cw-acts': 40}
+first row: {'DeviceName': 'vm', 'InitiatingProcessId': 3351, 'InitiatingProcessFileName': 'cw-acts', 'InitiatingProcessAccountName': 'root', 'Times': 1, 'About': ['FileDeleted']}

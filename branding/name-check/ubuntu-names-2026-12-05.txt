@@ -1,0 +1,9 @@
+# Ubuntu 24.04 package names, asked on 2026-12-05 with apt-cache on a machine with the main, universe, restricted and multiverse lists.
+# 'no package' means apt-cache policy printed nothing for that exact name.
+yelloweye: no package
+yellow-eye: no package
+yelloweyed: no package
+hoiho: no package
+megadyptes: no package
+# packages with 'yelloweye' or 'hoiho' anywhere in the name:
+(end of list)

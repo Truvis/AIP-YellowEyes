@@ -1,0 +1,10 @@
+regression unhashable ActionType: CRASH TypeError
+regression 100k-deep nesting: CRASH RecursionError
+regression NaN literal: rejected
+regression Infinity literal: rejected
+regression duplicate key: rejected
+regression lone surrogate in a key: CRASH UnicodeEncodeError
+regression lone surrogate in a value: ACCEPTED
+test_record_never_raises: FAIL TypeError: unhashable type: 'list'
+test_stream_never_raises: FAIL TypeError: unhashable type: 'list'
+test_breaking_a_typed_column_is_caught: ok

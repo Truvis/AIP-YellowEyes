@@ -1,0 +1,32 @@
+Control for dev/binaries_compare.py: kit v7 against a build of the v8 sources in which two constants were
+changed, one in the loader (EX_DEGRADED = 3 became 4) and one in the daemon (canaryWait 5 s became 6 s).
+The comparison has to report both, and does. Exit status 1.
+
+The kernel programs were not changed and compare as in the real run. The loader differs outside the programs
+it carries. In the daemon the machine code differs, the sources no longer have the same tokens, and with the
+pairing of lines broken off at that token the line numbers behind it are unexplained. The two checks that
+still say ok are right to: changing a constant's value moved no table that the Go runtime unwinds stacks
+with, and the module description changed as it does for any build with these comments.
+
+cmdwatch.bpf.o
+  same  sections other than .BTF and .BTF.ext: 28 sections, 123909 bytes, of them 59008 bytes of instructions in 10 sections
+  same  .BTF types: 191 types
+  same  .BTF.ext function table: 21 functions in 10 sections
+  same  .BTF.ext CO-RE relocations: 431 relocations in 10 sections
+  same  .BTF.ext line table, numbers aside: 2688 records; the same instruction, file and code text in each; 2323 have another line or column number, 0 quote a line whose comment changed
+  the two objects differ in line numbers only
+cw-kern
+ok    cw-kern carries the kernel programs of its own kit, whole: found at byte 1789696 of the old loader and at byte 1789696 of the new one, 201056 and 201056 bytes
+DIFF  cw-kern, the kernel programs inside it aside: the same file: 2472240 bytes; 22 of 35 sections identical; bytes that differ: 1562407; in .rela.dyn, .rela.plt, .text, .rodata, .eh_frame_hdr, .eh_frame, .data.rel.ro, .dynamic, .got, .data, .note.stapsdt, .symtab
+cmdwatchd
+DIFF  cmdwatchd, the machine code (.text): DIFFERS
+DIFF  cmdwatchd, the sections that differ at all: .text, .rodata, .gopclntab, .noptrdata, .note.gnu.build-id, .note.go.buildid of 16; all others identical
+DIFF  the daemon's sources, old and new, token by token: 25 files, 6990 lines that hold code, each paired with the line it became; NOT THE SAME TOKENS: health.go: token 1742 differs
+DIFF  cmdwatchd, the line of every address (debug/gosym): 3933 functions, 119526 entries in the line table (6243 of them in the daemon's own files); the same file for every address; 6233 entries have another line, each the line its old line became in the new sources; UNEXPLAINED: cmdwatch.local/sensor/health.go line 278 is now line 314, the sources say None | cmdwatch.local/sensor/health.go line 280 is now line 316, the sources say None | cmdwatch.local/sensor/health.go line 280 is now line 316, the sources say None
+ok    cmdwatchd, .gopclntab decoded: all but the line numbers: 3933 functions, 466 files; the tables of function names, compile units and file names are byte-identical; every function has the same address, name, argument size, kind and flags, the same stack-pointer and file tables, the same 13930 pcdata tables (unsafe points, stack maps, inlining, live arguments) and the same 24850 funcdata references
+DIFF  cmdwatchd, .gopclntab decoded: the line of every address, the start line of every function: 115597 stretches of code with one file and one line each; the same file for every one; 180 functions have other line numbers and 174 another start line, each number the one its old line became in the new sources; UNEXPLAINED: main.(*Sensor).dumpState+1540: cmdwatch.local/sensor/health.go line 278 is now line 314, the sources say None | main.(*Sensor).dumpState+1574: cmdwatch.local/sensor/health.go line 280 is now line 316, the sources say None | main.(*Sensor).dumpState+1602: cmdwatch.local/sensor/health.go line 280 is now line 316, the sources say None
+DIFF  cmdwatchd, the read-only data (.rodata): 689153 bytes; 400 words differ, each the start line of one of the 10948 entries of the inline trees, old and new a pair of lines of the daemon's sources; UNEXPLAINED: 276 -> 312 at byte 2286892 of the file (inlined into main.(*Sensor).dumpState): not a pair of lines of the sources; 325 -> 361 at byte 2314804 of the file (inlined into main.(*Sensor).heartbeat): not a pair of lines of the sources; 276 -> 312 at byte 2314836 of the file (inlined into main.(*Sensor).heartbeat): not a pair of lines of the sources; 276 -> 312 at byte 2314996 of the file (inlined into main.(*Sensor).heartbeat): not a pair of lines of the sources
+ok    cmdwatchd, the initialized data (.noptrdata): 82017 bytes; 4 words differ, each a field of the runtime's module description that locates a part of .gopclntab, which grew by 32 bytes: pctab.len +40, pctab.cap +40, pclntable.ptr +32, ftab.ptr +32
+
+7 check(s) found another difference
+exit status: 1

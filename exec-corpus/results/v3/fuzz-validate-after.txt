@@ -1,0 +1,11 @@
+regression unhashable ActionType: rejected
+regression 100k-deep nesting: rejected
+regression NaN literal: rejected
+regression valid synthetic event (control): ACCEPTED
+regression Infinity literal: rejected
+regression duplicate key, otherwise valid: rejected
+regression lone surrogate in a key: rejected
+regression lone surrogate in a value: rejected
+test_record_never_raises: ok
+test_stream_never_raises: ok
+test_breaking_a_typed_column_is_caught: ok

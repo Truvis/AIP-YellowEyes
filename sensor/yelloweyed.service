@@ -1,0 +1,158 @@
+# yelloweyed.service: hardened unit for the kit's reference sensor.
+# Install:  sensor/install.sh   (copies the two binaries, creates the account and this unit)
+# Check:    systemd-analyze security yelloweyed.service ; systemd-analyze verify yelloweyed.service
+# Trouble:  /usr/local/lib/yelloweye/yelloweyed --doctor   (as root; sensor/TROUBLESHOOTING.md)
+[Unit]
+Description=yelloweye reference sensor (Linux telemetry for Sentinel)
+# Local file systems first: the sensor writes to /var/log. It waits for nothing else: it has
+# no network, and the log agent reads the files whenever it comes up.
+After=local-fs.target
+# Never give up restarting after a failure that may pass. By default systemd stops trying
+# after 5 starts within 10 seconds, and a sensor that stays down until someone notices is
+# worse than one that keeps trying.
+StartLimitIntervalSec=0
+
+[Service]
+# The sensor tells systemd itself when it is up (READY=1, sent once the kernel programs are
+# attached and the processes already running are known) and that it is alive (WATCHDOG=1).
+# Only the main process, yelloweyed, may send these.
+Type=notify
+NotifyAccess=main
+# By default the sensor starts with whatever this kernel can run and says in every heartbeat
+# what is missing (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). Add --strict to
+# make it refuse to start instead. --log-level debug (or SIGUSR2, below) for more in the journal.
+ExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye
+# Start it again, five seconds later, however it ended. The exceptions are the exit codes
+# listed below.
+Restart=always
+RestartSec=5s
+# Failures that trying again cannot change end the unit instead of looping every 5 seconds;
+# each leaves its reason in the journal, and 10 to 13 also in the last heartbeat of the events
+# file (KernExitCode, KernError). The codes are yelloweyed's own exit codes:
+#   64  a mistake in the arguments above
+#   10  not enough privilege to load BPF programs (the capabilities below did not arrive)
+#   11  the kernel has no BTF (/sys/kernel/btf/vmlinux)
+#   12  the kernel lacks something the sensor cannot do without, or --strict and something is missing
+#   13  the kernel's verifier rejected the process programs
+# Exit code 1 (out of descriptors or memory, an output directory that cannot be written, a
+# loader that died) is tried again. So is 2, which must never be on this list: it is what the
+# daemon exits with when it crashes or when the watchdog below aborts it. There is no
+# ExecStartPre= probe on purpose: this setting only looks at the main process
+# (systemd.service(5)).
+RestartPreventExitStatus=64 10 11 12 13
+# yelloweyed reports to the watchdog once a second, driven by a message from ye-kern. If either
+# process hangs or is stopped (SIGSTOP), systemd replaces the sensor after this long.
+WatchdogSec=30s
+# Diagnostics while it runs, without a restart (both end up in the journal):
+#   systemctl kill --kill-whom=main -s USR1 yelloweyed    print the state: counters, outputs, what is loaded
+#   systemctl kill --kill-whom=main -s USR2 yelloweyed    switch debug logging on, and off again
+# Without --kill-whom=main the signal goes to both processes; ye-kern ignores these two.
+
+# Identity: a dedicated account. Its primary group is the group the log agent (AMA) is in,
+# so the files it writes (UMask 0027 -> 0640) are readable by the agent and nobody else.
+User=yelloweye
+Group=yelloweye-logreaders
+UMask=0027
+# systemd creates /var/log/yelloweye for this account before the start, with this mode, and
+# keeps it writable inside the read-only file system that is set up further down.
+LogsDirectory=yelloweye
+LogsDirectoryMode=0750
+
+# Privilege: what loading and attaching tracing programs needs, nothing more. ye-kern gives
+# both up once the programs are attached; yelloweyed gives them up as soon as it has started
+# ye-kern. CAP_BPF + CAP_PERFMON can read all kernel memory through BPF while held, so the
+# account still deserves to be treated as privileged.
+AmbientCapabilities=CAP_BPF CAP_PERFMON
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+# The bounding set above limits what any process of the unit could ever hold to the same two
+# capabilities. NoNewPrivileges: no exec can add privileges (set-uid, file capabilities).
+# SecureBits=noroot-locked sets the lock on the kernel's noroot flag and not the flag itself
+# (that would be the separate word noroot): the flag stays off, and nothing in the unit can
+# change it. With the two lines above, a process of this unit cannot become uid 0 or gain a
+# capability through it in either case.
+NoNewPrivileges=yes
+SecureBits=noroot-locked
+# Kernels before 5.11 charge BPF maps to RLIMIT_MEMLOCK.
+LimitMEMLOCK=infinity
+# No core files: both processes hold command lines of other accounts' processes, in ye-kern
+# before secrets are removed. They also mark themselves non-dumpable when they start; this
+# line covers the moments before that and says so where an administrator looks.
+LimitCORE=0
+
+# Filesystem: read-only OS, no home directories, private /tmp and /dev.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# No writes to /proc/sys and /sys, no loading of kernel modules, no kernel log, no changes to
+# control groups, the clock or the host name. The sensor looks at the kernel through BPF and
+# needs none of these.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Process visibility stays default: the sensor looks processes up in /proc when it has no
+# record of them (and for the startup snapshot on kernels before 5.18).
+ProtectProc=default
+
+# Kernel-facing surface: bpf(2) is outside @system-service, so it is allowed by name.
+# A call outside the filter is answered with ENOSYS, "this kernel does not have it", which is
+# what the C library and the Go runtime expect when they try a newer system call before an
+# older one. What "@system-service" contains depends on the systemd version: before 247 it
+# lacks faccessat2, and with EPERM as the answer ye-kern could not find the kernel's BTF there.
+SystemCallFilter=@system-service bpf
+SystemCallErrorNumber=ENOSYS
+# Only the native system call table for the sensor's own processes. This is about what the
+# sensor may call, not about what it observes: 32-bit calls of other processes are reported.
+SystemCallArchitectures=native
+
+# No network at all. To send syslog to a collector (--syslog udp:... or tcp:...), use a
+# drop-in with PrivateNetwork=no, an empty IPAddressDeny= followed by IPAddressAllow= for the
+# collector's address (localhost for one on this host), and
+# RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6. TROUBLESHOOTING.md, section 6.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateNetwork=yes
+# The rest of the usual hardening: no new namespaces, no realtime scheduling, no creation of
+# set-uid or set-gid files, one execution domain, no memory that is writable and executable
+# at once, the account's System V IPC objects removed at stop, a keyring of its own, and no
+# device nodes beyond the standard pseudo devices.
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+DevicePolicy=closed
+
+# With --syslog unixgram:/dev/log the events pass through journald, and that road has limits
+# the sensor is not told about. journald keeps a copy of each event in the journal, under a
+# limit per service (RateLimitBurst=10000 per 30 s by default, scaled by the journal's free
+# space); the line below lifts it, an interval of 0 does not (systemd reads 0 as "not set").
+# What the syslog daemon gets depends on the distribution. Debian and Ubuntu: journald hands
+# each message on without waiting, through a queue of 512 messages (net.unix.max_dgram_qlen;
+# 10 where systemd could not raise it, as in some containers). RHEL: rsyslog reads the journal,
+# so it sees what the journal kept, and has a limit of its own (20,000 messages in 10 minutes).
+# For volume, give the syslog daemon a socket of its own and point --syslog there:
+# TROUBLESHOOTING.md, section 6.
+#LogRateLimitBurst=1000000000
+# The sensor never waits for the syslog receiver: a stalled or restarting journald or rsyslog
+# costs syslog messages (counted), not file output, and does not trip the watchdog.
+# /dev/log is reachable inside this unit's private /dev (tested under systemd 255).
+
+# Resource guard rails: throttle rather than kill (a killed sensor is a blind sensor).
+# MemoryHigh slows the unit down above 384 MiB instead of killing it. CPUWeight 50 is half
+# the default share when the CPUs are contended. OOMScoreAdjust makes the kernel's
+# out-of-memory killer pick nearly anything else first. TasksMax bounds the number of threads
+# and processes in the unit.
+MemoryHigh=384M
+CPUWeight=50
+OOMScoreAdjust=-900
+TasksMax=64
+
+[Install]
+# Once the unit is enabled it is started at boot with the normal multi-user system.
+WantedBy=multi-user.target

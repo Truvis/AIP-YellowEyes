@@ -1,0 +1,7 @@
+Built 2026-11-22 in the kit's sandbox (Ubuntu 24.04.5, gcc 13.3.0, glibc 2.39, go1.24.7, liburing 2.5-1build1).
+Not reproducible byte-for-byte across toolchains; FROM_SOURCE=1 ./build.sh builds your own.
+  launcher_static  gcc -O2 -static -s -o launcher_static src/launcher_static.c
+  launcher_musl    musl-gcc -O2 -static -s -o launcher_musl src/launcher_static.c   (musl 1.2.4-2)
+  goexec           cd src/goexec && GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o goexec .
+  uring_ops        gcc -O2 -static -s -o uring_ops src/uring_ops.c -luring
+  fan_watch        gcc -O2 -static -s -o fan_watch src/fan_watch.c

@@ -1,0 +1,13 @@
+Older harnesses and the kit self-test, rerun for v6 (auditd started for the first two, stopped afterwards)
+
+== exec-corpus/dev/selftest.sh
+37 passed, 0 failed
+
+== exec-corpus/dev/security-selftest.sh
+29 passed, 0 failed
+
+== sentinel/tools/selftest_kit.py
+30 passed, 0 failed
+
+== sentinel/tools/kqlcheck (Kusto language service)
+all KQL parses and type-checks against the kit schema

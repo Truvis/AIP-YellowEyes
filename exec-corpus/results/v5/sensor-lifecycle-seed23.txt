@@ -1,0 +1,6 @@
+sensor-security/sensor-lifecycle.sh with SEED=23 (40 rounds, 60 s soak), on the build before the last two fixes of this pass (cmdwatchd sha256 e8f1b427...).
+PASS chaos: 40 rounds: nothing left behind, output sound, goodbye written: seed 23; ways: {'hup': 4, 'int': 3, 'kill-daemon': 6, 'kill-kern': 6, 'pause-term': 9, 'term': 6, 'term-kern': 6}; 34 rounds got as far as the start heartbeat, 6 were ended before it
+PASS soak: open descriptors do not grow: cmdwatchd 9 to 9, cw-kern 26 to 26 over 25 samples
+PASS soak: memory does not grow under steady load: cmdwatchd RSS 5.6 MB early, 6.9 MB late, 7.1 MB after the load; cw-kern 28.7 MB early, 28.7 MB late
+PASS soak: the process cache shrinks again when the load stops: CacheSize 76 at start, 338 at most, 93 at the end; evictions 0
+PASS soak: nothing lost, every self-check passed: 6836 events; KernelDropped 0, Unaccounted 0, DecodeErrors 0, OutputErrors 0, self-checks passed 20, failed 0, rate limited 0

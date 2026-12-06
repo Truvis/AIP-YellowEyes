@@ -1,0 +1,107 @@
+exec-corpus/dev/comments_only_controls.py: does the comparison tell a comment from a change? (kit v8)
+The 48 controls are changed copies of real kit files. They are run on kit v7 and on kit v8, because the
+texts they change have to exist in both.
+
+== on kit v7
+PASS  sensor/daemon/proc.go: a comment line and a trailing comment added: comments only
+PASS  sensor/daemon/proc.go: a block comment added inside a function: comments only
+PASS  sensor/daemon/redact.go: a comment between //go:embed and its variable: comments only
+PASS  sensor/daemon/redact.go: the //go:embed directive removed: CHANGED
+PASS  sensor/daemon/redact.go: the //go:embed directive moved away from its variable: CHANGED
+PASS  sensor/daemon/race_on.go: the build constraint changed: CHANGED
+PASS  sensor/daemon/main.go: a number changed: CHANGED
+PASS  sensor/daemon/doctor.go: text inside a string literal changed: CHANGED
+PASS  sensor/daemon/main.go: a statement removed: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: comments added and one reworded: comments only
+PASS  sensor/bpf/cmdwatch.bpf.c: a constant changed: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: a section name changed: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: a comment line put into the middle of a multi-line macro, which ends the macro there: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: a comment inside a multi-line macro that keeps the continuation (flagged: the check is strict): CHANGED
+PASS  sensor/bpf/cw_abi.h: a comment on a constant reworded: comments only
+PASS  sensor/kern/cw-kern.c: a comment line added, a // comment added at a line end: comments only
+PASS  sensor/kern/cw-kern.c: text inside a string literal that looks like a comment: CHANGED
+PASS  sensor/kern/cw-kern.c: spacing inside a line changed: CHANGED
+PASS  sentinel/tools/query_model.py: comment lines and a trailing comment added: comments only
+PASS  sentinel/tools/query_model.py: a docstring changed: CHANGED
+PASS  sentinel/tools/query_model.py: a # inside a string changed: CHANGED
+PASS  sentinel/tools/query_model.py: the #! line changed: CHANGED
+PASS  sentinel/tools/redaction.py: an indentation changed: CHANGED
+PASS  sensor/install.sh: comment lines and a trailing comment added: comments only
+PASS  sensor/install.sh: a command changed: CHANGED
+PASS  sensor/install.sh: the #! line changed: CHANGED
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: a line inside a here document changed: CHANGED
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: a comment line added after a here string (<<<), which is not a here document: comments only
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: a comment line added outside any here document: comments only
+PASS  sensor/install.sh: a comment line put directly behind a command, where no comment or blank line was: comments only
+PASS  sensor/install.sh: a comment line put between two patterns of a case: comments only
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: an empty line added inside a here document: CHANGED
+PASS  sensor/install.sh: an empty line added inside a string that spans lines: CHANGED
+PASS  sensor/install.sh: a word of a command quoted differently: CHANGED
+PASS  sentinel/functions/LinuxSensorEventsSyslog.kql: comment lines added: comments only
+PASS  sentinel/functions/LinuxSensorEventsSyslog.kql: the // params: line changed: CHANGED
+PASS  sentinel/functions/LinuxSensorEventsSyslog.kql: text inside a string changed: CHANGED
+PASS  sentinel/queries/sensor-health.kql: a line of the query changed: CHANGED
+PASS  sentinel/queries/sensor-health.kql: a comment line reworded: comments only
+PASS  sensor/cmdwatchd.service: a comment added: comments only
+PASS  sensor/cmdwatchd.service: a setting changed: CHANGED
+PASS  exec-corpus/xc.bt: a comment added: comments only
+PASS  exec-corpus/xc.bt: a probe changed: CHANGED
+PASS  sentinel/tools/kqlcheck/kqlcheck.js: comments added: comments only
+PASS  sentinel/tools/kqlcheck/kqlcheck.js: a regular expression changed: CHANGED
+PASS  sentinel/table.json: a file without comments changed: CHANGED
+PASS  sensor/daemon/redact_rules.json: a generated data file changed: CHANGED
+PASS  exec-corpus/results/v7/README.md: a result of an earlier version changed: CHANGED
+all of 48 controls behave: 17 comment changes accepted, 31 other changes flagged
+exit status: 0
+
+== on kit v8
+PASS  sensor/daemon/proc.go: a comment line and a trailing comment added: comments only
+PASS  sensor/daemon/proc.go: a block comment added inside a function: comments only
+PASS  sensor/daemon/redact.go: a comment between //go:embed and its variable: comments only
+PASS  sensor/daemon/redact.go: the //go:embed directive removed: CHANGED
+PASS  sensor/daemon/redact.go: the //go:embed directive moved away from its variable: CHANGED
+PASS  sensor/daemon/race_on.go: the build constraint changed: CHANGED
+PASS  sensor/daemon/main.go: a number changed: CHANGED
+PASS  sensor/daemon/doctor.go: text inside a string literal changed: CHANGED
+PASS  sensor/daemon/main.go: a statement removed: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: comments added and one reworded: comments only
+PASS  sensor/bpf/cmdwatch.bpf.c: a constant changed: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: a section name changed: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: a comment line put into the middle of a multi-line macro, which ends the macro there: CHANGED
+PASS  sensor/bpf/cmdwatch.bpf.c: a comment inside a multi-line macro that keeps the continuation (flagged: the check is strict): CHANGED
+PASS  sensor/bpf/cw_abi.h: a comment on a constant reworded: comments only
+PASS  sensor/kern/cw-kern.c: a comment line added, a // comment added at a line end: comments only
+PASS  sensor/kern/cw-kern.c: text inside a string literal that looks like a comment: CHANGED
+PASS  sensor/kern/cw-kern.c: spacing inside a line changed: CHANGED
+PASS  sentinel/tools/query_model.py: comment lines and a trailing comment added: comments only
+PASS  sentinel/tools/query_model.py: a docstring changed: CHANGED
+PASS  sentinel/tools/query_model.py: a # inside a string changed: CHANGED
+PASS  sentinel/tools/query_model.py: the #! line changed: CHANGED
+PASS  sentinel/tools/redaction.py: an indentation changed: CHANGED
+PASS  sensor/install.sh: comment lines and a trailing comment added: comments only
+PASS  sensor/install.sh: a command changed: CHANGED
+PASS  sensor/install.sh: the #! line changed: CHANGED
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: a line inside a here document changed: CHANGED
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: a comment line added after a here string (<<<), which is not a here document: comments only
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: a comment line added outside any here document: comments only
+PASS  sensor/install.sh: a comment line put directly behind a command, where no comment or blank line was: comments only
+PASS  sensor/install.sh: a comment line put between two patterns of a case: comments only
+PASS  exec-corpus/sensor-security/sensor-systemd.sh: an empty line added inside a here document: CHANGED
+PASS  sensor/install.sh: an empty line added inside a string that spans lines: CHANGED
+PASS  sensor/install.sh: a word of a command quoted differently: CHANGED
+PASS  sentinel/functions/LinuxSensorEventsSyslog.kql: comment lines added: comments only
+PASS  sentinel/functions/LinuxSensorEventsSyslog.kql: the // params: line changed: CHANGED
+PASS  sentinel/functions/LinuxSensorEventsSyslog.kql: text inside a string changed: CHANGED
+PASS  sentinel/queries/sensor-health.kql: a line of the query changed: CHANGED
+PASS  sentinel/queries/sensor-health.kql: a comment line reworded: comments only
+PASS  sensor/cmdwatchd.service: a comment added: comments only
+PASS  sensor/cmdwatchd.service: a setting changed: CHANGED
+PASS  exec-corpus/xc.bt: a comment added: comments only
+PASS  exec-corpus/xc.bt: a probe changed: CHANGED
+PASS  sentinel/tools/kqlcheck/kqlcheck.js: comments added: comments only
+PASS  sentinel/tools/kqlcheck/kqlcheck.js: a regular expression changed: CHANGED
+PASS  sentinel/table.json: a file without comments changed: CHANGED
+PASS  sensor/daemon/redact_rules.json: a generated data file changed: CHANGED
+PASS  exec-corpus/results/v7/README.md: a result of an earlier version changed: CHANGED
+all of 48 controls behave: 17 comment changes accepted, 31 other changes flagged
+exit status: 0

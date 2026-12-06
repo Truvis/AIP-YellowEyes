@@ -1,0 +1,64 @@
+The four benchmarks with a small load, run again for v9 (kernel 6.18.44-fc-v1252, 2 CPUs)
+
+These runs show that the benchmark programs still run from start to end: the two that start the sensor with the
+renamed binaries, the two that do not as they were. They are far too short to measure anything, and no number
+here replaces one in ../v4 or ../v7.
+
+== bench/syscall-tax.py --bin sensor/bin --passes 2 --n 300000
+== bench/sensorbench.py --bin sensor/bin --rounds 1 --scale 0.05 --workloads null,create,exec --only "all modules (default)" --progstat --out OUT --label smoke
+(the output of the first, an empty line, the output of the second)
+pass 1/2: no sensor=112.4  process only=94.2  all modules=121.6  all modules + --verify-entry=177.5
+pass 2/2: no sensor=101.2  process only=95.6  all modules=108.4  all modules + --verify-entry=124.0
+# Syscall tax (syscall-tax)
+
+Kernel 6.18.44-fc-v1252, 2 CPUs, 2 interleaved passes of 300,000 calls, pinned to one CPU. `null` is getpid(); `read` is a 1-byte read of /dev/zero.
+
+| Workload | Configuration | min ns/call | median | max | added (min vs min) | added (median of per-pass differences, with quartiles) |
+|---|---|---|---|---|---|---|
+| null | no sensor | 101.2 | 112.4 | 112.4 | +0.0 ns | +0.0 ns (+0.0 to +0.0) |
+| null | process only | 94.2 | 95.6 | 95.6 | -7.0 ns | -5.6 ns (-18.2 to -5.6) |
+| null | all modules | 108.4 | 121.6 | 121.6 | +7.2 ns | +9.2 ns (+7.2 to +9.2) |
+| null | all modules + --verify-entry | 124.0 | 177.5 | 177.5 | +22.8 ns | +65.1 ns (+22.8 to +65.1) |
+| read | no sensor | 146.5 | 162.0 | 162.0 | +0.0 ns | +0.0 ns (+0.0 to +0.0) |
+| read | process only | 170.5 | 187.9 | 187.9 | +24.0 ns | +41.4 ns (+8.5 to +41.4) |
+| read | all modules | 149.4 | 170.4 | 170.4 | +2.9 ns | +8.4 ns (+2.9 to +8.4) |
+| read | all modules + --verify-entry | 163.6 | 217.6 | 217.6 | +17.1 ns | +55.6 ns (+17.1 to +55.6) |
+
+no sensor                        null             90.3 ns/op  x1.000
+no sensor                        create         6413.8 ns/op  x1.000
+no sensor                        exec        1145112.9 ns/op  x1.000
+all modules (default)            null            122.2 ns/op  x1.353  +32 ns  cpu/Mop 0.00s  events 22  sub 104 drop 0 rate 0
+all modules (default)            create        11166.6 ns/op  x1.741  +4753 ns  cpu/Mop 2.00s  events 2035  sub 2112 drop 0 rate 7972
+all modules (default)            exec        1155866.9 ns/op  x1.009  +10754 ns  cpu/Mop 0.00s  events 305  sub 533 drop 0 rate 0
+sensorbench: wrote /var/lib/exec-corpus/bench/smoke9/smoke.md and .json
+
+== N=200000 bench/loss-check.sh
+| Hook shape | Opens/s during run | Events delivered | Lost (bpftrace reports) |
+|---|---|---|---|
+| no observer | 1072388 | n/a | n/a |
+| printf per event, default perf buffer (64 pages/CPU) | 177463 | 199141 of 200000 | 859 |
+| printf per event, perf buffer 1024 pages/CPU | 154781 | 200000 of 200000 | 0 |
+| in-kernel count, nothing sent per event | 1025615 | 200002 of 200000 | 0 |
+
+== bench/bench.py --n 300 --runs 1
+no observer                                      run 1:     888/s captured=None lost=None
+eBPF printf per exec (bpftrace, perf buffer)     run 1:     826/s captured=300 lost=0
+eBPF in-kernel count only (bpftrace map)         run 1:     731/s captured=300 lost=0
+snoopy via /etc/ld.so.preload                    run 1:     683/s captured=300 lost=None
+fixture sensor (bpftrace -> python -> JSONL)     run 1:     856/s captured=300 lost=None
+
+Exec storm: fork + execv of /usr/bin/true, 300 execs per run in 1 parallel loop(s), 1 runs per row (median rate; mean CPU). 2 CPUs, kernel 6.18.44-fc-v1252.
+
+Extra in-kernel time is the children's sys time per exec minus the no-observer row: the cost every process pays on the exec path. Observer CPU is the observer's own processes. System busy includes both.
+
+| Observer | Execs/s | vs none | Extra in-kernel time per exec | Observer CPU per 1k execs | System busy per 1k execs | Captured of N | Lost (reported) |
+|---|---|---|---|---|---|---|---|
+| no observer | 888 | 1.00x |  | 0 ms | 1100 ms | n/a | n/a |
+| auditd, execve rule, backlog_limit 64 | skipped: kernel audit not enabled with a running auditd | | | | | | |
+| auditd, execve rule, backlog_limit 8192 | skipped: kernel audit not enabled with a running auditd | | | | | | |
+| eBPF printf per exec (bpftrace, perf buffer) | 826 | 0.93x | +3 us | 0 ms | 1267 ms | 300 | 0 |
+| eBPF in-kernel count only (bpftrace map) | 731 | 0.82x | +22 us | 0 ms | 1367 ms | 300 | 0 |
+| snoopy via /etc/ld.so.preload | 683 | 0.77x | +79 us | 0 ms | 1467 ms | 300 | n/a |
+| fixture sensor (bpftrace -> python -> JSONL) | 856 | 0.96x | +18 us | 233 ms | 1433 ms | 300 | n/a |
+
+(results in /var/lib/exec-corpus/bench)

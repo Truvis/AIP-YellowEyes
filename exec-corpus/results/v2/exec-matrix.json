@@ -1,0 +1,400 @@
+{
+  "rows": [
+    {
+      "test": "T01",
+      "launch": "C: execv()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "seen"
+    },
+    {
+      "test": "T02",
+      "launch": "C: execve()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "seen"
+    },
+    {
+      "test": "T03",
+      "launch": "C: execvp()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T04",
+      "launch": "C: execl()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T05",
+      "launch": "C: execlp()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T06",
+      "launch": "C: execle()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T07",
+      "launch": "C: execvpe()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T08",
+      "launch": "C: fexecve()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T09",
+      "launch": "C: posix_spawn()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T10",
+      "launch": "C: posix_spawnp()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T11",
+      "launch": "C: system(), the target command",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "seen"
+    },
+    {
+      "test": "T11s",
+      "launch": "C: system(), the /bin/sh -c it starts",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T12",
+      "launch": "C: popen(), the target command",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "seen"
+    },
+    {
+      "test": "T12s",
+      "launch": "C: popen(), the /bin/sh -c it starts",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T13",
+      "launch": "C: syscall(SYS_execve) (raw)",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T14",
+      "launch": "C: memfd_create + execveat(AT_EMPTY_PATH) (fileless)",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T15",
+      "launch": "static binary calling execve()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T16",
+      "launch": "Go os/exec",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T17",
+      "launch": "Python subprocess.run()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T18",
+      "launch": "Python os.posix_spawn()",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T19",
+      "launch": "coreutils env CMD",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T20",
+      "launch": "coreutils timeout CMD",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T21",
+      "launch": "findutils xargs CMD",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "MISSED"
+    },
+    {
+      "test": "T22",
+      "launch": "bash -c CMD (control)",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "seen"
+    },
+    {
+      "test": "T23",
+      "launch": "ld.so invoked directly: ld-linux CMD",
+      "strace (truth)": "seen",
+      "auditd": "seen",
+      "eBPF sched_process_exec": "seen",
+      "eBPF sys_enter_execve(at)": "seen",
+      "snoopy": "seen"
+    }
+  ],
+  "images": {
+    "T01": {
+      "strace (truth)": "/tmp/xc/bin/mark-T01",
+      "auditd": "/tmp/xc/bin/mark-T01",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T01",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T01",
+      "snoopy": "mark-T01"
+    },
+    "T02": {
+      "strace (truth)": "/tmp/xc/bin/mark-T02",
+      "auditd": "/tmp/xc/bin/mark-T02",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T02",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T02",
+      "snoopy": "mark-T02"
+    },
+    "T03": {
+      "strace (truth)": "/tmp/xc/bin/mark-T03",
+      "auditd": "/tmp/xc/bin/mark-T03",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T03",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T03"
+    },
+    "T04": {
+      "strace (truth)": "/tmp/xc/bin/mark-T04",
+      "auditd": "/tmp/xc/bin/mark-T04",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T04",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T04"
+    },
+    "T05": {
+      "strace (truth)": "/tmp/xc/bin/mark-T05",
+      "auditd": "/tmp/xc/bin/mark-T05",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T05",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T05"
+    },
+    "T06": {
+      "strace (truth)": "/tmp/xc/bin/mark-T06",
+      "auditd": "/tmp/xc/bin/mark-T06",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T06",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T06"
+    },
+    "T07": {
+      "strace (truth)": "/tmp/xc/bin/mark-T07",
+      "auditd": "/tmp/xc/bin/mark-T07",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T07",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T07"
+    },
+    "T08": {
+      "strace (truth)": "<fd 3>",
+      "auditd": "/tmp/xc/bin/mark-T08",
+      "eBPF sched_process_exec": "/dev/fd/3",
+      "eBPF sys_enter_execve(at)": "<empty path>"
+    },
+    "T09": {
+      "strace (truth)": "/tmp/xc/bin/mark-T09",
+      "auditd": "/tmp/xc/bin/mark-T09",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T09",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T09"
+    },
+    "T10": {
+      "strace (truth)": "/tmp/xc/bin/mark-T10",
+      "auditd": "/tmp/xc/bin/mark-T10",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T10",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T10"
+    },
+    "T11": {
+      "strace (truth)": "/tmp/xc/bin/mark-T11",
+      "auditd": "/tmp/xc/bin/mark-T11",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T11",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T11",
+      "snoopy": "/tmp/xc/bin/mark-T11"
+    },
+    "T11s": {
+      "strace (truth)": "/bin/sh",
+      "auditd": "/usr/bin/dash",
+      "eBPF sched_process_exec": "/bin/sh",
+      "eBPF sys_enter_execve(at)": "/bin/sh"
+    },
+    "T12": {
+      "strace (truth)": "/tmp/xc/bin/mark-T12",
+      "auditd": "/tmp/xc/bin/mark-T12",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T12",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T12",
+      "snoopy": "/tmp/xc/bin/mark-T12"
+    },
+    "T12s": {
+      "strace (truth)": "/bin/sh",
+      "auditd": "/usr/bin/dash",
+      "eBPF sched_process_exec": "/bin/sh",
+      "eBPF sys_enter_execve(at)": "/bin/sh"
+    },
+    "T13": {
+      "strace (truth)": "/tmp/xc/bin/mark-T13",
+      "auditd": "/tmp/xc/bin/mark-T13",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T13",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T13"
+    },
+    "T14": {
+      "strace (truth)": "<fd 4>",
+      "auditd": "/memfd:mark-T14 (deleted)",
+      "eBPF sched_process_exec": "/dev/fd/4",
+      "eBPF sys_enter_execve(at)": "<empty path>"
+    },
+    "T15": {
+      "strace (truth)": "/tmp/xc/bin/mark-T15",
+      "auditd": "/tmp/xc/bin/mark-T15",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T15",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T15"
+    },
+    "T16": {
+      "strace (truth)": "/tmp/xc/bin/mark-T16",
+      "auditd": "/tmp/xc/bin/mark-T16",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T16",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T16"
+    },
+    "T17": {
+      "strace (truth)": "/tmp/xc/bin/mark-T17",
+      "auditd": "/tmp/xc/bin/mark-T17",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T17",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T17"
+    },
+    "T18": {
+      "strace (truth)": "/tmp/xc/bin/mark-T18",
+      "auditd": "/tmp/xc/bin/mark-T18",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T18",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T18"
+    },
+    "T19": {
+      "strace (truth)": "/tmp/xc/bin/mark-T19",
+      "auditd": "/tmp/xc/bin/mark-T19",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T19",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T19"
+    },
+    "T20": {
+      "strace (truth)": "/tmp/xc/bin/mark-T20",
+      "auditd": "/tmp/xc/bin/mark-T20",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T20",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T20"
+    },
+    "T21": {
+      "strace (truth)": "/tmp/xc/bin/mark-T21",
+      "auditd": "/tmp/xc/bin/mark-T21",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T21",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T21"
+    },
+    "T22": {
+      "strace (truth)": "/tmp/xc/bin/mark-T22",
+      "auditd": "/tmp/xc/bin/mark-T22",
+      "eBPF sched_process_exec": "/tmp/xc/bin/mark-T22",
+      "eBPF sys_enter_execve(at)": "/tmp/xc/bin/mark-T22",
+      "snoopy": "/tmp/xc/bin/mark-T22"
+    },
+    "T23": {
+      "strace (truth)": "/lib64/ld-linux-x86-64.so.2",
+      "auditd": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+      "eBPF sched_process_exec": "/lib64/ld-linux-x86-64.so.2",
+      "eBPF sys_enter_execve(at)": "/lib64/ld-linux-x86-64.so.2",
+      "snoopy": "/lib64/ld-linux-x86-64.so.2"
+    }
+  },
+  "totals": {
+    "strace (truth)": 25,
+    "auditd": 25,
+    "eBPF sched_process_exec": 25,
+    "eBPF sys_enter_execve(at)": 25,
+    "snoopy": 6
+  },
+  "observers": {
+    "strace": 1,
+    "auditd": 1,
+    "ebpf": 1,
+    "snoopy": 1
+  }
+}

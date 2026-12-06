@@ -1,0 +1,16 @@
+go test -run '^$' -bench . -benchmem -benchtime 2s -count 3, final code (cmdwatchd ref-0.4.0), go1.24.7, 2 vCPUs
+v5 for comparison (results/v5/bench-daemon.txt): pipeline 1.23 to 1.31 us per record and 7 allocations
+
+BenchmarkPipeline-2            	 1806994	      1332 ns/op	       118.6 inbytes/rec	       689.9 outbytes/rec	     230 B/op	       7 allocs/op
+BenchmarkPipeline-2            	 1850661	      1332 ns/op	       118.6 inbytes/rec	       689.9 outbytes/rec	     229 B/op	       7 allocs/op
+BenchmarkPipeline-2            	 1894050	      1303 ns/op	       118.6 inbytes/rec	       689.9 outbytes/rec	     231 B/op	       7 allocs/op
+BenchmarkRedactPrefilter-2     	  835683	      3153 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactPrefilter-2     	  735747	      3005 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactPrefilter-2     	  781132	      3061 ns/op	     186 B/op	       4 allocs/op
+BenchmarkRedactNoPrefilter-2   	  145486	     16188 ns/op	     938 B/op	      20 allocs/op
+BenchmarkRedactNoPrefilter-2   	  153583	     15883 ns/op	     936 B/op	      20 allocs/op
+BenchmarkRedactNoPrefilter-2   	  122844	     16511 ns/op	     937 B/op	      20 allocs/op
+BenchmarkJSONString-2          	35860209	        63.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkJSONString-2          	37453082	        65.89 ns/op	       0 B/op	       0 allocs/op
+BenchmarkJSONString-2          	39539562	        64.11 ns/op	       0 B/op	       0 allocs/op
+ok  	cmdwatch.local/sensor	39.254s
