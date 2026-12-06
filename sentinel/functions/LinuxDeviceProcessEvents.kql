@@ -1,0 +1,17 @@
+// Defender-shaped view of Linux sensor process events (mirrors DeviceProcessEvents column names).
+// ProcessCreated is an exec: a program was started. A fork without an exec writes no row. The
+// InitiatingProcess columns of ProcessCreated are the parent at the time of the exec.
+// FolderPath is the executed file as the kernel resolved it, ExecPath the string that was
+// passed to exec. ProcessUniqueId names one image of one process: a process that replaces its
+// image gets a new id, and AdditionalFields.PreviousProcessUniqueId links the two.
+// ProcessExited has the exit code or the signal in AdditionalFields.
+LinuxSensorEvents_CL
+| where ActionType in ("ProcessCreated", "ProcessExited")
+| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, FileName, FolderPath, SHA256, FileSize,
+          ProcessId, ProcessCommandLine, ProcessCreationTime, ProcessUniqueId, ProcessComm, ExecPath,
+          ProcessCurrentDirectory, ProcessTty, IsMemfdExec, IsLoaderExec,
+          AccountName, AccountUid, LoginUid, LoginSessionId, ContainerId,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessId,
+          InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
+          InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
+          AdditionalFields, SensorVersion, SensorBootId, ReportId

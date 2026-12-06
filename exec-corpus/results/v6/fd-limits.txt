@@ -1,0 +1,19 @@
+The sensor started with a limit on open files (ulimit -n N), final build (cmdwatchd ref-0.4.0, cw-kern 0.3.0), kernel 6.18.44-fc-v726 (no module support: one program fewer than most kernels).
+Each line: the limit, the exit code (124: still running after 4 s, stopped by the test), and the first two lines it wrote to stderr.
+
+ 6  exit 1    cmdwatchd: pipe2: too many open files (out of file descriptors: raise the limit with ulimit -n, or LimitNOFILE= in the unit; the sensor needs about 32)|
+ 8  exit 1    cmdwatchd: pipe2: too many open files (out of file descriptors: raise the limit with ulimit -n, or LimitNOFILE= in the unit; the sensor needs about 32)|
+10  exit 1    cmdwatchd: cannot start cw-kern: open /dev/null: too many open files (out of file descriptors: raise the limit with ulimit -n, or LimitNOFILE= in the unit; the sensor needs about 32)|
+12  exit 1    cmdwatchd: cannot start cw-kern: fork/exec cw-kern: too many open files (out of file descriptors: raise the limit with ulimit -n, or LimitNOFILE= in the unit; the sensor needs about 32)|
+14  exit 1    cw-kern: cannot load the programs: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+16  exit 1    cw-kern: cannot load the programs: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+18  exit 1    cw-kern: cannot load the programs: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+20  exit 1    cw-kern: cannot attach cw_exec: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+22  exit 1    cw-kern: cannot attach cw_exit: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+24  exit 1    cw-kern: cannot attach cw_tcp_state: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+25  exit 1    cw-kern: cannot start the process snapshot: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+26  exit 1    cw-kern: cannot start the process snapshot: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+27  exit 1    cw-kern: cannot open the ring buffer: Too many open files|cw-kern: hint: the process ran out of file descriptors: raise the limit (ulimit -n, or LimitNOFILE= in the unit); the sensor needs about 32|
+28  exit 124  cmdwatchd: started: cmdwatchd ref-0.4.0, cw-kern 0.3.0, Linux 6.18.44-fc-v726, modules process,file,network,kernel, snapshot full, output to files in /var/tmp/cwfd2/ev28|cmdwatchd: stopped after 4s: 7 events written|
+30  exit 124  cmdwatchd: started: cmdwatchd ref-0.4.0, cw-kern 0.3.0, Linux 6.18.44-fc-v726, modules process,file,network,kernel, snapshot full, output to files in /var/tmp/cwfd2/ev30|cmdwatchd: stopped after 4s: 9 events written|
+32  exit 124  cmdwatchd: started: cmdwatchd ref-0.4.0, cw-kern 0.3.0, Linux 6.18.44-fc-v726, modules process,file,network,kernel, snapshot full, output to files in /var/tmp/cwfd2/ev32|cmdwatchd: stopped after 4s: 7 events written|

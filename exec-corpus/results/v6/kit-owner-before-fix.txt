@@ -1,0 +1,20 @@
+Finding 8: a kit unpacked by a normal user and run as root. The first build of kit v6 (cmdwatchd sha256 9052b1eea291972c9787a95990511a6f80035ac77a60beb305a5bc02af6f9056,
+never delivered) put through the rows that were added for the finding. The same rows on the final build are in diagnostics.md
+(section 7) and install-selftest.md, where all seven pass. The two rows that pass here are the refusals that had to stay.
+
+sensor-security/sensor-diagnostics.sh with SENSOR_BIN pointing at the first build:
+
+| Check | Result | Detail |
+|---|---|---|
+| a kit another account unpacked, doctor as root: nothing fails, the live test runs, and it says whose files it ran | FAIL | exit 1; FAIL  loader                 /var/lib/exec-corpus/diag/kit/cw-kern is owned by uid 65534; it must belong to root or ; result: cannot run as it is (1 failed, 0 warnings) |
+| the sensor from that kit, as root: starts, warns whose programs it runs, stops in order | FAIL | the sensor did not start: cmdwatchd: /var/lib/exec-corpus/diag/kit/cw-kern is owned by uid 65534; it must belong to root or to the user running the sensor |
+| another account's cw-kern next to root's cmdwatchd: refused | PASS | exit 1 (want 1); says: cmdwatchd: /var/lib/exec-corpus/diag/mixed/cw-kern is owned by uid 65534; it must belong to root or to the user running the sensor |
+| the kit owner's cw-kern in another directory (--kern): refused | PASS | exit 1 (want 1); says: cmdwatchd: /var/lib/exec-corpus/diag/away/cw-kern is owned by uid 65534; it must belong to root or to the user running the sensor |
+| doctor on a cw-kern it refuses: names the owner and what to do with the file, and does not point at the installer (which asks the doctor) | FAIL | exit 1; -> cw-kern belongs next to cmdwatchd, owned by root and not writable by anyone else (install.sh puts both in /usr/local/lib/cmdwat |
+
+dev/install_selftest.sh in the tree of the first archive:
+
+| Check | Result | Detail |
+|---|---|---|
+| a kit another account unpacked, --dry-run: not refused; installer and doctor both say whose files these are | FAIL | exit 1; install: note: /var/lib/exec-corpus/install/userkit/bin/cw-kern is not; ; install: the check found a reason the sensor cannot run here |
+| installed from that kit: both programs and the unit belong to root, whoever owned the copies | FAIL | exit 1; INSTALLED: ; OWNERS:  |

@@ -1,0 +1,19 @@
+// Defender-shaped view of Linux sensor file events (mirrors DeviceFileEvents column names).
+// A hunting query written for DeviceFileEvents runs against this function once the table name
+// is changed, as far as it uses the columns listed here. What differs from Defender:
+//   - A hard link and a symbolic link arrive as FileCreated, with HardLinkOf or SymlinkTarget
+//     in AdditionalFields.
+//   - FileModified is one of Defender's action types and part of the table's contract. The
+//     reference sensor does not write it.
+//   - A delete, a rename and a chmod by path carry the name the process passed, made absolute
+//     (AdditionalFields.PathSource is "syscall_arg"). A create is named from the file itself.
+//   - SHA256 and FileSize are filled for process events only, and ContainerId not at all by
+//     the reference sensor. The columns are here so that queries keep their shape.
+LinuxSensorEvents_CL
+| where ActionType in ("FileCreated", "FileModified", "FileDeleted", "FileRenamed", "FileModeChanged")
+| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, FileName, FolderPath,
+          PreviousFileName, PreviousFolderPath, FileMode, SHA256, FileSize, ContainerId,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessId,
+          InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
+          InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
+          LoginUid, LoginSessionId, AdditionalFields, SensorVersion, SensorBootId, ReportId

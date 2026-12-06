@@ -1,0 +1,66 @@
+Are the kernel programs of kit v9 those of kit v8 under other names? (kit v9, 2026-12-05)
+
+The two files are sensor/bin/cmdwatch.bpf.o of kit v8 (sha256 04ca446a...0623652) and sensor/bin/yelloweye.bpf.o
+of this kit (sha256 56422fa0...ccec90d). Both are only read; nothing is loaded into the kernel. KIT-V8 stands
+for the folder kit v8 was unpacked to. Commands are run from exec-corpus.
+
+== dev/bpfobj_renamed.py KIT-V8/sensor/bin/cmdwatch.bpf.o ../sensor/bin/yelloweye.bpf.o      (exit status 0)
+It takes every name out of the old object (symbols, type names, the names and source lines the line table
+quotes), puts each through the table of the rename in dev/rename_kit.py, and requires the result to be what
+the new object has. Everything that is not a name has to be identical.
+
+same  sections without names, byte for byte: 26 sections, 112612 bytes, of them 59008 bytes of instructions in 10 sections
+same  symbol table: 341 symbols in the same order with the same address, size and kind; 31 have another name, each the old name renamed
+same  .BTF types: 191 types in the same order; 35 carry another name, each the old name renamed
+same  .BTF.ext function table: 21 functions in 10 sections, identical
+same  .BTF.ext CO-RE relocations: 431 relocations in 10 sections, identical
+same  .BTF.ext line table: 2688 records with the same instruction, line and column; file ./bpf/yelloweye.bpf.c; 679 quote a source line with another name in it, each the old line renamed
+the new object is the old one with the names of the table exchanged, and nothing else
+
+== dev/bpfobj_renamed.py --self-test KIT-V8/sensor/bin/cmdwatch.bpf.o ../sensor/bin/yelloweye.bpf.o      (exit status 0)
+Can the check above fail? Four copies of the new object, each damaged in one place, and the undamaged pair.
+
+caught one letter of a symbol's name
+caught one bit of an instruction
+caught one letter of a name in the type information
+caught one line number
+clean  the two objects as they are
+5 of 5 controls behaved as expected
+
+== dev/bpfobj_compare.py KIT-V8/sensor/bin/cmdwatch.bpf.o ../sensor/bin/yelloweye.bpf.o      (exit status 1, as it has to be)
+For comparison: the check of kit v8, which allows two builds to differ in line numbers and comments and in
+nothing else. It knows nothing of a rename, so it has to report the three places where names stand, and it
+does: the string and symbol tables, the type names, and the source text the line table quotes. Its other two
+rows agree with the check above. The words after the colon in a row say what the row compares; the verdict
+is the first word.
+
+DIFF  sections other than .BTF and .BTF.ext: 28 sections, 123909 bytes, of them 59008 bytes of instructions in 10 sections; different: .strtab, .symtab
+DIFF  .BTF types: 191 types; the first that differs is number 11
+same  .BTF.ext function table: 21 functions in 10 sections
+same  .BTF.ext CO-RE relocations: 431 relocations in 10 sections
+DIFF  .BTF.ext line table, numbers aside: 2688 records; the same instruction, file and code text in each; 0 have another line or column number, 679 quote a line whose comment changed
+3 part(s) differ
+
+== What the kernel lists while each sensor runs
+Each sensor was started for four seconds with its defaults on this kernel (6.18.44-fc-v1252), and the names of
+every BPF program and map the kernel then held were read through the bpf() system call, the way bpftool does
+(the sandbox has no bpftool; on a host that has it, "sudo bpftool prog show" and "sudo bpftool map show" while
+the sensor runs give the same names). After each sensor had stopped, the kernel held none.
+
+kit v8, sensor/bin/cmdwatchd:
+programs (6): cw_exec cw_exit cw_fork cw_snap cw_sys_exit cw_tcp_state
+maps (10): cw_cfg cw_entered cw_events cw_rate cw_scratch cw_snapbuf cw_sock cw_stats cw_sys cw_sys32
+
+kit v9, sensor/bin/yelloweyed:
+programs (6): ye_exec ye_exit ye_fork ye_snap ye_sys_exit ye_tcp_state
+maps (10): ye_cfg ye_entered ye_events ye_rate ye_scratch ye_snapbuf ye_sock ye_stats ye_sys ye_sys32
+
+Six of the nine programs of the object are loaded here: ye_sys_enter is for --verify-entry, ye_kmod for a
+kernel with module support (this one has none), and ye_snap_lite is the fallback for ye_snap.
+
+What follows from this. The instructions the kernel runs are the same bytes as in v8, with the same maps, the
+same function table and the same CO-RE relocations. The measurements made on these programs in kit v4 (syscall
+tax, program run times) and the comparison with the type information of 44 kernel packages in kit v7 were made
+on these instructions and still describe them. What changed is what a host shows of the sensor: a list of the
+loaded BPF programs and maps has ye_exec, ye_sys_exit, ye_events and the rest where it had cw_exec, cw_sys_exit
+and cw_events. An allow list of expected BPF programs has to follow.

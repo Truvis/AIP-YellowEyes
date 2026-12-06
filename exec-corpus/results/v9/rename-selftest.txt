@@ -1,0 +1,59 @@
+Can the two checks of the rename fail? (kit v9, 2026-12-05)
+
+A check that has only ever passed proves nothing. Each of the two tools that stand behind "kit v9 is kit v8
+renamed and nothing else" has a self-test that makes the kinds of mistake it is there to find and requires
+each to be reported. Commands are run from exec-corpus.
+
+== dev/rename_kit.py --self-test      (exit status 0)
+It writes a small kit of its own into a temporary folder (two documents, a unit file, a C header, a Go test,
+a shell script, a result file and an API description in the two kept folders, a built program and a prebuilt
+helper), renames it with the table, and then damages copies of the result one at a time. "kept as it was" and
+"renamed" are single texts looked up in the renamed copy.
+
+ok     apply writes the copy
+ok     apply refuses a folder that exists
+ok     kept as it was: 'YE_F_CWD'
+ok     kept as it was: 'YE_AT_FDCWD'
+ok     kept as it was: 'int cwd;'
+ok     kept as it was: 'CWE-362'
+ok     kept as it was: 'linux-sensor-kit-v8.tar.gz'
+ok     kept as it was: 'cmdwatchd ref-0.5.0 started, cw-kern 0.3.2'
+ok     kept as it was: 'cmdwatch is not renamed here'
+ok     renamed: '# Yelloweye'
+ok     renamed: 'cd yelloweye/sensor'
+ok     renamed: '/usr/local/lib/yelloweye/yelloweyed --kern /usr/local/lib/yelloweye/ye-kern'
+ok     renamed: 'User=yelloweye'
+ok     renamed: '\\nye-kern: DEGRADED'
+ok     renamed: '"yetest"'
+ok     renamed: '/home/user/yelloweye/sensor/bin/ye-kern'
+ok     renamed: 'pgrep -x "yelloweyed|ye-kern"'
+ok     renamed: 'YE_MARK=YEHARD-1'
+ok     renamed: '/var/tmp/ye-hard.XXXXXX'
+ok     the built file was not carried over
+ok     the untouched copy passes the check
+ok     a changed line of code is reported
+ok     an old name put back is reported
+ok     a rename that went too far (cwd to yed) is reported
+ok     an edited result file is reported
+ok     a renamed word inside a kept folder is reported
+ok     a missing file is reported
+ok     a missing built file is reported
+ok     a new file is reported
+ok     a new file with a reason is accepted
+ok     a new file that names the old name needs its reason too
+ok     a reason for a file that is the plain rename is reported
+ok     an old name inside a program is reported
+all controls behaved as expected
+
+33 lines above the last, 33 ok.
+
+== dev/bpfobj_renamed.py --self-test KIT-V8/sensor/bin/cmdwatch.bpf.o ../sensor/bin/yelloweye.bpf.o      (exit status 0)
+Four copies of the new object, each damaged in one place, have to be reported ("caught"); the two objects as
+they are have to pass ("clean").
+
+caught one letter of a symbol's name
+caught one bit of an instruction
+caught one letter of a name in the type information
+caught one line number
+clean  the two objects as they are
+5 of 5 controls behaved as expected

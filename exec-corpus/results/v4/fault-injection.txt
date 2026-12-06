@@ -1,0 +1,37 @@
+Fault injection, final build
+
+== sensor/tools/mutation_check.py (bugs planted in the daemon; a unit test must fail)
+37 of 37 planted bugs caught
+
+== exec-corpus/dev/telemetry_mutations.py (faults planted in sensor output; the acceptance scorer must fail)
+22 passed, 0 failed
+
+== exec-corpus/dev/health_mutations.py (faults planted in the query models; the health scorer must fail)
+caught   gaps: range one short: FAIL  reportid-gaps: 37 scattered events removed [positive] reported 36
+caught   gaps: a duplicate counts as two ids: FAIL  reportid-gaps: 10 removed and 10 others delivered twice [variation] MissingEvents 0, DuplicateRows 0: du
+caught   gaps: sessions not kept apart: FAIL  reportid-gaps: two sessions of one host, holes in one [variation] [('fccb7b1a', 1725)]: ReportId restart
+caught   gaps: no slack at the window edges: FAIL  reportid-gaps: window ends between two events written out of time order [variation] ids 196 and 197 (mad
+caught   gaps: newest events not left out: FAIL  reportid-gaps: holes in the newest 15 minutes [negative] 1 row(s) 5 minutes after the last event (late a
+caught   locate: block starts one early: FAIL  reportid-gaps-locate: the removed block is located [positive] [(119, 190)], removed 120 to 190
+caught   silence: threshold inverted: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason no row (expected stop)
+caught   silence: decided on the sensor's clock: FAIL  sensor-silence: host clock set 20 hours ahead, then the daemon killed [variation] 0 row(s) 16 minutes af
+caught   integrity: windowed on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: the window is
+caught   integrity: scan limited to the lookback on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: the window is
+caught   silence: oldest heartbeat instead of newest: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason start (expected stop)
+caught   integrity: capacity loss treated as tampering: FAIL  sensor-integrity: one process floods file events [negative] 1 row(s) over 2081 events (1040 file creatio
+caught   integrity: ring theft not reported: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 913 records; reported
+caught   integrity: failed self-check not reported: FAIL  sensor-integrity: the sensor's own test events are held back [positive] 0 failed self-check(s) reported;
+caught   integrity: faked syscall not reported: FAIL  sensor-integrity: seccomp-faked syscalls, --verify-entry [positive] 0 syscall_skipped report(s) about []
+caught   integrity: severity of ring theft is Low: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 913 records; reported
+caught   integrity: process not carried: FAIL  sensor-integrity: descriptor swapped by a second thread [positive] 334 object_mismatch report(s) in 1 ro
+caught   loss: counts reports, not events: FAIL  sensor-loss: one process floods file events [positive] 2054 written + 1 reported lost = 2055; the proces
+caught   loss: rate limiting left out: FAIL  sensor-loss: one process floods file events [positive] 2054 written + 0 reported lost = 2054; the proces
+caught   rate-limited: wrong reason: FAIL  sensor-rate-limited: one process floods file events [positive] [('', None, [])], flooder pid 30506
+caught   health: ring theft needs no attention: FAIL  sensor-health: another process reads the ring buffer [positive] Attention 'self-check failed', Unaccount
+caught   health: failed self-check needs no attention: FAIL  sensor-health: the sensor's own test events are held back [positive] Attention '', SelfCheck file:FAILED
+caught   health: rate limiting raises attention: FAIL  sensor-health: one process floods file events [negative] Attention 'kernel dropped records', RateLimited
+caught   syslog: semicolon removal not modelled: FAIL  LinuxSensorEventsSyslog: the same event sent without the sensor's \u003b escaping [control] arrives chan
+caught   syslog parser: wrong process name: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 358 
+caught   syslog parser: numbers become strings: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 358 
+
+26 of 26 faults caught

@@ -1,0 +1,31 @@
+PASS  1 v2 attack (/tmp/xc pre-planted), default XC_BASE: attacker payload did not run
+PASS  1 targets are the real copies of true in /var/lib/exec-corpus/bin
+PASS  1 test user cannot even list /var/lib/exec-corpus (mode 700)
+PASS  1 test user cannot write a target
+PASS  2 XC_BASE owned by another user: refused: build.sh: unsafe XC_BASE: /tmp/xc is owned by uid 65534, not root
+PASS  2 tests.sh with that XC_BASE: refused: tests.sh: unsafe XC_BASE: /tmp/xc is owned by uid 65534, not root
+PASS  2: attacker payload did not run
+PASS  3 XC_BASE is a symlink: refused: build.sh: unsafe XC_BASE: /tmp/xcsec-link-11344 is a symlink
+PASS  4 user-owned ancestor: refused: build.sh: unsafe XC_BASE: unsafe ancestor: /tmp/xcsec-anc-11344 is owned by uid 65534, not root
+PASS  5 group-writable base: refused: build.sh: unsafe XC_BASE: /tmp/xcsec.Bzgenp/gw is writable by group or others (mode 770)
+PASS  6 noexec mount: refused: build.sh: /tmp/xcsec.Bzgenp/ne/base is on a noexec mount (rw,noexec,relatime,mode=755); set XC_BASE to a directory on a 
+PASS  7a space in XC_BASE: refused: build.sh: unsafe XC_BASE: path must be absolute and use only letters, digits and . _ / + - (got '/tmp/xcsec.Bzgenp/a b')
+PASS  7b ; in XC_BASE: refused: build.sh: unsafe XC_BASE: path must be absolute and use only letters, digits and . _ / + - (got '/tmp/xcsec.Bzgenp/x;id'
+PASS  7c newline in XC_BASE: refused: build.sh: unsafe XC_BASE: path must be absolute and use only letters, digits and . _ / + - (got '/tmp/xcsec.Bzgenp/x
+PASS  7d .. in XC_BASE: refused: build.sh: unsafe XC_BASE: path must not contain . or .. components or // (got '/tmp/xcsec.Bzgenp/../etc')
+PASS  7e relative XC_BASE: refused: build.sh: unsafe XC_BASE: path must be absolute and use only letters, digits and . _ / + - (got 'xc')
+PASS  7f launcher run directly with a shell-y XC_BASE: refused: launcher: XC_BASE may only contain letters, digits and . _ / + -
+PASS  7f: attacker payload did not run
+PASS  8a OUT is an existing foreign directory: refused: harness.sh: /tmp/xcsec.Bzgenp/keep exists and was not created by this kit (no .xc-owned marker); refusing to delete it
+PASS  8a foreign OUT left intact
+PASS  8b OUT is a symlink to /etc: refused: harness.sh: unsafe path: /tmp/xcsec.Bzgenp/outlink is a symlink
+PASS  8b /etc intact
+PASS  8c OUT=/: refused: harness.sh: unsafe path: path must not end in / (got '/')
+PASS  9 tests.sh after /var/lib/exec-corpus/bin became group-writable: refused: tests.sh: unsafe: /var/lib/exec-corpus/bin is writable by group or others (mode 770)
+PASS  10a world-writable kit file: refused: build.sh: kit file is world-writable: /tmp/xcsec.Bzgenp/kit/tests.sh; fix permissions before running as root
+PASS  10b user-owned kit file: warned, continued
+PASS  10c same with STRICT_KIT=1: refused: build.sh: STRICT_KIT=1: refusing
+PASS  11 tampered prebuilt rejected, built from source
+PASS  final: attacker payload did not run
+
+29 passed, 0 failed

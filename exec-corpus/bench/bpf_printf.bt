@@ -1,0 +1,4 @@
+// one line per exec through the perf buffer: the shape of a naive sensor
+// For bench.py: the lines that name the run's target are counted, and bpftrace says on stderr
+// how many events its buffer lost.
+tracepoint:sched:sched_process_exec { printf("%d %d %d %s\n", pid, curtask->real_parent->tgid, uid, str(args.filename)); }

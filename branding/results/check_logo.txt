@@ -1,0 +1,103 @@
+PASS  svg.self-contained  mark.svg: shapes only, no text, picture, script, style or link
+PASS  svg.fills           mark.svg: colours #0B2230, #3D7E9A, #F4EFE6, #FFC629
+PASS  svg.yellow          mark.svg: yellow is used by the eye and its band only
+PASS  svg.viewbox         mark.svg: viewBox equals width and height (512 x 512)
+PASS  svg.mark            mark.svg: eight parts in their colours and order, the bill to the right
+PASS  svg.eye             mark.svg: eye 1.5 in a head of 3.9, pupil 0.62 at its centre, the band on a tangent at both ends
+PASS  svg.self-contained  mark-mono.svg: shapes only, no text, picture, script, style or link
+PASS  svg.fills           mark-mono.svg: colours currentColor
+PASS  svg.yellow          mark-mono.svg: yellow is used by the eye and its band only
+PASS  svg.viewbox         mark-mono.svg: viewBox equals width and height (512 x 512)
+PASS  svg.mono            mark-mono.svg: eye and band are one hole in the head, the pupil in its round part, the front closed by a line
+PASS  svg.self-contained  logo-light.svg: shapes only, no text, picture, script, style or link
+PASS  svg.fills           logo-light.svg: colours #0B2230, #3D7E9A, #F4EFE6, #FFC629
+PASS  svg.yellow          logo-light.svg: yellow is used by the eye and its band only
+PASS  svg.viewbox         logo-light.svg: viewBox equals width and height (632 x 160)
+PASS  svg.mark            logo-light.svg: eight parts in their colours and order, the bill to the right
+PASS  svg.eye             logo-light.svg: eye 1.5 in a head of 3.9, pupil 0.62 at its centre, the band on a tangent at both ends
+PASS  svg.letters         logo-light.svg: the letters are outlines in #0B2230
+PASS  svg.self-contained  logo-dark.svg: shapes only, no text, picture, script, style or link
+PASS  svg.fills           logo-dark.svg: colours #0B2230, #3D7E9A, #F4EFE6, #FFC629
+PASS  svg.yellow          logo-dark.svg: yellow is used by the eye and its band only
+PASS  svg.viewbox         logo-dark.svg: viewBox equals width and height (632 x 160)
+PASS  svg.mark            logo-dark.svg: eight parts in their colours and order, the bill to the right
+PASS  svg.eye             logo-dark.svg: eye 1.5 in a head of 3.9, pupil 0.62 at its centre, the band on a tangent at both ends
+PASS  svg.letters         logo-dark.svg: the letters are outlines in #F4EFE6
+PASS  svg.self-contained  social-preview.svg: shapes only, no text, picture, script, style or link
+PASS  svg.fills           social-preview.svg: colours #0B2230, #1E465C, #3D7E9A, #9FB3BF, #F4EFE6, #FFC629
+PASS  svg.yellow          social-preview.svg: yellow is used by the eye and its band only
+PASS  svg.viewbox         social-preview.svg: viewBox equals width and height (1280 x 640)
+PASS  svg.mark            social-preview.svg: eight parts in their colours and order, the bill to the right
+PASS  svg.eye             social-preview.svg: eye 1.5 in a head of 3.9, pupil 0.62 at its centre, the band on a tangent at both ends
+PASS  svg.foot            social-preview.svg: the squares read yelloweye
+PASS  svg.letters         social-preview.svg: the letters are outlines in #9FB3BF, #F4EFE6
+PASS  svg.self-contained  png/sources/avatar-512.svg: shapes only, no text, picture, script, style or link
+PASS  svg.fills           png/sources/avatar-512.svg: colours #0B2230, #3D7E9A, #F4EFE6, #FFC629
+PASS  svg.yellow          png/sources/avatar-512.svg: yellow is used by the eye and its band only
+PASS  svg.viewbox         png/sources/avatar-512.svg: viewBox equals width and height (512 x 512)
+PASS  svg.mark            png/sources/avatar-512.svg: eight parts in their colours and order, the bill to the right
+PASS  svg.eye             png/sources/avatar-512.svg: eye 1.5 in a head of 3.9, pupil 0.62 at its centre, the band on a tangent at both ends
+PASS  svg.self-contained  png/sources/preview.svg: shapes only, no text, picture, script, style or link
+PASS  png.size            social-preview.png: 1280 x 640 pixels
+PASS  png.bytes           social-preview.png: 34697 bytes, limit 1000000
+PASS  png.matches-svg     social-preview.png: social-preview.svg at 1 pixels to the unit
+PASS  png.bird            social-preview.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          social-preview.png: 2041 yellow pixels, all at the eye (the area predicts 2061)
+PASS  png.foot            social-preview.png: the pixels of the squares read yelloweye
+PASS  png.size            png/avatar-512.png: 512 x 512 pixels
+PASS  png.matches-svg     png/avatar-512.png: png/sources/avatar-512.svg at 1 pixels to the unit
+PASS  png.bird            png/avatar-512.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/avatar-512.png: 9356 yellow pixels, all at the eye (the area predicts 9380)
+PASS  png.matches-svg     png/logo-light.png: logo-light.svg at 3 pixels to the unit
+PASS  png.bird            png/logo-light.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/logo-light.png: 8211 yellow pixels, all at the eye (the area predicts 8244)
+PASS  png.matches-svg     png/logo-dark.png: logo-dark.svg at 3 pixels to the unit
+PASS  png.bird            png/logo-dark.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/logo-dark.png: 8211 yellow pixels, all at the eye (the area predicts 8244)
+PASS  png.size            png/icon-16.png: 16 x 16 pixels
+PASS  png.matches-svg     png/icon-16.png: mark.svg at 0.03125 pixels to the unit
+PASS  png.bird            png/icon-16.png: the bird is where its drawing has it (14 places)
+PASS  png.yellow          png/icon-16.png: 8 yellow pixels, all at the eye (the area predicts 9)
+PASS  png.size            png/icon-32.png: 32 x 32 pixels
+PASS  png.matches-svg     png/icon-32.png: mark.svg at 0.0625 pixels to the unit
+PASS  png.bird            png/icon-32.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/icon-32.png: 35 yellow pixels, all at the eye (the area predicts 37)
+PASS  png.size            png/icon-48.png: 48 x 48 pixels
+PASS  png.matches-svg     png/icon-48.png: mark.svg at 0.09375 pixels to the unit
+PASS  png.bird            png/icon-48.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/icon-48.png: 84 yellow pixels, all at the eye (the area predicts 82)
+PASS  png.size            png/icon-64.png: 64 x 64 pixels
+PASS  png.matches-svg     png/icon-64.png: mark.svg at 0.125 pixels to the unit
+PASS  png.bird            png/icon-64.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/icon-64.png: 146 yellow pixels, all at the eye (the area predicts 147)
+PASS  png.size            png/icon-128.png: 128 x 128 pixels
+PASS  png.matches-svg     png/icon-128.png: mark.svg at 0.25 pixels to the unit
+PASS  png.bird            png/icon-128.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/icon-128.png: 579 yellow pixels, all at the eye (the area predicts 586)
+PASS  png.size            png/icon-256.png: 256 x 256 pixels
+PASS  png.matches-svg     png/icon-256.png: mark.svg at 0.5 pixels to the unit
+PASS  png.bird            png/icon-256.png: the bird is where its drawing has it (15 places)
+PASS  png.yellow          png/icon-256.png: 2338 yellow pixels, all at the eye (the area predicts 2345)
+PASS  ico.sizes           favicon.ico: holds pictures of [16, 32, 48] pixels
+PASS  png.size            favicon.ico [16]: 16 x 16 pixels
+PASS  png.matches-svg     favicon.ico [16]: mark.svg at 0.03125 pixels to the unit
+PASS  png.bird            favicon.ico [16]: the bird is where its drawing has it (14 places)
+PASS  png.yellow          favicon.ico [16]: 8 yellow pixels, all at the eye (the area predicts 9)
+PASS  png.size            favicon.ico [32]: 32 x 32 pixels
+PASS  png.matches-svg     favicon.ico [32]: mark.svg at 0.0625 pixels to the unit
+PASS  png.bird            favicon.ico [32]: the bird is where its drawing has it (15 places)
+PASS  png.yellow          favicon.ico [32]: 35 yellow pixels, all at the eye (the area predicts 37)
+PASS  png.size            favicon.ico [48]: 48 x 48 pixels
+PASS  png.matches-svg     favicon.ico [48]: mark.svg at 0.09375 pixels to the unit
+PASS  png.bird            favicon.ico [48]: the bird is where its drawing has it (15 places)
+PASS  png.yellow          favicon.ico [48]: 84 yellow pixels, all at the eye (the area predicts 82)
+PASS  contrast            #0B2230 on #3D7E9A: 3.62 to 1, at least 3.0 wanted (head and back of the bird on the tile, and the tile on the social preview)
+PASS  contrast            #F4EFE6 on #3D7E9A: 3.94 to 1, at least 3.0 wanted (front and bill of the bird on the tile)
+PASS  contrast            #FFC629 on #0B2230: 10.39 to 1, at least 3.0 wanted (the eye and its band on the head, and the pupil in the eye)
+PASS  contrast            #3D7E9A on #FFFFFF: 4.52 to 1, at least 3.0 wanted (the tile on a white page)
+PASS  contrast            #3D7E9A on #0D1117: 4.19 to 1, at least 3.0 wanted (the tile on a near-black page)
+PASS  contrast            #0B2230 on #FFFFFF: 16.33 to 1, at least 4.5 wanted (the letters on a white page)
+PASS  contrast            #F4EFE6 on #0D1117: 16.52 to 1, at least 4.5 wanted (the letters on a near-black page)
+PASS  contrast            #F4EFE6 on #0B2230: 14.26 to 1, at least 4.5 wanted (the letters on the social preview)
+PASS  contrast            #9FB3BF on #0B2230: 7.52 to 1, at least 4.5 wanted (the tagline on the social preview)
+102 passed, 0 failed

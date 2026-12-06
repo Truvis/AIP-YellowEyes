@@ -1,0 +1,51 @@
+// State of every sensor from its newest heartbeat: what it lost, whether its self-check
+// passes, how full the ring buffer got, how it is configured, and what it cannot see.
+// Attention is empty when nothing needs a look.
+// A sensor on a kernel that cannot run one of its programs starts anyway (unless --strict)
+// and says so here: ProgramsMissing names the programs, ModulesMissing the modules that send
+// nothing at all, ActionsMissing the event types that cannot arrive from that host. To list
+// the hosts a detection on one event type is blind on:
+//   | where ActionsMissing has "FileCreated"
+// Sensors older than ref-0.4.0 do not send these fields; for them the columns are empty.
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(1h)
+| where ActionType == "SensorHeartbeat"
+// The newest heartbeat of every device, and its AdditionalFields as an object.
+| summarize arg_max(TimeGenerated, SensorVersion, SensorBootId, AdditionalFields) by DeviceName
+| extend h = parse_json(AdditionalFields)
+// The numbers of the heartbeat as typed columns. They are totals since the sensor started.
+// RingUsedPct is the largest backlog the ring buffer had in that time, as a share of its size.
+// Snapshot is read from its old place (Kern.snapshot) for sensors from before the field.
+| extend KernelDropped = tolong(h.KernelDropped), RateLimited = tolong(h.RateLimited), Unaccounted = tolong(h.Unaccounted),
+         DecodeErrors = tolong(h.DecodeErrors), OutputErrors = tolong(h.OutputErrors),
+         RecursionMisses = tolong(h.RecursionMisses), SyscallsSkipped = tolong(h.SyscallsSkipped),
+         ObjectMismatches = tolong(h.ObjectMismatches), SelfCheck = tostring(h.SelfCheck),
+         SelfChecksFailed = tolong(h.SelfChecksFailed),
+         RingUsedPct = round(100.0 * tolong(h.RingHighWater) / tolong(h.RingBytes), 1),
+         ModulesMissing = tostring(h.ModulesMissing), ProgramsMissing = tostring(h.ProgramsMissing),
+         ActionsMissing = tostring(h.ActionsMissing),
+         Snapshot = iff(isnotempty(tostring(h.Snapshot)), tostring(h.Snapshot), tostring(h.Kern.snapshot)),
+         PidNamespace = tostring(h.PidNamespace), ProcLookups = tostring(h.ProcLookups),
+         LogBroken = tolong(h.LogBroken), LogLinesDropped = tolong(h.LogLinesDropped)
+// Attention: one phrase for every condition that holds, joined with semicolons.
+| extend Attention = strcat_array(array_concat(
+        iff(Unaccounted > 0, dynamic(["ring buffer read by another process"]), dynamic([])),
+        iff(isnotempty(ProgramsMissing), pack_array(strcat("runs degraded, cannot send: ", iff(isempty(ActionsMissing), "(all event types still arrive)", ActionsMissing))), dynamic([])),
+        iff(Snapshot == "unavailable", dynamic(["no startup snapshot: older processes are unknown"]), dynamic([])),
+        iff(PidNamespace == "own" and ProcLookups == "off", dynamic(["runs in a PID namespace of its own: programs of the host that were already running have no name or history"]), dynamic([])),
+        iff(LogBroken > 0, dynamic(["its own log is not being written: restart the service to reconnect it"]), dynamic([])),
+        iff(SelfChecksFailed > 0 or SelfCheck == "file:FAILED", dynamic(["self-check failed"]), dynamic([])),
+        iff(KernelDropped > 0, dynamic(["kernel dropped records"]), dynamic([])),
+        iff(OutputErrors > 0, dynamic(["output lost events"]), dynamic([])),
+        iff(DecodeErrors > 0, dynamic(["records failed to decode"]), dynamic([])),
+        iff(RecursionMisses > 0, dynamic(["programs skipped (recursion)"]), dynamic([])),
+        iff(RingUsedPct >= 50, dynamic(["ring buffer over half full at peak"]), dynamic([]))), "; ")
+| project DeviceName, LastHeartbeat = TimeGenerated, SensorVersion, UptimeSec = tolong(h.UptimeSec),
+          Modules = tostring(h.Modules), Written = tolong(h.Written), Attention,
+          ModulesMissing, ProgramsMissing, ActionsMissing,
+          KernelDropped, RateLimited, Unaccounted, DecodeErrors, OutputErrors, RecursionMisses,
+          SyscallsSkipped, ObjectMismatches, RingUsedPct, SelfCheck, SelfChecksFailed,
+          Uid = tolong(h.Uid), Snapshot, PidNamespace, ProcLookups, LogBroken, LogLinesDropped,
+          VerifyEntry = tobool(h.Kern.verify_entry), KernelRelease = tostring(h.Kern.release),
+          SensorBootId
+| order by Attention desc, DeviceName asc

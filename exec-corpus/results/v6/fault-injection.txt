@@ -1,0 +1,211 @@
+Fault injection, final code (kit v6). Each tool plants one fault at a time and requires a test to notice.
+
+== sensor/tools/mutation_check.py (bugs planted in the daemon, unit tests as the oracle)
+PASS  baseline: the unmodified code passes
+PASS  DEL (0x7f) written raw into JSON: caught (--- FAIL: TestJSONString (0.00s))
+PASS  semicolons left in syslog payloads: caught (--- FAIL: TestJSONString (0.00s))
+PASS  invalid UTF-8 bytes dropped instead of shown: caught (--- FAIL: TestJSONString (0.00s))
+PASS  U+2028 line separator written raw: caught (--- FAIL: TestJSONString (0.00s))
+PASS  the fast path copies a quote unescaped: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  the fast path copies a semicolon into syslog: caught (--- FAIL: TestJSONString (0.00s))
+PASS  a semicolon kept in the syslog header host: caught (--- FAIL: TestSyslogFit (0.00s))
+PASS  syslog: the caller waits for the receiver: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (5.01s))
+PASS  syslog: a message dropped at a full queue is not counted: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (0.20s))
+PASS  syslog: never connects again after a failure: caught (--- FAIL: TestSyslogSinkReconnects (2.19s))
+PASS  syslog: a failed write is not counted: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (0.21s))
+PASS  syslog: Close does not let the receiver take the queue: caught (--- FAIL: TestSyslogSinkCloseDrains (0.50s))
+PASS  syslog: a datagram the host refused stays counted as sent: caught (--- FAIL: TestSyslogSinkUDPRefusal (0.21s))
+PASS  syslog: the UDP refusal rule applied to other transports: caught (--- FAIL: TestSyslogSinkReconnects (0.40s))
+PASS  syslog: a broken connection is not counted: caught (--- FAIL: TestSyslogSinkReconnects (2.90s))
+PASS  syslog: a queue of any length is accepted: caught (--- FAIL: TestSyslogSinkRejectsBadSettings (0.00s))
+PASS  heartbeat slips by a frame when the statistics frame is a moment early: caught (--- FAIL: TestHeartbeatDueWithSlack (0.00s))
+PASS  a heartbeat with every statistics frame: caught (--- FAIL: TestHeartbeatDueWithSlack (0.00s))
+PASS  files: one file per day instead of per hour: caught (--- FAIL: TestFileSinkRotatesByHour (0.00s))
+PASS  cleanup: the file being written can be removed: caught (--- FAIL: TestFileSinkCleanup (0.01s))
+PASS  cleanup: names that are not ten digits are removed: caught (--- FAIL: TestFileSinkCleanup (0.01s))
+PASS  cleanup: younger files are removed: caught (--- FAIL: TestFileSinkCleanup (0.01s))
+PASS  timestamps one month off: caught (--- FAIL: TestISOTime (0.00s))
+PASS  record field length not checked: caught (--- FAIL: TestParseRecordRejects (0.00s))
+PASS  record length not compared with the frame: caught (--- FAIL: TestParseRecordRejects (0.00s))
+PASS  path segment length not checked: caught (--- FAIL: TestPathDecode (0.00s))
+PASS  second occurrence of a field overrides the first: caught (--- FAIL: TestParseRecordRejects (0.00s))
+PASS  syslog size guard edits the shared event: caught (--- FAIL: TestSyslogFit (0.00s))
+PASS  syslog size guard skips the last resort: caught (--- FAIL: TestSyslogFit (0.00s))
+PASS  events lost in the buffer are not counted: caught (--- FAIL: TestFileSinkFullDisk (0.01s))
+PASS  events that did reach the file counted as lost: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+PASS  no fresh line after a torn one: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+PASS  the buffer is kept after a failed write and written again: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+PASS  a group-writable output directory is accepted: caught (--- FAIL: TestPrepareDirRefusesSharedDirectories (0.00s))
+PASS  a FIFO is accepted as the events file: caught (--- FAIL: TestPrepareDirRefusesSharedDirectories (0.00s))
+PASS  files on network filesystems are hashed: caught (--- FAIL: TestHasherSkips (0.00s))
+PASS  a file that changed size since exec is hashed: caught (--- FAIL: TestHasherSkips (0.00s))
+PASS  a handler panic kills the sensor: caught (--- FAIL: TestPanicIsContained (0.00s))
+PASS  ptrace target taken from the number the caller passed: caught (--- FAIL: TestKernelEventDetails (0.00s))
+PASS  a mismatched memfd is not flagged: caught (--- FAIL: TestKernelEventDetails (0.00s))
+PASS  empty command line left empty: caught (--- FAIL: TestArgvEdgeCases (0.00s))
+PASS  argv truncation not measured: caught (--- FAIL: TestArgvEdgeCases (0.00s))
+PASS  command lines not redacted: caught (--- FAIL: TestExecFileExitFlow (0.00s))
+PASS  chroot root not applied to absolute names: caught (--- FAIL: TestUserPath (0.00s))
+PASS  IPv4 addresses read from the wrong bytes: caught (--- FAIL: TestIPString (0.00s))
+PASS  a symlink target resolved as if it were a path: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+PASS  an O_TMPFILE create not marked: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+PASS  a result from a filtered process not marked: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+PASS  process cache grows without bound: caught (--- FAIL: TestCacheBound (0.00s))
+PASS  unaccounted records not reported: caught (--- FAIL: TestStatsFrame (0.00s))
+PASS  an unavailable counter reported as a huge loss: caught (--- FAIL: TestStatsFrame (0.00s))
+PASS  the needle pre-filter skips a rule it should run: caught (--- FAIL: TestHasAny (0.00s))
+PASS  log: the caller waits for stderr: caught (--- FAIL: TestLoggerNeverBlocks (3.01s))
+PASS  log: no limit on lines per second: caught (--- FAIL: TestLoggerRateCap (0.01s))
+PASS  log: the level is ignored: caught (--- FAIL: TestLoggerLevelsAndFormat (0.00s))
+PASS  log: no priority prefix for the journal: caught (--- FAIL: TestLoggerLevelsAndFormat (0.00s))
+PASS  log: dropped lines are never mentioned: caught (--- FAIL: TestLoggerNeverBlocks (0.10s))
+PASS  log: a failing stderr is not noticed: caught (--- FAIL: TestLoggerSurvivesBrokenStderr (0.01s))
+PASS  modules: running ones reported as missing: caught (--- FAIL: TestModuleLists (0.00s))
+PASS  event types of modules not asked for reported as missing: caught (--- FAIL: TestActionsMissing (0.00s))
+PASS  accepted connections attributed to the socket program: caught (--- FAIL: TestActionsMissing (0.00s))
+PASS  an event type left out of the table of what programs produce: caught (--- FAIL: TestActionsMissing (0.00s))
+PASS  a hello of any size is taken in: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  cw-kern's own lines are only shown at debug level: caught (--- FAIL: TestRelayStderr (3.01s))
+PASS  the snapshot mode is not recorded: caught (--- FAIL: TestDegradedIsReported (3.01s))
+PASS  the degraded warning does not name the event types: caught (--- FAIL: TestDegradedIsReported (3.00s))
+PASS  heartbeat: missing modules not reported: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  heartbeat: missing programs not reported: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  heartbeat: missing event types not reported: caught (--- FAIL: TestDegradedIsReported (0.01s))
+PASS  heartbeat: the loader's exit code is left out: caught (--- FAIL: TestLoaderFailureInHeartbeat (0.00s))
+PASS  heartbeat: every heartbeat claims a loader failure: caught (--- FAIL: TestLoaderFailureInHeartbeat (0.00s))
+PASS  heartbeat: the loader's own reason is replaced by the generic one: caught (--- FAIL: TestLoaderFailureInHeartbeat (0.00s))
+PASS  doctor: a 5.10 kernel passes for one that can run everything: caught (--- FAIL: TestDoctorFindings (0.18s))
+PASS  doctor: an output directory open to others is accepted: caught (--- FAIL: TestDoctorFindings (0.15s))
+PASS  doctor: a low descriptor limit goes unmentioned: caught (--- FAIL: TestDoctorFindings (0.21s))
+PASS  doctor: programs that cannot run are not turned into event types: caught (--- FAIL: TestDoctorDegradedNamesEventTypes (0.02s))
+PASS  doctor: old lines of a running sensor are taken for its answer: caught (--- FAIL: TestDoctorTestsTheRunningSensor (1.06s))
+PASS  doctor: loss in a running sensor's heartbeat is not a warning: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.48s))
+PASS  doctor: a degraded running sensor is not a warning: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.47s))
+PASS  doctor: a module the running sensor says is off is tested and failed: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.48s))
+PASS  doctor: a line that only mentions a heartbeat is taken for one: caught (--- FAIL: TestDoctorTestsTheRunningSensor (0.31s))
+PASS  doctor: what it prints from a heartbeat is not made plain: caught (--- FAIL: FuzzHeartbeatFinding (0.00s))
+PASS  doctor: a running sensor without files goes unmentioned: caught (--- FAIL: TestDoctorTestsTheRunningSensor (2.48s))
+PASS  hint: descriptor exhaustion is not recognized when wrapped: caught (--- FAIL: TestResourceHint (0.00s))
+PASS  hint: a denied output directory is called a missing parent: caught (--- FAIL: TestDirHint (0.00s))
+PASS  loader: the unpacked-kit exception also covers a file somewhere else: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: anyone's file next to cmdwatchd is accepted: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: the unpacked-kit exception is gone: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: the account running the sensor may not own it: caught (--- FAIL: TestKernOwnerRule (0.00s))
+PASS  loader: a group-writable cw-kern is accepted: caught (--- FAIL: TestCheckKernFile (0.00s))
+PASS  loader: a directory is taken for cw-kern: caught (--- FAIL: TestDoctorFindings (0.25s))
+PASS  loader: every directory counts as next to cmdwatchd: caught (--- FAIL: TestBesideSelf (0.00s))
+PASS  loader: a link next to cmdwatchd counts as a file there: caught (--- FAIL: TestBesideSelf (0.00s))
+PASS  doctor: a loader that is a directory gets the advice for a replaced file: caught (--- FAIL: TestDoctorFindings (0.26s))
+
+94 of 94 planted bugs caught
+
+== exec-corpus/dev/diagnostics_mutations.py (bugs planted in the loader and the daemon, sensor-diagnostics.sh as the oracle)
+PASS  baseline: the unmodified code passes
+PASS  the daemon's diagnostic signals end cw-kern: caught by 2 row(s), first: USR1 and USR2 sent to both processes (as 'systemctl kill' does): cw-kern is not 
+PASS  SIGHUP kills cw-kern instead of stopping it: caught by 1 row(s), first: HUP to cw-kern is an orderly stop of the sensor
+PASS  a privilege failure exits like any other: caught by 3 row(s), first: no privilege: exit 10, names both capabilities
+PASS  the privilege failure does not name the missing capability: caught by 3 row(s), first: no privilege: exit 10, names both capabilities
+PASS  a kernel without BTF exits like one that lacks a feature: caught by 1 row(s), first: no kernel BTF: exit 11, names CONFIG_DEBUG_INFO_BTF
+PASS  --strict is ignored for programs: caught by 1 row(s), first: --strict and a program that cannot load: exit 12
+PASS  --strict is ignored for the snapshot: caught by 1 row(s), first: --strict and no startup snapshot: exit 12
+PASS  running out of descriptors gets no hint: caught by 2 row(s), first: 20 file descriptors (the loader runs out): says so and how many it needs
+PASS  the network module is reported missing although accepted connections arrive: caught by 2 row(s), first: the socket program cannot load: the network module still reports accepted connec
+PASS  the kernel module is reported missing although module loads arrive: caught by 1 row(s), first: cw-kern --self-test: the fallback decisions for kernels this host is not (5.8, 5
+PASS  no module support is counted as a gap: caught by 11 row(s), first: --strict and no startup snapshot: exit 12
+PASS  entry marking stays loaded without its consumer: caught by 1 row(s), first: cw-kern --self-test: the fallback decisions for kernels this host is not (5.8, 5
+PASS  the syscall programs are thought to run without task storage: caught by 1 row(s), first: cw-kern --self-test: the fallback decisions for kernels this host is not (5.8, 5
+PASS  --check says ready when a program is missing: caught by 2 row(s), first: doctor where a program cannot load: warns, lists the event types that will not a
+PASS  --check-btf does not count what does not resolve: caught by 1 row(s), first: cw-kern --check-btf against a layout that lacks a field the programs read: names
+PASS  a snapshot that cannot run is reported like one not asked for: caught by 1 row(s), first: no startup snapshot at all: heartbeat and stderr say so
+PASS  cw-kern's last word does not reach the daemon: caught by 1 row(s), first: and the loader's own reason, with what is missing, is in the events file, where 
+PASS  the hello does not list the missing programs: caught by 3 row(s), first: the syscall program cannot load: runs without it; heartbeat and stderr name the 
+PASS  a missing module's syscalls are still switched on: caught by 3 row(s), first: doctor as root: ready, and its live test saw one event per module
+PASS  a closed stderr kills the daemon (SIGPIPE): caught by 1 row(s), first: stderr closed (EPIPE): the sensor keeps running and stops in order
+PASS  a mistake in the arguments exits like a failure worth retrying: caught by 2 row(s), first: unknown module: named, exit 2 (not worth a restart)
+PASS  the log is written by whoever logs, so a full stderr stops the sensor: caught by 1 row(s), first: stderr full and never read: the sensor keeps running and stops in order
+PASS  cw-kern's exit code is not passed on: caught by 6 row(s), first: no privilege: exit 10, names both capabilities
+PASS  an unknown module name is accepted: caught by 1 row(s), first: unknown module: named, exit 2 (not worth a restart)
+PASS  cw-kern starts with the diagnostic signals at their default: caught by 1 row(s), first: cw-kern is started with USR1 and USR2 already ignored: there is no moment in whi
+PASS  a kit unpacked by a user is refused when started with sudo: caught by 2 row(s), first: a kit another account unpacked, doctor as root: nothing fails, the live test run
+PASS  anyone's cw-kern next to cmdwatchd is started: caught by 2 row(s), first: another account's cw-kern next to root's cmdwatchd: refused
+PASS  the kit owner's cw-kern is started from any directory: caught by 1 row(s), first: the kit owner's cw-kern in another directory (--kern): refused
+PASS  the sensor does not say that it runs a user's kit: caught by 1 row(s), first: the sensor from that kit, as root: starts, warns whose programs it runs, stops i
+PASS  the doctor does not say whose files it ran: caught by 1 row(s), first: a kit another account unpacked, doctor as root: nothing fails, the live test run
+PASS  the doctor's advice for a refused cw-kern is to run the installer, which asks the doctor: caught by 1 row(s), first: doctor on a cw-kern it refuses: names the owner and what to do with the file, an
+PASS  the doctor starts a second sensor next to a running one: caught by 2 row(s), first: doctor with a sensor already running: reads its heartbeat, tests through it, sta
+PASS  SIGUSR1 does nothing: caught by 1 row(s), first: USR1 prints the state
+PASS  SIGUSR2 does not change the level: caught by 1 row(s), first: USR2 switches debug logging on and off without a restart
+PASS  the doctor tests a module whose program cannot run, and calls it a failure: caught by 1 row(s), first: doctor where a program cannot load: warns, lists the event types that will not a
+PASS  the doctor leaves its directory behind: caught by 1 row(s), first: the doctor leaves no process and no directory behind
+PASS  the daemon's own descriptor failure gets no hint: caught by 2 row(s), first: 12 file descriptors (the daemon runs out): says so and how many it needs
+PASS  the heartbeat does not name the event types that cannot arrive: caught by 4 row(s), first: the syscall program cannot load: runs without it; heartbeat and stderr name the 
+PASS  the loader's reason is dropped on the way to the heartbeat: caught by 2 row(s), first: and the loader's own reason, with what is missing, is in the events file, where 
+PASS  a debug line prints what a process ran: caught by 3 row(s), first: USR2 switches debug logging on and off without a restart
+PASS  an info line prints the file a process ran: caught by 3 row(s), first: USR2 switches debug logging on and off without a restart
+
+41 of 41 planted bugs caught
+
+== exec-corpus/dev/health_mutations.py (faults planted in the query models, health_score.py as the oracle)
+caught   gaps: range one short: FAIL  reportid-gaps: 37 scattered events removed [positive] reported 36
+caught   gaps: a duplicate counts as two ids: FAIL  reportid-gaps: 10 removed and 10 others delivered twice [variation] MissingEvents 0, DuplicateRows 0: du
+caught   gaps: sessions not kept apart: FAIL  reportid-gaps: two sessions of one host, holes in one [variation] [('7461dd4d', 1727)]: ReportId restart
+caught   gaps: no slack at the window edges: FAIL  reportid-gaps: window ends between two events written out of time order [variation] ids 197 and 198 (mad
+caught   gaps: newest events not left out: FAIL  reportid-gaps: holes in the newest 15 minutes [negative] 1 row(s) 5 minutes after the last event (late a
+caught   locate: block starts one early: FAIL  reportid-gaps-locate: the removed block is located [positive] [(119, 190)], removed 120 to 190
+caught   silence: threshold inverted: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason no row (expected stop)
+caught   silence: decided on the sensor's clock: FAIL  sensor-silence: host clock set 20 hours ahead, then the daemon killed [variation] 0 row(s) 16 minutes af
+caught   integrity: windowed on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: the window is
+caught   integrity: scan limited to the lookback on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: the window is
+caught   silence: oldest heartbeat instead of newest: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason start (expected stop)
+caught   integrity: capacity loss treated as tampering: FAIL  sensor-integrity: one process floods file events [negative] 1 row(s) over 2084 events (1043 file creatio
+caught   integrity: ring theft not reported: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 921 records; reported
+caught   integrity: failed self-check not reported: FAIL  sensor-integrity: the sensor's own test events are held back [positive] 0 failed self-check(s) reported;
+caught   integrity: faked syscall not reported: FAIL  sensor-integrity: seccomp-faked syscalls, --verify-entry [positive] 0 syscall_skipped report(s) about []
+caught   integrity: severity of ring theft is Low: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 921 records; reported
+caught   integrity: process not carried: FAIL  sensor-integrity: descriptor swapped by a second thread [positive] 180 object_mismatch report(s) in 2 ro
+caught   loss: counts reports, not events: FAIL  sensor-loss: one process floods file events [positive] 2055 written + 1 reported lost = 2056; the proces
+caught   loss: rate limiting left out: FAIL  sensor-loss: one process floods file events [positive] 2055 written + 0 reported lost = 2055; the proces
+caught   rate-limited: wrong reason: FAIL  sensor-rate-limited: one process floods file events [positive] [('', None, [])], flooder pid 13125
+caught   health: ring theft needs no attention: FAIL  sensor-health: another process reads the ring buffer [positive] Attention 'self-check failed', Unaccount
+caught   health: failed self-check needs no attention: FAIL  sensor-health: the sensor's own test events are held back [positive] Attention '', SelfCheck file:FAILED
+caught   health: a sensor that runs degraded needs no attention: FAIL  sensor-health: a kernel program that cannot load (the syscall program, forced) [positive] Attention '...
+caught   health: degraded, but the event types are not named: FAIL  sensor-health: a kernel program that cannot load (the syscall program, forced) [positive] Attention 'run
+caught   health: the snapshot mode of an older sensor is lost: FAIL  sensor-health: heartbeats of a sensor before ref-0.4.0 (no such fields) [variation] Attention '', Snapsh
+caught   silence: the loader's exit code is not carried: FAIL  sensor-silence: a sensor that could not start (--strict, a program missing) [positive] exit code 12; Las
+caught   silence: the loader's reason is not carried: FAIL  sensor-silence: a sensor that could not start (--strict, a program missing) [positive] exit code 12; Las
+caught   health: rate limiting raises attention: FAIL  sensor-health: one process floods file events [negative] Attention 'kernel dropped records', RateLimited
+caught   syslog: semicolon removal not modelled: FAIL  LinuxSensorEventsSyslog: the same event sent without the sensor's \u003b escaping [control] arrives chan
+caught   syslog parser: wrong process name: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 359 
+caught   syslog parser: numbers become strings: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 359 
+
+31 of 31 faults caught
+
+== exec-corpus/dev/telemetry_mutations.py (sensor output damaged, score_telemetry.py as the oracle)
+PASS  baseline: the untouched run passes
+PASS  every FileDeleted event missing: scorer reported 9 failure(s)
+PASS  a rename reports the wrong previous path: scorer reported 2 failure(s)
+PASS  one event written twice: scorer reported 2 failure(s)
+PASS  one event lost after it was numbered: scorer reported 2 failure(s)
+PASS  a delete logged for a file that was not deleted: scorer reported 3 failure(s)
+PASS  a secret left in a command line: scorer reported 3 failure(s)
+PASS  an event without its acting process: scorer reported 2 failure(s)
+PASS  a relative FolderPath: scorer reported 3 failure(s)
+PASS  a connection attributed to the wrong pid: scorer reported 2 failure(s)
+PASS  an accepted connection with the wrong remote port: scorer reported 2 failure(s)
+PASS  a wrong exit code: scorer reported 2 failure(s)
+PASS  a raw newline inside a file name: scorer reported 5 failure(s)
+PASS  a syslog message that differs from the file: scorer reported 1 failure(s)
+PASS  a syslog message missing: scorer reported 1 failure(s)
+PASS  a notice about a process that no act provoked: scorer reported 1 failure(s)
+PASS  a seccomp-faked delete logged without its SyscallFiltered mark: scorer reported 1 failure(s)
+PASS  a final heartbeat with a non-zero Unaccounted counter: scorer reported 2 failure(s)
+PASS  a raced create logged twice: scorer reported 2 failure(s)
+PASS  a mismatched memfd given a file name: scorer reported 2 failure(s)
+PASS  a hard link logged without HardLinkOf: scorer reported 2 failure(s)
+PASS  a heartbeat that calls an arriving event type missing: scorer reported 2 failure(s)
+PASS  a heartbeat that calls a working module missing: scorer reported 3 failure(s)
+PASS  a missing program that the heartbeat fields do not mention: scorer reported 12 failure(s)
+PASS  control: an event that closes a known gap is not a failure: scorer reported 0 failure(s)
+
+25 passed, 0 failed
+

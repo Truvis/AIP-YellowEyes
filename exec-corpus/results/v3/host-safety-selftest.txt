@@ -1,0 +1,39 @@
+PASS  A full run: host state restored
+PASS  A full run: no observer left running
+PASS  A full run: no harness audit rule left
+PASS  A full run: totals [strace=30 auditd=30 eBPF=30 eBPF=30 snoopy=8]
+PASS  B1 snoopy already deployed: host state restored
+PASS  B1 snoopy already deployed: no observer left running
+PASS  B1 snoopy already deployed: no harness audit rule left
+PASS  B1 snoopy already deployed: totals [strace=30 auditd=30 eBPF=30 eBPF=30 snoopy=None]
+PASS  B2 FORCE_SNOOPY: host state restored
+PASS  B2 FORCE_SNOOPY: no observer left running
+PASS  B2 FORCE_SNOOPY: no harness audit rule left
+PASS  B2 FORCE_SNOOPY: totals [strace=30 auditd=30 eBPF=30 eBPF=30 snoopy=8]
+PASS  C audit enabled=2: host state restored
+PASS  C audit enabled=2: no observer left running
+PASS  C audit enabled=2: no harness audit rule left
+PASS  C audit enabled=2: totals [strace=30 auditd=None eBPF=30 eBPF=30 snoopy=8]
+PASS  C audit enabled=0: host state restored
+PASS  C audit enabled=0: no observer left running
+PASS  C audit enabled=0: no harness audit rule left
+PASS  C audit enabled=0: totals [strace=30 auditd=None eBPF=30 eBPF=30 snoopy=8]
+PASS  D no bpftrace/strace: host state restored
+PASS  D no bpftrace/strace: no observer left running
+PASS  D no bpftrace/strace: no harness audit rule left
+PASS  D no bpftrace/strace: totals [strace=None auditd=30 eBPF=None eBPF=None snoopy=8]
+PASS  E INT: signalled while snoopy was live in /etc/ld.so.preload
+PASS  E INT mid-run: host state restored
+PASS  E INT mid-run: no observer left running
+PASS  E INT mid-run: no harness audit rule left
+PASS  E INT: harness trapped the signal
+PASS  E INT: run aborted before scoring
+PASS  E TERM: signalled while snoopy was live in /etc/ld.so.preload
+PASS  E TERM mid-run: host state restored
+PASS  E TERM mid-run: no observer left running
+PASS  E TERM mid-run: no harness audit rule left
+PASS  E TERM: harness trapped the signal
+PASS  E TERM: run aborted before scoring
+PASS  selftest cleanup: audit rules back to pre-selftest
+
+37 passed, 0 failed

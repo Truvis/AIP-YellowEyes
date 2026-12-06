@@ -1,0 +1,72 @@
+Self-tests of the kit and of the test tooling, rerun for v8 on the rebuilt binaries
+(auditd started for the first two, stopped afterwards; kernel 6.18.44-fc-v819 unless a section says otherwise)
+
+== sensor/daemon: go vet, go test (the daemon's unit tests)
+go vet: exit status 0
+ok  	cmdwatch.local/sensor	9.024s
+71 tests pass, 0 fail (63 test functions and the seed inputs of 8 fuzz targets), on the final sources, kernel 6.18.44-fc-v880
+
+== sensor/bin/cw-kern --self-test (the loader's decisions for kernels this host is not; kernel 6.18.44-fc-v880)
+self-test: 86 of 86 checks passed
+
+== exec-corpus/dev/selftest.sh
+37 passed, 0 failed
+
+== exec-corpus/dev/security-selftest.sh
+30 passed, 0 failed
+
+== sentinel/tools/selftest_kit.py
+30 passed, 0 failed
+
+== sentinel/tools/kqlcheck (Kusto language service)
+all KQL parses and type-checks against the kit schema
+
+== sentinel/tools/gen_syslog_parser.py --check
+LinuxSensorEventsSyslog.kql matches table.json
+
+== exec-corpus/dev/bpf_floors.py --self-test sensor/bin/cmdwatch.bpf.o
+PASS  the unchanged object passes
+PASS  the short snapshot calling bpf_copy_from_user_task is caught
+PASS  process start calling a 5.11 helper is caught
+PASS  a helper this file does not know is caught
+PASS  a call to a kernel function by type id is caught
+self-test: 5 of 5 checks passed
+
+== exec-corpus/dev/btf_tracepoints.py --sources sensor (the programs, the loader and the tool agree on the tracepoint arguments)
+ok    inet_sock_set_state    programs ['sock', '4', '4']; loader ['sock', '4', '4']; this file ['sock', '4', '4']
+ok    module_load            programs ['module']; loader ['module']; this file ['module']
+ok    sched_process_exec     programs ['task_struct', '4', 'linux_binprm']; loader ['task_struct', '4', 'linux_binprm']; this file ['task_struct', '4', 'linux_binprm']
+ok    sched_process_exit     programs ['task_struct']; loader ['task_struct']; this file ['task_struct']
+ok    sched_process_fork     programs ['task_struct', 'task_struct']; loader ['task_struct', 'task_struct']; this file ['task_struct', 'task_struct']
+ok    sys_enter              programs ['pt_regs', '8']; loader ['pt_regs', '8']; this file ['pt_regs', '8']
+ok    sys_exit               programs ['pt_regs', '8']; loader ['pt_regs', '8']; this file ['pt_regs', '8']
+
+== exec-corpus/dev/btf_tracepoints.py /sys/kernel/btf/vmlinux (this kernel; the same output on 6.18.44-fc-v880 after the sandbox restarted)
+vmlinux                                      sched_process_exec     ok        (struct task_struct *, int, struct linux_binprm *)   names: p, old_pid, bprm
+vmlinux                                      sched_process_fork     ok        (struct task_struct *, struct task_struct *)         names: parent, child
+vmlinux                                      sched_process_exit     ok+1      (struct task_struct *, bool)                         names: p, group_dead
+vmlinux                                      sys_enter              ok        (struct pt_regs *, long)                             names: regs, id
+vmlinux                                      sys_exit               ok        (struct pt_regs *, long)                             names: regs, ret
+vmlinux                                      inet_sock_set_state    ok        (struct sock *, int, int)                            names: sk, oldstate, newstate
+vmlinux                                      module_load            absent                                                         
+
+== exec-corpus/dev/fuzz_score.py (hypothesis)
+regressions: ok
+test_strace: ok
+test_snoopy: ok
+test_audit: ok
+test_bpftrace: ok
+test_sensor: ok
+
+== exec-corpus/dev/fuzz_validate_events.py (hypothesis)
+regression unhashable ActionType: rejected
+regression 100k-deep nesting: rejected
+regression NaN literal: rejected
+regression valid synthetic event (control): ACCEPTED
+regression Infinity literal: rejected
+regression duplicate key, otherwise valid: rejected
+regression lone surrogate in a key: rejected
+regression lone surrogate in a value: rejected
+test_record_never_raises: ok
+test_stream_never_raises: ok
+test_breaking_a_typed_column_is_caught: ok

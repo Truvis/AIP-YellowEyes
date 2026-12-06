@@ -1,0 +1,121 @@
+A connection accepted through socketcall (REVIEW-V8.md, section 4.2)
+
+Kit v8 binaries (sensor/bin), sandbox, kernel 6.18.44-fc-v880, x86_64, 2026-11-24. The sensor ran with its
+defaults and wrote to a directory of its own; the program below ran once while it was up; the sensor was then
+ended with SIGTERM. Of the sensor's output only the events of the program itself are shown, and of those only
+the three columns named.
+
+What it shows: the listener accepted four connections. The two calls that have a number of their own in the
+table of the calls the sensor follows produced InboundConnectionAccepted (the native accept, and accept4 by its
+32-bit number through int 0x80). The two that went through socketcall, 32-bit number 102, returned a descriptor
+as well and produced none. All four connections have the connecting side's ConnectionSuccess, because the same
+process connected. No counter of the sensor moved, so nothing says that an event is missing.
+
+== How it was run
+    gcc -O1 -Wall -o acc4 acc4.c
+    sensor/bin/cmdwatchd --out-dir DIR/events --heartbeat 1s &
+    (wait for the first heartbeat) ; ./acc4 ; sleep 2 ; kill -TERM (the sensor)
+
+== Output of the program, then its events and the sensor's counters
+    listening on port 34203
+    1 accept()                              returned 5, client port 33864
+    2 accept4 as number 364 by int 0x80     returned 7, client port 33878
+    3 socketcall(SYS_ACCEPT) by int 0x80    returned 9, client port 33892
+    4 socketcall(SYS_ACCEPT4) by int 0x80   returned 11, client port 33906
+    exit status 0
+
+    events of the process acc4, in the order the sensor wrote them:
+      ActionType                   LocalPort  RemotePort
+      ListeningConnectionCreated   34203                
+      ConnectionSuccess            33864      34203     
+      InboundConnectionAccepted    34203      33864     
+      ConnectionSuccess            33878      34203     
+      InboundConnectionAccepted    34203      33878     
+      ConnectionSuccess            33892      34203     
+      ConnectionSuccess            33906      34203     
+    the sensor's counters, first heartbeat (start) and last (stop):
+      KernelDropped      0 -> 0
+      RateLimited        0 -> 0
+      RecursionMisses    0 -> 0
+      Unaccounted        0 -> 0
+      DecodeErrors       0 -> 0
+      OutputErrors       0 -> 0
+      SyscallsSkipped    None -> 0
+      ObjectMismatches   None -> 0
+      UnknownActors      0 -> 0
+      NoOwner            None -> 0
+      ModulesMissing '', ProgramsMissing '', ActionsMissing ''
+
+    sensor: cmdwatchd: started: cmdwatchd ref-0.5.0, cw-kern 0.3.2, Linux 6.18.44-fc-v880, modules process,file,network,kernel, snapshot full, output to files in DIR/events
+    sensor: cmdwatchd: stopped after 3s: 245 events written
+
+== acc4.c
+    // acc4.c: experiment for REVIEW-V8 section 4.2 (not part of the sensor). One 64-bit process
+    // accepts four loopback connections, each in another way:
+    //   1. accept(), the native system call
+    //   2. accept4 by its 32-bit number (364), entered with int 0x80
+    //   3. socketcall(SYS_ACCEPT), 32-bit number 102, entered with int 0x80
+    //   4. socketcall(SYS_ACCEPT4), the same call with the other subcall
+    // It prints the client port of each connection, so the sensor's events can be told apart.
+    // Ways 2 to 4 use the 32-bit entry of an x86-64 kernel, which takes 32-bit registers: the
+    // argument block of socketcall therefore has to lie below 4 GiB (MAP_32BIT).
+    #define _GNU_SOURCE
+    #include <arpa/inet.h>
+    #include <netinet/in.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <sys/mman.h>
+    #include <sys/socket.h>
+    #include <unistd.h>
+
+    static int port;
+
+    // Connect to the listener and return the client's own port.
+    static int client(void)
+    {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, me;
+        socklen_t l = sizeof me;
+        if (c < 0 || connect(c, (void *)&a, sizeof a) || getsockname(c, (void *)&me, &l)) { perror("connect"); exit(1); }
+        return ntohs(me.sin_port);
+    }
+
+    // One system call through int 0x80: number in eax, arguments in ebx, ecx, edx, esi.
+    static long int80(long nr, long a1, long a2, long a3, long a4)
+    {
+        long r;
+        __asm__ volatile ("int $0x80" : "=a"(r) : "a"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4) : "memory");
+        return r;
+    }
+
+    int main(void)
+    {
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        socklen_t al = sizeof a;
+        int ls = socket(AF_INET, SOCK_STREAM, 0);
+        if (ls < 0 || bind(ls, (void *)&a, sizeof a) || listen(ls, 8) || getsockname(ls, (void *)&a, &al)) { perror("listen"); return 1; }
+        port = ntohs(a.sin_port);
+        unsigned int *args = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        if (args == MAP_FAILED) { perror("mmap MAP_32BIT"); return 1; }
+        printf("listening on port %d\n", port);
+
+        int p = client();
+        long r = accept(ls, NULL, NULL);
+        printf("1 accept()                              returned %ld, client port %d\n", r, p);
+
+        p = client();
+        r = int80(364, ls, 0, 0, 0);
+        printf("2 accept4 as number 364 by int 0x80     returned %ld, client port %d\n", r, p);
+
+        p = client();
+        args[0] = (unsigned)ls; args[1] = 0; args[2] = 0; args[3] = 0;
+        r = int80(102, 5, (long)args, 0, 0);
+        printf("3 socketcall(SYS_ACCEPT) by int 0x80    returned %ld, client port %d\n", r, p);
+
+        p = client();
+        r = int80(102, 18, (long)args, 0, 0);
+        printf("4 socketcall(SYS_ACCEPT4) by int 0x80   returned %ld, client port %d\n", r, p);
+        fflush(stdout);
+        sleep(1);
+        return 0;
+    }

@@ -1,0 +1,10 @@
+Go native fuzzing of the daemon, final code (cmdwatchd ref-0.4.0, sha256 a4e3bf09142b48b1...), go1.24.7, 40 s per target, synthetic seeds only
+FuzzRecord: 149518 executions, PASS
+FuzzJSONString: 868491 executions, PASS
+FuzzSyslogFit: 676695 executions, PASS
+FuzzRedact: 359346 executions, PASS
+FuzzHello: 986428 executions, PASS
+FuzzKernelVersion: 1399809 executions, PASS
+FuzzRelay: 177715 executions, PASS
+FuzzHeartbeatFinding: 1346540 executions, PASS
+total executions: 5964542

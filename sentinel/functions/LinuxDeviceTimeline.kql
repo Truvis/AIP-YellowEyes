@@ -1,0 +1,25 @@
+// params: device:string, lookback:timespan = 1d
+// Device timeline, Defender style: one row per event with the detail that matters for its type.
+// device is matched exactly (==), which lets the engine use the index: pass the name as the sensor writes it.
+// Detail is chosen by event type, and the first case that matches wins: the command line for
+// ProcessCreated, the old and the new path for a rename, path and mode for a chmod, the path
+// for the other file events, both ends for a connection, the local end for a listener, and
+// AdditionalFields for everything else (kernel module events and the sensor's own events).
+// Known limits: AccountName is filled for process events only, and Detail is empty for
+// ProcessExited, which carries no command line.
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(lookback)
+| where DeviceName == device
+| extend Detail = case(
+    ActionType in ("ProcessCreated", "ProcessExited"), ProcessCommandLine,
+    ActionType == "FileRenamed", strcat(PreviousFolderPath, " -> ", FolderPath),
+    ActionType == "FileModeChanged", strcat(FolderPath, " mode ", FileMode),
+    ActionType startswith "File", FolderPath,
+    ActionType in ("ConnectionRequest", "ConnectionSuccess", "ConnectionFailed", "InboundConnectionAccepted"),
+        strcat(LocalIP, ":", tostring(LocalPort), " -> ", RemoteIP, ":", tostring(RemotePort), " ", Protocol),
+    ActionType == "ListeningConnectionCreated", strcat("listen ", LocalIP, ":", tostring(LocalPort), " ", Protocol),
+    AdditionalFields)
+| project TimeGenerated, ActionType, Detail, InitiatingProcessFileName, InitiatingProcessCommandLine,
+          AccountName, LoginUid, ProcessId, InitiatingProcessId, ReportId
+// ReportId puts events of the same millisecond in the order the sensor wrote them.
+| order by TimeGenerated asc, ReportId asc

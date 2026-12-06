@@ -1,0 +1,43 @@
+exec-corpus/sensor-security/run.sh, rerun for v8 (the four parts; kernel 6.18.44-fc-v819)
+
+## 1. TOCTOU: syscall-entry hook vs opened file (200000 opens, path flipped by a second thread)
+
+
+truth opens: phantom-SECRET00=135157 phantom-decoy000=64843 failed=0
+sys_enter hook recorded: SECRET00=145171 decoy000=54829
+opened-file view (fd -> struct file at sys_exit): SECRET00=135157 decoy000=64843
+mislabelled by the sys_enter hook: 82978 of 200000 (41.49%): SECRET00 opened but decoy recorded=36482, decoy opened but SECRET00 recorded=46496
+
+## 2. argv/comm spoofing after exec
+proc_cmdline_after=[kworker/u8:2-events_unbound]
+
+
+EXEC pid=11413 comm=argv_spoof argv=./argv_spoof spoof-marker --db-password=NotARealSecret123 
+OPEN pid=11413 comm=kworker/u8:2 argv_reread=[kworker/u8:2-events_unbound]                              file=spoof-marker
+
+## 3. Capabilities for a tracing program, and bpf_probe_write_user
+root (all capabilities)                      load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+root without CAP_SYS_ADMIN                   load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534 + CAP_BPF + CAP_PERFMON            load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534, cmdwatch.service privilege model  load=OK attach=OK raw_tp=OK probe_write_user=EINVAL (program of this type cannot use helper bpf_probe_write_user#36)
+uid 65534 + CAP_BPF only                     load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+uid 65534 + CAP_PERFMON only                 load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+uid 65534, no capabilities                   load=EPERM attach=skipped raw_tp=load: EPERM probe_write_user=EPERM ()
+
+
+
+BPF_PROG_LOAD calls seen by a sys_enter/exit_bpf tracepoint observer (uid, comm, result):
+  @prog_load[0, bpftrace, ok]: 1
+  @prog_load[0, bpf_caps, failed]: 2
+  @prog_load[65534, bpf_caps, ok]: 4
+  @prog_load[0, bpf_caps, ok]: 4
+  @prog_load[65534, bpf_caps, failed]: 11
+AUDIT_BPF check skipped: kernel audit not enabled with a daemon
+
+## 4. systemd unit exposure (systemd-analyze security --offline=yes; lower is better)
+  Overall exposure level for cmdwatch-naive.service: 9.4 UNSAFE :-{
+  Overall exposure level for cmdwatch.service: 1.0 OK :-)
+  systemd-analyze verify cmdwatch.service: clean (ExecStart swapped for /usr/bin/true)
+
+kernel 6.18.44-fc-v819; lockdown: securityfs not mounted; LSMs: 
+kernel.unprivileged_bpf_disabled=2 kernel.perf_event_paranoid=2

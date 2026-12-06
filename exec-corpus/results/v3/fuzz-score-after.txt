@@ -1,0 +1,6 @@
+regressions: ok
+test_strace: ok
+test_snoopy: ok
+test_audit: ok
+test_bpftrace: ok
+test_sensor: ok

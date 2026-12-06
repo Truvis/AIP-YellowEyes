@@ -1,0 +1,56 @@
+caught  the eye and its band are red
+        svg.fills: mark.svg: colours outside its palette: #FF0000
+caught  the eye sits in front of the head
+        svg.eye: mark.svg: the eye is at (13.00, 5.50), expected (8.5, 5.5); the eye is not inside the head; the band begins 4.98 from the centre of the eye, not on its circle; the band ends 5.58 from the centre of the eye, not on its circle
+caught  the pupil is off the centre of the eye
+        svg.eye: mark.svg: the pupil is not at the centre of the eye
+caught  the pupil is as large as the eye
+        svg.eye: mark.svg: the pupil has a radius of 1.50, expected 0.62; the pupil is not smaller than the eye
+caught  the upper edge of the band leaves the eye at an angle
+        svg.eye: mark.svg: where the band begins it meets the eye at an angle, not on a tangent
+caught  the pupil is missing
+        svg.mark: mark.svg: missing: pupil
+caught  the head is painted before the bill
+        svg.mark: mark.svg: painted in the order tile, body, front, head, bill, band, eye, pupil; expected tile, body, front, bill, head, band, eye, pupil
+caught  the bird looks to the left
+        svg.mark: mark.svg: the bill does not point to the right
+caught  the tile has plain corners
+        svg.mark: mark.svg: the corners of the tile have a radius of 0.000 of its side, expected 0.22
+caught  the tile is a rect with an rx attribute, which CairoSVG draws with flatter corners
+        svg.mark: mark.svg: the tile is not a path that draws a square, with plain corners or quarter circles
+caught  the bill is yellow
+        svg.yellow: mark.svg: yellow is also used by: bill
+caught  a text element is added
+        svg.self-contained: mark.svg: element text
+caught  a picture linked from another site is added
+        svg.self-contained: mark.svg: a reference in href on image, attribute href on image, element image
+caught  a style attribute is added to the head
+        svg.self-contained: mark.svg: attribute style on circle
+caught  the last square of the foot is flipped (the name ends in d)
+        svg.foot: social-preview.svg: the squares read yelloweyd, expected yelloweye
+caught  one square of the foot is missing
+        svg.foot: social-preview.svg: byte 2 has 2 squares, expected 8
+caught  the letters of the dark logo are navy
+        svg.letters: logo-dark.svg: the letters are outlines in #0B2230, expected #F4EFE6
+caught  the one-colour mark has no hole for the eye
+        svg.mono: mark-mono.svg: the head is not a circle with one hole (two outlines, fill-rule evenodd)
+caught  the one-colour mark has lost the line along its front
+        svg.mono: mark-mono.svg: the body is not two closed outlines, the back and the line along the front
+caught  the eye is painted over in icon-64.png
+        png.yellow: png/icon-64.png: 0 yellow pixels where the area predicts 147, 0 of them away from the eye
+caught  a yellow square in a corner of social-preview.png
+        png.yellow: social-preview.png: 2441 yellow pixels where the area predicts 2061, 400 of them away from the eye
+caught  the pupil is yellow in icon-16.png
+        png.bird: png/icon-16.png: the pupil shows #FFC629, expected #0B2230
+caught  icon-48.png is mirrored, the bird looks to the left
+        png.bird: png/icon-48.png: the pupil shows #FFC629, expected #0B2230; the eye, left of the pupil shows #0B2230, expected #FFC629; the band shows #1E465C, expected #FFC629; the back shows #F4EFE6, expected #0B2230; the front shows #0B2230, expected #F4EFE6; the bill shows #0B2230, expected #F4EFE6
+caught  the last square of the foot is painted over in social-preview.png
+        png.foot: social-preview.png: no square where the drawing has one, at x 1102
+caught  avatar-512.png is scaled to 500 pixels
+        png.size: png/avatar-512.png: 500 x 500 pixels, expected 512 x 512
+caught  logo-light.png is squeezed to half its height
+        png.matches-svg: png/logo-light.png: logo-light.svg at 3 pixels to the unit, but the height does not follow or the scale is not the one asked for
+caught  a pale yellow #FFE89A on white
+        contrast: #FFE89A on #FFFFFF: 1.22 to 1, at least 3.0 wanted (control)
+clean   the unaltered files: every check passes
+28 of 28 controls behaved as expected

@@ -1,0 +1,21 @@
+# Kit v9: the files that are allowed not to be the plain rename of their v8 file.
+#
+# dev/rename_kit.py check KIT-V8 KIT-V9 --expected THIS-FILE accepts a file that differs from the plain
+# rename, a new file, and a file in which an old name still stands, only if it is listed here. It also
+# fails if a file listed here turns out to be the plain rename after all, so the list cannot hold more
+# than it needs. One entry a line: the path, a tab, the reason. A path that ends in a slash stands for
+# every file under that folder.
+README.md	the front page was written again: the logo, what the kit is, the status of v9. It says what the kit and its sensor were called before
+REVIEW-V9.md	new: the report on the rename. Its table has the old names beside the new ones
+DEPLOY-AND-TEST.md	a line on v9 under "What was proven", and rows for REVIEW-V9.md, results/v9 and branding in the list of files
+sensor/README.md	two passages on v9, each of which names the two programs by their old names; the two unpack commands name the v9 archive
+sensor/TROUBLESHOOTING.md	the unpack command names the v9 archive
+exec-corpus/README.md	rows for the two new tools and for results/v9; a sentence that earlier results carry the old names
+.gitattributes	two comment lines that spoke of the v8 archive as the current release
+exec-corpus/dev/install_selftest.sh	five expectations of a directory listing: ye-kern sorts before yelloweyed, where cmdwatchd sorted before cw-kern (REVIEW-V9.md, section 3)
+sensor/bin/BUILDINFO	describes this build and says how its three files relate to those of v8, by their old names
+sensor/bin/SHA256SUMS	the checksums of this build
+branding/	new: the name, the logo and the tools that draw and check it. NAME.md lists the names that were considered, the old one among them
+exec-corpus/dev/rename_kit.py	new: the table of the rename and this check. It has to spell the old names to replace them
+exec-corpus/dev/bpfobj_renamed.py	new: the same question for the built kernel programs. Its usage text names the old object file
+exec-corpus/results/v9/	new: the results of v9. Some of them quote old names: the comparison of the kernel programs with those of v8, the control build of the v8 sources, the self-tests of the two checks, and this list

@@ -1,0 +1,11 @@
+name: yelloweye
+tagline: Linux eBPF telemetry sensor
+foot text: yelloweye
+colours: ink #0B2230, paper #F4EFE6, sea #3D7E9A, eye #FFC629, muted #1E465C, soft #9FB3BF
+python: 3.13.18
+fontTools: 4.67.0
+hb-shape: hb-shape (HarfBuzz) 8.3.0
+rsvg-convert: rsvg-convert version 2.58.0
+convert: Version: ImageMagick 6.9.12-98 Q16 x86_64 18038 https://legacy.imagemagick.org
+wordmark font: Dosis-ExtraBold, Version 1.007, Dosis-ExtraBold.otf, sha256 ff777914f42321e65011f0a5730e6192c34530c64ae7c09144bd3839038d683e
+text font: IBMPlexMono-Medm, Version 2.3, IBMPlexMono-Medium.ttf, sha256 6f390a008f2f3b530b6bd4b2b410261f550b3cd366dc4a8bbc13527011437e81

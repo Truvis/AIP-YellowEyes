@@ -1,0 +1,39 @@
+// Sensor integrity: the sensor says its telemetry was interfered with, or that a process
+// produced a result the sensor will not log as fact. Candidate for a scheduled analytics rule.
+//   unaccounted       records left the kernel programs and never reached the sensor: another
+//                     process read the ring buffer. Needs root or CAP_BPF. Always 0 otherwise.
+//   selfcheck_failed  the sensor's own test file event did not come back: file events are blind.
+//   syscall_skipped   a syscall reported success without having run: a seccomp filter or a
+//                     tracer supplied the result. Reported only with --verify-entry.
+//   object_mismatch   the descriptor a syscall returned held something else when the sensor
+//                     looked at it: another thread swapped it. The process is named.
+// The other SensorDropped reasons are about capacity: see sensor-loss.kql.
+// The window is on arrival time (ingestion_time), the pattern Microsoft documents for ingestion
+// delay in scheduled rules. It also means a host clock set back before the tampering does not
+// move the events out of the window. TimeGenerated only limits the scan: Azure Monitor accepts
+// a TimeGenerated up to 2 days older than the time it received the record.
+let lookback = 1h;
+LinuxSensorEvents_CL
+// Scan two days more than the lookback on the event time, then cut on the arrival time: see
+// the note above.
+| where TimeGenerated > ago(lookback + 2d)
+| where ActionType == "SensorDropped"
+| where ingestion_time() > ago(lookback)
+| extend d = parse_json(AdditionalFields)
+| extend Reason = tostring(d.Reason)
+| where Reason in ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch")
+// One row per device, session, reason and process: the number of reports, the sum of their
+// counts and what they were about. Reports without a process have empty process columns.
+| summarize Reports = count(), Total = sum(tolong(d.Count)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+            About = make_set(tostring(d.About), 16), CommandLine = take_any(InitiatingProcessCommandLine)
+          by DeviceName, SensorBootId, Reason, InitiatingProcessUniqueId, InitiatingProcessId,
+             InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessAccountName
+// High: events are missing without a trace (the ring buffer was read by someone else, or file
+// events no longer arrive). Medium: one forged result, which was caught. Low: one event that
+// could not be named.
+| extend Severity = case(Reason in ("unaccounted", "selfcheck_failed"), "High",
+                         Reason == "syscall_skipped", "Medium", "Low")
+| project LastSeen, DeviceName, Severity, Reason, Total, Reports, About, InitiatingProcessFileName,
+          InitiatingProcessFolderPath, InitiatingProcessId, InitiatingProcessAccountName, CommandLine,
+          FirstSeen, InitiatingProcessUniqueId, SensorBootId
+| order by Severity asc, LastSeen desc

@@ -1,0 +1,36 @@
+Reference sensor ref-0.5.0 (ye-kern 0.3.2, wire ABI 2), x86_64.
+Built 2026-12-05 in the kit's sandbox with ./build.sh from the source in this kit:
+  Ubuntu 24.04.5, clang 18.1.3, gcc 13.3.0, go1.24.7, libbpf 1.3.0, elfutils (libelf) 0.190, zlib 1.3, zstd 1.5.5, glibc 2.39
+  yelloweye.bpf.o  clang -O2 -g -target bpf, then llvm-strip -g (BTF kept)
+  ye-kern          gcc -O2 -static-pie, stack protector, FORTIFY_SOURCE=2, full RELRO; contains yelloweye.bpf.o
+  yelloweyed       CGO_ENABLED=0 go build -trimpath -ldflags='-s -w', standard library only
+These are the binaries the results in exec-corpus/results/v9 were produced with.
+Kit v9 is kit v8 under another name (../../REVIEW-V9.md): cmdwatchd became yelloweyed, cw-kern
+became ye-kern, and so on through every identifier, file name, path and message. No statement
+changed, and the version strings are those of v7 and v8. The three files are new files all the
+same, because each of them carries the names:
+  yelloweye.bpf.o  v8's cmdwatch.bpf.o with the names exchanged and nothing else: the same
+                   instructions byte for byte (59,008 bytes in 10 sections), the same maps,
+                   function table and 431 CO-RE relocations, the same line and column in each
+                   of the 2,688 records of the line table. 31 symbols, 35 types and 679 quoted
+                   source lines carry another name, each of them the old one put through the
+                   table of the rename (exec-corpus/dev/bpfobj_renamed.py; its output is
+                   exec-corpus/results/v9/kernel-programs-v8-v9.txt). So the kernel-side
+                   measurements of v4 (syscall tax, program run times) and the comparison with
+                   the type information of 44 kernel packages in v7 still describe the programs
+  ye-kern          not comparable with v8's cw-kern byte for byte: its messages and paths carry
+  yelloweyed       the names, and the daemon's are one letter longer. What stands for these two
+                   is the source, which exec-corpus/dev/rename_kit.py shows to be v8's with the
+                   names exchanged (exec-corpus/results/v9/rename-check.md), and the tests, run
+                   again on these files (exec-corpus/results/v9/README.md)
+Seven builds, in the kit and in copies of it at other paths, the last with an empty Go build
+cache, gave byte-identical files (exec-corpus/results/v9/build.txt).
+The v8 sources, built the same day with the same toolchain, still gave v8's three files, so
+nothing in the toolchain has moved since v8. With the toolchain versions above, ../build.sh
+should give the checksums in SHA256SUMS; with another toolchain it will not.
+go1.24 is no longer supported upstream (https://go.dev/doc/devel/release): rebuild with a
+supported Go before using these binaries anywhere that matters; the installer then reports
+a local build, which is expected.
+Check the files with:  sha256sum -c SHA256SUMS   (run inside this directory)
+Rebuild before using the sensor anywhere that matters:  ../build.sh
+ye-kern statically contains libbpf, libelf, zlib, zstd and glibc; see the licensing note in ../README.md.

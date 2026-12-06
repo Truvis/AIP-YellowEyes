@@ -1,0 +1,603 @@
+// yelloweyed: the unprivileged half of the reference sensor.
+//
+// It starts ye-kern (which loads the kernel programs and then drops its privileges), reads
+// the records ye-kern copies out of the ring buffer, attributes them through the process
+// cache and writes Defender-profile events as JSON Lines and, optionally, syslog.
+//
+//	yelloweyed --out-dir /var/log/yelloweye --group yelloweye-logreaders
+//	yelloweyed --modules process,network --syslog unixgram:/dev/log --out-dir ""
+//	yelloweyed --frames capture.bin --stdout        (replay recorded frames; needs nothing)
+//
+// Standard library only: nothing is fetched at build time.
+package main
+
+import (
+	"bufio"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// How to read this file
+//
+// main() is the whole life of the daemon, in this order:
+//   1. the options, and the modes that do something else and exit (--version, --doctor,
+//      --selftest-redact);
+//   2. the Sensor value: host identity, process cache, redaction, and where process ids can
+//      be looked up;
+//   3. the outputs (files, syslog, stdout), of which at least one is required;
+//   4. the source of frames: a recording (--frames), or ye-kern started as a child. Once the
+//      child is started this process gives up every privilege it has;
+//   5. the loop: one frame at a time until the pipe ends;
+//   6. the end: ye-kern's exit code is taken over, a last heartbeat is written, the outputs are
+//      flushed and closed.
+// The functions in front of main() are the checks it makes before it trusts something: the
+// ye-kern binary it is about to run (checkKern and its two helpers) and the output directory.
+//
+// Exit codes: 0 after a normal stop; 1 for a failure that may go away, which systemd answers by
+// starting the sensor again; 64 for a mistake in the arguments; and ye-kern's own codes 10 to
+// 13 passed on. The unit does not retry the last five (RestartPreventExitStatus).
+
+// fatal ends the daemon for a reason that is not a mistake in its arguments: exit code 1. The
+// log gets two seconds to put the line out.
+func fatal(format string, a ...any) {
+	lg.Errorf(format+resourceHint(a...), a...)
+	lg.close(2 * time.Second)
+	os.Exit(1)
+}
+
+// exitUsage is the exit code for a mistake in the arguments, which trying again cannot mend:
+// EX_USAGE of sysexits.h, and systemd shows it as status=64/USAGE. The unit lists it under
+// RestartPreventExitStatus; exit code 1, by contrast, means: try again. It was 2 until kit v6.
+// But 2 is also what a Go program exits with when it panics or when it is aborted with SIGABRT,
+// as systemd's watchdog does, and the unit must start the sensor again then: with 2 on its
+// list of codes not to retry, a crashed sensor stayed down.
+const exitUsage = 64
+
+// usage ends the daemon for a mistake in its own arguments, with exitUsage.
+func usage(format string, a ...any) {
+	lg.Errorf(format, a...)
+	lg.close(2 * time.Second)
+	os.Exit(exitUsage)
+}
+
+// resourceHint adds what to do when one of the errors says the process or the host ran out
+// of file descriptors. The bare "too many open files" names neither the limit nor the need.
+func resourceHint(a ...any) string {
+	for _, v := range a {
+		if err, ok := v.(error); ok && (errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)) {
+			return " (out of file descriptors: raise the limit with ulimit -n, or LimitNOFILE= in the unit; the sensor needs about 32)"
+		}
+	}
+	return ""
+}
+
+// checkKern refuses to start a ye-kern that someone else could have replaced: it is the one
+// program here that runs with capabilities. kit reports that it was accepted for being this
+// yelloweyed's neighbour and of its owner (see kernOwnerOK), and owner is who that is.
+func checkKern(path string) (kit bool, owner uint32, err error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return false, 0, fmt.Errorf("ye-kern: %w", err)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || !st.Mode().IsRegular() {
+		return false, 0, fmt.Errorf("%s is not a regular file", path)
+	}
+	if st.Mode().Perm()&0o022 != 0 {
+		return false, sys.Uid, fmt.Errorf("%s is writable by group or others (mode %04o); refusing to run it", path, st.Mode().Perm())
+	}
+	self, beside := besideSelf(path)
+	ok, kit = kernOwnerOK(sys.Uid, uint32(os.Geteuid()), self, beside)
+	if !ok {
+		return false, sys.Uid, fmt.Errorf("%s is owned by uid %d; it must belong to root, to the user running the sensor, or to the owner of the yelloweyed next to it", path, sys.Uid)
+	}
+	return kit, sys.Uid, nil
+}
+
+// kernOwnerOK is the rule for who may own ye-kern. uid owns it and euid runs this process;
+// self owns the yelloweyed that is running, and beside says ye-kern lies next to that file.
+//
+// Root and the user running the sensor, as ever. The third case is a kit that a user unpacked
+// and starts with sudo, where both files are that user's: whoever owns the program that is
+// running already decides what this process does, so a ye-kern of the same owner in the same
+// directory is nobody new to trust. Installed, both files are root's and the case never
+// arises. kit reports that it was this third case.
+func kernOwnerOK(uid, euid, self uint32, beside bool) (ok, kit bool) {
+	if uid == 0 || uid == euid {
+		return true, false
+	}
+	if beside && uid == self {
+		return true, true
+	}
+	return false, false
+}
+
+// besideSelf says who owns the program file this process is running and whether path is a
+// file, not a link, in that file's directory. When it cannot tell, the answer is no.
+func besideSelf(path string) (owner uint32, beside bool) {
+	running, err := os.Stat("/proc/self/exe") // the file itself, whatever its name is by now
+	if err != nil {
+		return 0, false
+	}
+	sys, ok := running.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	name, err := os.Executable()
+	if err != nil {
+		return 0, false
+	}
+	if named, err := os.Stat(name); err != nil || !os.SameFile(named, running) {
+		return 0, false // the name no longer leads to the file that is running
+	}
+	if link, err := os.Lstat(path); err != nil || !link.Mode().IsRegular() {
+		return 0, false
+	}
+	mine, err1 := os.Stat(filepath.Dir(name))
+	its, err2 := os.Stat(filepath.Dir(path))
+	if err1 != nil || err2 != nil || !os.SameFile(mine, its) {
+		return 0, false
+	}
+	return sys.Uid, true
+}
+
+// dirHint says what to do about the usual reasons an output directory cannot be used.
+func dirHint(err error) string {
+	switch {
+	case errors.Is(err, syscall.ENOENT):
+		return " (the parent directory does not exist: create it, or choose another --out-dir)"
+	case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EPERM):
+		return " (this user may not create or open it: create it for the sensor's account, as install.sh does, or choose another --out-dir)"
+	case errors.Is(err, syscall.EROFS):
+		return " (the filesystem is read-only)"
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		return " (no space left)"
+	}
+	return ""
+}
+
+// groupID turns a group name or number into a number. Names come from /etc/group only, for the
+// reason user names come from /etc/passwd only (host.go): no lookup may leave the host.
+func groupID(name string) (int, error) {
+	if id, err := strconv.Atoi(name); err == nil {
+		return id, nil
+	}
+	f, err := os.Open("/etc/group")
+	if err != nil {
+		return -1, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		p := strings.Split(sc.Text(), ":")
+		if len(p) >= 3 && p[0] == name {
+			return strconv.Atoi(p[2])
+		}
+	}
+	return -1, fmt.Errorf("group %q not found in /etc/group", name)
+}
+
+func main() {
+	self, _ := os.Executable()
+	// The options. The text behind each one is its documentation, and --help prints them all.
+	// Modules, ring size, wake-up threshold, rate, burst and reserve are passed to ye-kern on
+	// every start, so ye-kern's own defaults matter only when it is run by hand.
+	var (
+		kern      = flag.String("kern", filepath.Join(filepath.Dir(self), "ye-kern"), "path to ye-kern")
+		modules   = flag.String("modules", "process,file,network,kernel", "modules to load")
+		outDir    = flag.String("out-dir", "/var/log/yelloweye", `directory for events-YYYYMMDDHH.json ("" disables file output)`)
+		group     = flag.String("group", "", "group that may read the files (root runs only; under systemd use Group=)")
+		syslogTo  = flag.String("syslog", "", "also send events to syslog: unixgram:/dev/log, udp:host:514 or tcp:host:514")
+		syslogFmt = flag.String("syslog-format", "bsd", "header of a syslog message sent to a udp: or tcp: target: bsd (RFC 3164, read correctly by rsyslog and syslog-ng as installed) or rfc5424 (syslog-ng needs flags(syslog-protocol) on its source for it)")
+		syslogMax = flag.Int("syslog-max", 8000, "largest syslog message in bytes")
+		syslogQ   = flag.Int("syslog-queue", 4096, "syslog messages that may wait for a slow receiver before new ones are dropped and counted (16 to 65536; memory used is at most this times --syslog-max)")
+		toStdout  = flag.Bool("stdout", false, "also write events to stdout")
+		ringMB    = flag.Int("ring-mb", 8, "kernel ring buffer size in MiB (power of two)")
+		wake      = flag.Int("wake-bytes", 65536, "wake the reader once this much is waiting (0: let the kernel decide per record)")
+		rate      = flag.Int("rate", 500, "file events per second allowed per process (0: unlimited)")
+		burst     = flag.Int("burst", 2000, "burst allowed on top of --rate")
+		beat      = flag.Duration("heartbeat", time.Minute, "SensorHeartbeat interval")
+		redact    = flag.Bool("redact", true, "remove secrets from command lines")
+		hash      = flag.Bool("hash", false, "compute SHA256 of executed files the daemon can read")
+		keepHours = flag.Int("keep-hours", 0, "delete the sensor's own files after this many hours (0: never; AMA needs at least 48)")
+		frames    = flag.String("frames", "", `read frames from this file ("-" for stdin) instead of starting ye-kern`)
+		record    = flag.String("record", "", "also save the raw frames to this file")
+		noSnap    = flag.Bool("no-snapshot", false, "skip the startup snapshot of existing processes")
+		verify    = flag.Bool("verify-entry", false, "also hook syscall entry, so a result faked with seccomp is reported instead of logged (adds a second program to every syscall)")
+		reserve   = flag.Int("reserve-pct", 25, "share of the ring buffer file events may not use (keeps room for process, network and kernel events; 0: none)")
+		cacheMax  = flag.Int("cache-max", 131072, "most processes to keep context for (0: no limit)")
+		kernArgs  = flag.String("kern-args", "", "extra arguments for ye-kern (testing)")
+		procfs    = flag.String("procfs", "", "where the host's /proc is mounted, for a sensor in a container that does not share the host's PID namespace (default: /proc when it does, no lookups when it does not)")
+		strict    = flag.Bool("strict", false, "do not start unless every program asked for and the startup snapshot can run (default: start with what the kernel can run and report the rest as missing in every heartbeat)")
+		logLevel  = flag.String("log-level", "info", "what to write to stderr: error, warn, info or debug (SIGUSR2 switches between info and debug while running)")
+		debug     = flag.Bool("debug", false, "the same as --log-level debug, and ye-kern reports what libbpf says")
+		doctor    = flag.Bool("doctor", false, "check whether the sensor can run on this host, say what is in the way and how to fix it, then exit")
+		noLive    = flag.Bool("no-live", false, "with --doctor: skip the live test (one marked event per module, through a sensor started for a few seconds or through the one already running)")
+		jsonOut   = flag.Bool("json", false, "with --doctor: print the findings as JSON")
+		version   = flag.Bool("version", false, "print the version")
+		redactST  = flag.Bool("selftest-redact", false, "run the redaction corpus and exit")
+	)
+	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError) // not ExitOnError: that exits with 2 (see exitUsage)
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(exitUsage) // the flag package has said what is wrong
+	}
+	dumpErr := noDump() // before the first record is read; reported once the log level is known
+	// A reader of stdout or stderr that goes away (a closed terminal, a log collector that
+	// died) must not end the sensor. A Go program that has not asked for SIGPIPE exits on a
+	// write to a broken pipe on descriptor 1 or 2 (package os/signal, "SIGPIPE"), whatever
+	// the parent set, so the signal is asked for and never read: the write then fails with
+	// EPIPE and is handled where it happens.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	if *version {
+		fmt.Println("yelloweyed", sensorVersion, "abi", YE_ABI_VERSION)
+		return
+	}
+	// The log level is known from here on. What was noticed before that (dumpErr) is said now.
+	level, err := parseLevel(*logLevel)
+	if err != nil {
+		usage("%v", err)
+	}
+	if *debug {
+		level = lvDebug
+	}
+	lg.level.Store(level)
+	if dumpErr != nil {
+		lg.Warnf("this process could not be made non-dumpable (%v): if it crashed, a core file of it would contain command lines of other processes", dumpErr)
+	}
+	// --doctor is a program of its own (doctor.go). It is given the options a start would use, so
+	// that it checks what a start would do.
+	if *doctor {
+		code := runDoctor(doctorOpts{kern: *kern, outDir: *outDir, modules: *modules, syslog: *syslogTo, live: !*noLive, json: *jsonOut, self: self,
+			kernArgs: strings.Fields(*kernArgs), procfs: *procfs})
+		lg.close(2 * time.Second)
+		os.Exit(code)
+	}
+	// The rules are compiled even with --redact=false, so a broken rule file shows at every start.
+	red, err := newRedactor(*redact)
+	if err != nil {
+		fatal("%v", err)
+	}
+	// --selftest-redact: run the embedded corpus through the Go expressions and exit, with 1 if
+	// a case fails. The rules are switched on for it, whatever --redact says.
+	if *redactST {
+		red.on = true
+		pos, neg, bad, msgs := red.selftest()
+		for _, m := range msgs {
+			fmt.Println("FAIL", m)
+		}
+		fmt.Printf("Go regexp: %d positive, %d negative, %d failure(s)\n", pos, neg, bad)
+		if bad > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Module names are checked here as well as in ye-kern, so that a typing error is a usage
+	// error of this program (64) and not a child that fails.
+	for _, m := range strings.Split(*modules, ",") {
+		if m = strings.TrimSpace(m); m != "" && !strings.Contains(","+strings.Join(moduleOrder, ",")+",", ","+m+",") {
+			usage("--modules: unknown module %q (the modules are %s)", m, strings.Join(moduleOrder, ", "))
+		}
+	}
+	// The state of the sensor. asked and modules begin the same; onHello() corrects modules to
+	// what ye-kern could load.
+	start := time.Now()
+	s := &Sensor{host: loadHost(start), cache: newCache(*cacheMax), red: red, hasher: newHasher(*hash), started: start,
+		asked: normModules(*modules), modules: normModules(*modules), beatEvery: *beat, lastSweep: start, lastBeat: start}
+	lg.Debugf("starting %s: modules %s, files %q, syslog %q, heartbeat %v, rate %d/s burst %d, ring %d MiB, uid %d, host %s",
+		sensorVersion, s.asked, *outDir, *syslogTo, *beat, *rate, *burst, *ringMB, os.Geteuid(), s.host.Name)
+	// Process ids in events are the kernel's. Where can they be looked up? Four cases: a
+	// recording (nowhere: its ids are from another time); --procfs (that mount, and this
+	// process's id as that mount numbers it); the host's PID namespace (/proc, and our own id);
+	// anything else (nowhere, with a warning). kpid is this daemon's id as the kernel numbers it.
+	// The self-check needs it to recognize its own events, and its first event confirms or
+	// corrects it (learnPid in health.go).
+	s.pidNs = pidNamespace("/proc/self/ns/pid")
+	switch {
+	case *frames != "":
+		// a recording: its process ids are from another time, if not another machine
+	case *procfs != "":
+		n, err := selfIn(*procfs)
+		if err != nil {
+			usage("--procfs %s: %v (it must be the host's /proc, mounted in this container)", *procfs, err)
+		}
+		s.cache.proc, s.kpid, s.kpidFrom = procView{root: strings.TrimRight(*procfs, "/")}, n, "procfs"
+	case s.pidNs == "host":
+		s.cache.proc, s.kpid, s.kpidFrom = procView{root: "/proc"}, uint32(os.Getpid()), "here"
+	default:
+		lg.Warnf("this sensor is not in the host's PID namespace, as in a container started without it. Events carry the kernel's process ids all the same. " +
+			"But the kernel shows a sensor only the processes of its own namespace at start, and /proc here numbers other processes, so nothing is looked up in it: " +
+			"a program of the host that was already running has no name and no history until it starts another. " +
+			"Start the sensor in the host's PID namespace (docker --pid=host, Kubernetes hostPID: true); if that cannot be, mount the host's /proc and pass --procfs, which gives such programs their name")
+	}
+	// The offset between kernel time and wall time, and the account names, before the first
+	// event needs them.
+	s.clock.sync()
+	s.users.load()
+
+	// The outputs. Each one is a Sink (output.go). A directory that cannot be prepared or opened
+	// ends the start, with a hint. A syslog receiver that does not answer does not.
+	if *outDir != "" {
+		gid := -1
+		if *group != "" {
+			if gid, err = groupID(*group); err != nil {
+				fatal("%v", err)
+			}
+		}
+		if err := prepareDir(*outDir, gid); err != nil {
+			fatal("output directory: %v%s", err, dirHint(err))
+		}
+		fs, err := newFileSink(*outDir, time.Duration(*keepHours)*time.Hour)
+		if err != nil {
+			fatal("output directory: %v%s", err, dirHint(err))
+		}
+		s.sinks = append(s.sinks, fs)
+	}
+	if *syslogTo != "" {
+		sl, err := newSyslogSink(*syslogTo, *syslogMax, s.host.Name, *syslogQ)
+		if err == nil {
+			err = sl.setFormat(*syslogFmt)
+		}
+		if err != nil {
+			usage("syslog: %v", err)
+		}
+		// A receiver that is not there yet must not keep the sensor from starting: say so and
+		// keep trying. Only a target that cannot be parsed is fatal.
+		if c, err := net.DialTimeout(sl.network, sl.addr, time.Second); err != nil {
+			lg.Warnf("syslog target not reachable now (%v): starting anyway, messages are counted as lost until it answers", err)
+		} else {
+			c.Close()
+		}
+		sl.start()
+		s.sinks = append(s.sinks, sl)
+	}
+	if *toStdout {
+		s.sinks = append(s.sinks, &stdoutSink{w: bufio.NewWriterSize(os.Stdout, 256<<10)})
+	}
+	if len(s.sinks) == 0 {
+		usage("no output: give --out-dir, --syslog or --stdout")
+	}
+
+	// Where frames come from: standard input or a file (a recording made with --record, replayed
+	// without any privilege), or ye-kern as a child process.
+	var src io.Reader
+	var child *exec.Cmd
+	var relayDone chan struct{}
+	switch {
+	case *frames == "-":
+		src = os.Stdin
+	case *frames != "":
+		f, err := os.Open(*frames)
+		if err != nil {
+			fatal("%v", err)
+		}
+		defer f.Close()
+		src = f
+	default:
+		// The child asks the kernel to send it SIGTERM when its parent dies (Pdeathsig below, and
+		// ye-kern asks again itself). For the kernel the parent is the thread that started the
+		// child, not the process, and the Go runtime may end a thread it no longer needs. So this
+		// goroutine keeps its thread for good.
+		runtime.LockOSThread() // the child's parent-death signal is tied to this thread
+		args := []string{"--modules", *modules, "--ring-mb", strconv.Itoa(*ringMB), "--wake-bytes", strconv.Itoa(*wake),
+			"--rate", strconv.Itoa(*rate), "--burst", strconv.Itoa(*burst), "--reserve-pct", strconv.Itoa(*reserve)}
+		if *noSnap {
+			args = append(args, "--no-snapshot")
+		}
+		if *verify {
+			args = append(args, "--verify-entry")
+		}
+		if *strict {
+			args = append(args, "--strict")
+		}
+		if *debug {
+			args = append(args, "-v")
+		}
+		args = append(args, strings.Fields(*kernArgs)...)
+		// Before anything is run with capabilities: is this file the ye-kern it should be?
+		kit, kitOwner, err := checkKern(*kern)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				fatal("%v (ye-kern belongs next to yelloweyed: build both with sensor/build.sh, or point --kern at it)", err)
+			}
+			fatal("%v", err)
+		}
+		if kit {
+			lg.Warnf("ye-kern and yelloweyed belong to uid %d, not to root: fine for a look from an unpacked kit, not for a sensor that stays (install.sh installs both as root)", kitOwner)
+		}
+		child = exec.Command(*kern, args...)
+		child.Env = []string{} // it needs nothing from the environment, so it gets nothing
+		child.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+		pipe, err := child.StdoutPipe()
+		if err != nil {
+			fatal("%v", err)
+		}
+		// ye-kern's stderr comes through here and not straight to ours: whatever happens to
+		// the log, ye-kern is never kept waiting by it.
+		errPipe, err := child.StderrPipe()
+		if err != nil {
+			fatal("%v", err)
+		}
+		// The two diagnostic signals reach every process of the unit when sent with systemctl
+		// kill. An ignored signal stays ignored across exec, so ye-kern is born ignoring them:
+		// there is no moment in which one could end it. watchSignals, below, takes them back
+		// for this process.
+		signal.Ignore(syscall.SIGUSR1, syscall.SIGUSR2)
+		if err := child.Start(); err != nil {
+			fatal("cannot start %s: %v", *kern, err)
+		}
+		lg.Debugf("started %s (pid %d) with %v", *kern, child.Process.Pid, args)
+		relayDone = make(chan struct{})
+		go relayStderr(errPipe, relayDone)
+		src = pipe
+		// The kernel-facing child has what it needs. This process parses untrusted bytes
+		// and needs no privilege at all from here on.
+		if err := dropPrivileges(); err != nil {
+			fatal("%v", err)
+		}
+		sig := make(chan os.Signal, 2)
+		// SIGHUP too: unhandled it would end the daemon at once, without the last flush and the
+		// stop heartbeat.
+		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		go func() {
+			got := <-sig
+			lg.Debugf("signal %v: asking ye-kern to stop", got)
+			child.Process.Signal(syscall.SIGTERM) // it drains the ring buffer, then closes the pipe
+		}()
+	}
+	// SIGUSR1 and SIGUSR2 are this process's from here on (diag.go).
+	s.watchSignals()
+
+	// --record: a copy of every frame as it arrived, for a replay with --frames. The file is
+	// created for its owner alone and never through a symbolic link. Write errors are ignored: a
+	// recording is an aid for debugging and must not stop the sensor.
+	var rec *os.File
+	if *record != "" {
+		if rec, err = os.OpenFile(*record, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600); err != nil {
+			fatal("%v", err)
+		}
+		defer rec.Close()
+	}
+
+	// The loop. One frame is read and handled completely before the next one, so events are
+	// written in the order of the records in the ring. The reader's 1 MiB matches ye-kern's
+	// write buffer and the size it asks for the pipe.
+	sd := newNotifier()
+	br := bufio.NewReaderSize(src, 1<<20)
+	var buf []byte
+	var r Record
+	for {
+		typ, data, err := readFrame(br, &buf)
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				lg.Errorf("%v", err)
+			}
+			break
+		}
+		// For the state dump: when the loader was last heard from.
+		s.lastFrame.Store(time.Now().UnixNano())
+		if rec != nil {
+			var h [8]byte
+			le.PutUint32(h[0:4], uint32(len(data)))
+			le.PutUint32(h[4:8], typ)
+			rec.Write(h[:])
+			rec.Write(data)
+		}
+		// EVENT: decode one record and handle it. STATS: about once a second, and everything periodic
+		// hangs on it (loss accounting, the heartbeat, the self-check, the cache clean-up, systemd's
+		// watchdog, a state dump that was asked for), so there is no timer and no lock. HELLO and
+		// FATAL: what ye-kern says about itself. SNAPDONE: the processes that were already running
+		// are known, which makes this the moment to write the start heartbeat, tell systemd that
+		// the service is ready and run the first self-check. A frame type this version does not know
+		// is skipped.
+		switch typ {
+		case YE_FR_EVENT:
+			if err := parseRecord(data, &r); err != nil {
+				s.cnt.decodeErr++
+			} else {
+				s.handle(&r)
+			}
+		case YE_FR_STATS:
+			now := time.Now()
+			s.onStats(data, now)
+			sd.send("WATCHDOG=1")
+			if s.dumpReq.Swap(0) != 0 {
+				s.dumpState(now)
+			}
+		case YE_FR_HELLO:
+			s.onHello(data)
+		case YE_FR_FATAL:
+			s.onFatal(data)
+		case YE_FR_SNAPDONE:
+			lg.Debugf("startup snapshot done: %d processes known", s.cache.size())
+			s.heartbeat("start", time.Now())
+			sd.send("READY=1")
+			// The self-check needs the file module and a live kernel side. Its test file is made in the
+			// output directory, or in the temporary directory when there is none.
+			if strings.Contains(s.modules, "file") && child != nil {
+				s.canary.enabled, s.canary.dir = true, *outDir
+				s.startCanary()
+			}
+		}
+		if br.Buffered() == 0 { // caught up with the kernel: put what we have on disk
+			for _, k := range s.sinks {
+				k.Flush() // a failure is counted by the sink
+			}
+		}
+	}
+
+	// The pipe has ended: ye-kern stopped by itself or was told to by the signal handler above.
+	// Its exit code becomes ours.
+	code := 0
+	if child != nil {
+		if relayDone != nil { // everything ye-kern said must be read before Wait closes the pipe
+			select {
+			case <-relayDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		if err := child.Wait(); err != nil {
+			code = 1
+			var ee *exec.ExitError
+			if errors.As(err, &ee) && ee.ExitCode() > 1 {
+				code = ee.ExitCode() // ye-kern's exit codes name the cause: pass them on
+			}
+			if code == 2 { // ye-kern's word for a mistake in its arguments (--kern-args); ours is exitUsage
+				code = exitUsage
+			}
+			switch {
+			case s.kernErr != nil: // ye-kern's own lines, with its hint, are in the log just above
+				lg.Errorf("ye-kern could not start (exit %d): %s", code, s.kernErr.Reason)
+			case kernExit[code] != "":
+				lg.Errorf("ye-kern: %v: %s", err, kernExit[code])
+			default:
+				lg.Errorf("ye-kern: %v", err)
+			}
+			if s.hello == "" {
+				lg.Errorf("the sensor did not start. '%s --doctor' checks this host and says what is in the way", self)
+			}
+		}
+	}
+	// The last heartbeat says why the sensor ends: stop, or kern_exit with ye-kern's code and
+	// reason. It is written before the outputs are closed, so it is in the files.
+	sd.send("STOPPING=1")
+	reason := "stop"
+	if code != 0 {
+		reason = "kern_exit"
+	}
+	s.kernCode = code
+	s.heartbeat(reason, time.Now())
+	t0 := time.Now()
+	for _, k := range s.sinks {
+		k.Flush()
+		k.Close()
+	}
+	lg.Debugf("stop: outputs flushed and closed in %v", time.Since(t0).Round(time.Millisecond))
+	if s.hello != "" {
+		lg.Infof("stopped after %v: %d events written", time.Since(s.started).Round(time.Second), s.cnt.written)
+	}
+	// The last word on loss goes to stderr (the journal): the stop heartbeat was written
+	// before the sinks were closed and cannot count what the closing itself could not deliver.
+	for _, k := range s.sinks {
+		if n := k.Lost(); n > 0 {
+			lg.Warnf("stopped: %d of %d events were not delivered to %s (last error: %v)", n, s.cnt.written, k.Name(), k.LastErr())
+		}
+	}
+	lg.close(2 * time.Second)
+	os.Exit(code)
+}

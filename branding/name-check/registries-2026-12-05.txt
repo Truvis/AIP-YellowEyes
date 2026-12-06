@@ -1,0 +1,117 @@
+# Output of: REGISTRIES="pypi npm crates" bash regcheck.sh <names>, run 2026-12-05 at 22:35 UTC.
+# 200 = a package of that name exists, 404 = none.
+# RubyGems is not in this run: the proxy of the machine it was run on refuses rubygems.org, which an
+# earlier run the same day showed, and a host that has refused is not asked again. Not checked, not free.
+# The first six names are the chosen name and the forms nearest to it. The next three are the other names
+# that were shown beside it. The rest were considered in the same round and set aside (see ../NAME.md).
+yelloweye     pypi      404
+yelloweye     npm       404
+yelloweye     crates    404
+yellow-eye    pypi      404
+yellow-eye    npm       404
+yellow-eye    crates    404
+yellow_eye    pypi      404
+yellow_eye    npm       404
+yellow_eye    crates    404
+yelloweyed    pypi      404
+yelloweyed    npm       404
+yelloweyed    crates    404
+hoiho         pypi      404
+hoiho         npm       404
+hoiho         crates    404
+megadyptes    pypi      404
+megadyptes    npm       404
+megadyptes    crates    404
+chinstrap     pypi      200  A swiss-army-knife for Tezos Smart Contract developers | latest 1.1.6
+chinstrap     npm       200  Compiles Chinstrap Templates | modified 2022-06-13
+chinstrap     crates    200  A finite domain constraint satisfaction toolkit. | updated 2018-08-03
+logfloe       pypi      404
+logfloe       npm       404
+logfloe       crates    404
+tailcoat      pypi      404
+tailcoat      npm       404
+tailcoat      crates    404
+rookery       pypi      200  Rookery - package manager for third-party development tools | latest 1.2.0
+rookery       npm       200  bird species lookups | modified 2022-06-26
+rookery       crates    200  Coming soon. | updated 2023-01-14
+trackway      pypi      404
+trackway      npm       200  Answers why a line of code exists, using the agent session behind it. | modified 2026-09-08
+trackway      crates    404
+snowtrack     pypi      404
+snowtrack     npm       200  Package name held for future use (hallohuman app family) | modified 2026-07-17
+snowtrack     crates    404
+icecore       pypi      200  icecore C++ library python bindings | latest 0.2.0.0
+icecore       npm       404
+icecore       crates    404
+waddle        pypi      200  A pathy wrapper around aws parameter store | latest 1.13
+waddle        npm       200  [![Build Status](https://github.com/maxbarsukov/waddle/actions/workflows/main.yml/badge.svg?branch=master)](ht | modified 2022-05-23
+waddle        crates    200  Write ODT, DOCX, ODS, ODP and XLSX from DocLang and docling JSON | updated 2026-12-01
+floe          pypi      200  Floe | latest 0.1.0
+floe          npm       200  Extendable application and infrastructure creation layer. | modified 2022-05-02
+floe          crates    404
+divelog       pypi      404
+divelog       npm       404
+divelog       crates    404
+adare         pypi      404
+adare         npm       404
+adare         crates    404
+lockroy       pypi      404
+lockroy       npm       404
+lockroy       crates    404
+polynya       pypi      404
+polynya       npm       200  Postgres to Iceberg in one command | modified 2026-04-18
+polynya       crates    404
+razorbill     pypi      200  Razorbill is a framework for quickly creating API applications using only the description of the data model. | latest 0.2.9
+razorbill     npm       200   | modified 2025-08-26
+razorbill     crates    200  A toolkit for bespoke static site generators. | updated 2024-01-06
+dovekie       pypi      200  A library that defines common SKI combinators from Combinatory Logic. | latest 0.7.0
+dovekie       npm       200  Javascript interface for Murrelet livecoding features | modified 2025-08-26
+dovekie       crates    404
+pengwatch     pypi      404
+pengwatch     npm       404
+pengwatch     crates    404
+icestation    pypi      404
+icestation    npm       404
+icestation    crates    404
+skua          pypi      200  A static site generator. | latest 0.2.0
+skua          npm       200  Na for pps ~ | modified 2022-06-26
+skua          crates    200  Custom fork of Serenity, the Rust library for the Discord API. | updated 2025-03-05
+datafloe      pypi      404
+datafloe      npm       404
+datafloe      crates    404
+pengtrail     pypi      404
+pengtrail     npm       404
+pengtrail     crates    404
+icetrail      pypi      404
+icetrail      npm       404
+icetrail      crates    404
+winterover    pypi      404
+winterover    npm       404
+winterover    crates    404
+littleblue    pypi      404
+littleblue    npm       404
+littleblue    crates    404
+countershade  pypi      404
+countershade  npm       404
+countershade  crates    404
+linsight      pypi      404
+linsight      npm       404
+linsight      crates    404
+icepost       pypi      404
+icepost       npm       404
+icepost       crates    404
+penguinpost   pypi      404
+penguinpost   npm       404
+penguinpost   crates    404
+toboggan      pypi      200  Placeholder text | latest 0.0.2
+toboggan      npm       200  mock template engine and testing framework for express | modified 2022-06-27
+toboggan      crates    200  Key/value TCP-based database server and client cli based on the sled embedded database | updated 2022-09-05
+sentryguin    pypi      404
+sentryguin    npm       404
+sentryguin    crates    404
+pengscope     pypi      404
+pengscope     npm       404
+pengscope     crates    404
+floewatch     pypi      404
+floewatch     npm       404
+floewatch     crates    404

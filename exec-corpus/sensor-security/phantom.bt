@@ -1,0 +1,28 @@
+// phantom.bt: what a syscall-entry hook records vs what the kernel actually opened.
+// @matrix[recorded_at_sys_enter, actually_opened]: 1 = phantom-SECRET00, 0 = phantom-decoy000.
+// Names are compared as 8-byte words: string compares in BPF unroll into enough verifier
+// states to hit the 1M-instruction limit (a real constraint for sensor authors, too).
+// At entry: the path is read from the memory of the process, as a hook at syscall entry has to
+// read it. The first word must be "phantom-"; the second decides which name was recorded.
+tracepoint:syscalls:sys_enter_openat /comm == "phantom_open"/
+{
+  $p = (uint64 *)args.filename;
+  if (*uptr($p) == 0x2d6d6f746e616870) {                        // "phantom-"
+    @rec[tid] = *uptr($p + 1) == 0x3030544552434553 ? 1 : 0;   // "SECRET00", as a sys_enter hook copies it
+    @pending[tid] = 1;
+  }
+}
+// At exit: the return value is the new descriptor. The file behind it is found through the
+// descriptor table of the task, and the second word of its name says which file the kernel
+// opened.
+tracepoint:syscalls:sys_exit_openat /@pending[tid]/
+{
+  if (args.ret >= 0) {
+    $arr = (uint64)curtask->files->fdt->fd;                     // the struct file behind the new fd
+    $f = (struct file *)*(uint64 *)($arr + (uint64)args.ret * 8);
+    $n = (uint64)$f->f_path.dentry->d_name.name;
+    @matrix[@rec[tid], *(uint64 *)($n + 8) == 0x3030544552434553 ? 1 : 0] = count();
+  }
+  delete(@rec[tid]);
+  delete(@pending[tid]);
+}

@@ -1,0 +1,9 @@
+// Smoke test after deployment: did rows arrive, from which hosts and sensor builds, and how late?
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(2h)
+// One row per sensor version and event type. MaxIngestDelay is the longest time between an
+// event and its arrival in the workspace.
+| summarize Rows = count(), Hosts = dcount(DeviceName), FirstEvent = min(TimeGenerated), LastEvent = max(TimeGenerated),
+            MaxIngestDelay = max(ingestion_time() - TimeGenerated)
+          by SensorVersion, ActionType
+| order by SensorVersion asc, ActionType asc

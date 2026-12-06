@@ -1,0 +1,6 @@
+strace pointer path (EFAULT): CRASH AttributeError: 'NoneType' object has no attribute 'group'
+strace execveat without quoted path: CRASH AttributeError: 'NoneType' object has no attribute 'group'
+snoopy whitespace-only command: CRASH IndexError: list index out of range
+sensor naive TimeGenerated: CRASH TypeError: can't compare offset-naive and offset-aware datetimes
+sensor 100k-deep JSON array: CRASH RecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode stri
+v2 score.py on lone-surrogate ExecPath: rc=1 UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 2412: surrogates not allowed

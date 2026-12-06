@@ -1,0 +1,13 @@
+// Processes that ran into the per-process file-event rate limit (--rate, --burst). A build or a
+// backup does this honestly. A process doing it to bury its own file activity looks the same,
+// so the process is named; the counts are in sensor-loss.kql.
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(1d)
+| where ActionType == "SensorDropped"
+| extend d = parse_json(AdditionalFields)
+| where tostring(d.Reason) == "rate_limit_started"
+// One row per process: how often it ran into the limit and which event types were held back.
+| summarize Times = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), About = make_set(tostring(d.About), 8)
+          by DeviceName, InitiatingProcessUniqueId, InitiatingProcessId, InitiatingProcessFileName,
+             InitiatingProcessFolderPath, InitiatingProcessAccountName, InitiatingProcessCommandLine
+| order by Times desc

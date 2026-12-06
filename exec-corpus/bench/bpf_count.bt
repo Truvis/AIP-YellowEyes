@@ -1,0 +1,4 @@
+// the same hook, aggregated in kernel: nothing leaves the kernel until exit
+// For bench.py: bpftrace prints the map when it is stopped, and the entry of the run's target
+// is the number captured.
+tracepoint:sched:sched_process_exec { @execs[str(args.filename)] = count(); }

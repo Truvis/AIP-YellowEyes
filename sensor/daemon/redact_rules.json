@@ -1,0 +1,206 @@
+{
+ "rules": [
+  {
+   "name": "url-credentials",
+   "guard": "",
+   "pattern": "([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@]+:)[^@\\s/]+@",
+   "rewrite": "\\1[REDACTED]@",
+   "needles": [
+    "://"
+   ]
+  },
+  {
+   "name": "authorization-header",
+   "guard": "",
+   "pattern": "(?i)(authorization:\\s*(?:bearer|basic|token|digest)\\s+)[^\\s'\"]+",
+   "rewrite": "\\1[REDACTED]",
+   "needles": [
+    "authorization:"
+   ]
+  },
+  {
+   "name": "secret-flags",
+   "guard": "",
+   "pattern": "(?i)((?:^|\\s)--?(?:password|passwd|pass|pwd|secret|client[-_]secret|token|access[-_]token|auth[-_]token|api[-_]?key)(?:=|\\s+))[^\\s'\"]+",
+   "rewrite": "\\1[REDACTED]",
+   "needles": [
+    "-pass",
+    "-pwd",
+    "-secret",
+    "-client",
+    "-token",
+    "-access",
+    "-auth",
+    "-api"
+   ]
+  },
+  {
+   "name": "secret-assignments",
+   "guard": "",
+   "pattern": "(?i)\\b([a-z0-9_]*(?:password|passwd|secret|token|api_?key|access_key)[a-z0-9_]*=)[^\\s'\"]+",
+   "rewrite": "\\1[REDACTED]",
+   "needles": [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "api_key",
+    "access_key"
+   ]
+  },
+  {
+   "name": "curl-user",
+   "guard": "curl",
+   "pattern": "((?:^|\\s)(?:-u|--user)\\s+[^:\\s'\"]+:)[^\\s'\"]+",
+   "rewrite": "\\1[REDACTED]",
+   "needles": [
+    "-u",
+    "--user"
+   ]
+  },
+  {
+   "name": "mysql-inline-password",
+   "guard": "mysql",
+   "pattern": "((?:^|\\s)-p)[^\\s'\"-][^\\s'\"]*",
+   "rewrite": "\\1[REDACTED]",
+   "needles": [
+    "-p"
+   ]
+  },
+  {
+   "name": "sshpass",
+   "guard": "sshpass",
+   "pattern": "(\\bsshpass\\s+-p\\s*)[^\\s'\"]+",
+   "rewrite": "\\1[REDACTED]",
+   "needles": [
+    "sshpass"
+   ]
+  },
+  {
+   "name": "jwt",
+   "guard": "",
+   "pattern": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}",
+   "rewrite": "[REDACTED-JWT]",
+   "needles": [
+    "eyj"
+   ]
+  },
+  {
+   "name": "aws-access-key-id",
+   "guard": "",
+   "pattern": "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b",
+   "rewrite": "[REDACTED-AWS-KEY-ID]",
+   "needles": [
+    "akia",
+    "asia"
+   ]
+  }
+ ],
+ "positive": [
+  [
+   "psql postgres://app:Sup3rS3cret@db.internal:5432/app",
+   "Sup3rS3cret"
+  ],
+  [
+   "git clone https://deploy:ghp_FAKEFAKEFAKEFAKE@github.com/acme/repo.git",
+   "ghp_FAKEFAKEFAKEFAKE"
+  ],
+  [
+   "curl -H 'Authorization: Bearer abc.def.ghi-FAKE' https://api.example.com",
+   "abc.def.ghi-FAKE"
+  ],
+  [
+   "curl -H \"authorization: Basic dXNlcjpGQUtF\" https://x.example",
+   "dXNlcjpGQUtF"
+  ],
+  [
+   "app --password=Hunter2fake --verbose",
+   "Hunter2fake"
+  ],
+  [
+   "app --password Hunter2fake",
+   "Hunter2fake"
+  ],
+  [
+   "vault login -token=s.FAKEFAKEFAKE",
+   "s.FAKEFAKEFAKE"
+  ],
+  [
+   "tool --api-key AKfake-123 run",
+   "AKfake-123"
+  ],
+  [
+   "tool --client_secret=cs-fake-999",
+   "cs-fake-999"
+  ],
+  [
+   "env PGPASSWORD=pgfake psql -h db",
+   "pgfake"
+  ],
+  [
+   "AWS_SECRET_ACCESS_KEY=wJalrFAKEKEY aws s3 ls",
+   "wJalrFAKEKEY"
+  ],
+  [
+   "docker run -e DB_PASSWORD=dbfake image",
+   "dbfake"
+  ],
+  [
+   "curl -u admin:adminfake https://x.example",
+   "adminfake"
+  ],
+  [
+   "curl --user svc:svcfake https://x.example",
+   "svcfake"
+  ],
+  [
+   "mysql -uroot -pMyFakePass db",
+   "MyFakePass"
+  ],
+  [
+   "mysqldump -u backup -pDumpFake --all-databases",
+   "DumpFake"
+  ],
+  [
+   "sshpass -p sshfake ssh admin@host",
+   "sshfake"
+  ],
+  [
+   "sshpass -psshfake2 ssh admin@host",
+   "sshfake2"
+  ],
+  [
+   "curl -H 'X-Token: x' https://x?token=urltokenfake",
+   "urltokenfake"
+  ],
+  [
+   "./run --jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.c2lnbmF0dXJlZmFrZQ",
+   "eyJzdWIiOiJmYWtlIn0"
+  ],
+  [
+   "aws configure set aws_access_key_id AKIAABCDEFGHIJKLMNOP",
+   "AKIAABCDEFGHIJKLMNOP"
+  ]
+ ],
+ "negative": [
+  "ls -p /tmp",
+  "grep -ri password /etc/ssh/sshd_config",
+  "passwd alice",
+  "app --password-file=/etc/app/pw --token-ttl=300",
+  "ssh admin@bastion.example.com",
+  "curl https://example.com/path?page=2",
+  "git log --format=%H -p",
+  "python3 -m pip install requests",
+  "docker run -e PATH=/usr/bin image",
+  "tar -cpf backup.tar /srv",
+  "rsync -avp src/ dst/",
+  "useradd -p '!' svc",
+  "kubectl get secrets -n kube-system",
+  "openssl passwd -6",
+  "date -u +%Y-%m-%dT%H:%M:%SZ",
+  "sort -u hosts:a hosts:b",
+  "sudo -u www-data id",
+  "ssh -o User=deploy host uptime"
+ ]
+}

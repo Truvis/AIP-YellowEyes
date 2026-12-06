@@ -1,0 +1,29 @@
+Does the build repeat? (kit v8)
+
+A copy of the finished kit was made at another path and built there with sensor/build.sh. The three files it
+produced are the three files shipped in sensor/bin, byte for byte, and the files the build regenerates
+(sensor/kern/cmdwatch_bpf.h, sensor/daemon/abi_gen.go, sensor/daemon/redact_rules.json) are identical as well.
+Four earlier builds of these sources during this pass, in several directories, gave the same three files. This
+is the fifth, the one recorded here, and it ran after the sandbox had restarted with another build of its kernel
+(6.18.44-fc-v880).
+
+Toolchain:
+    Ubuntu clang version 18.1.3 (1ubuntu1)
+    gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+    go version go1.24.7 linux/amd64
+
+    cp -a linux-sensor-kit COPY ; cd COPY/sensor ; ./build.sh      (exit status 0: "build: cw-kern linked static-pie")
+
+sha256 of the copy's sensor/bin:
+    6634fc64257a7c5112df6619c80657399cf88f039134164dd381779aadc75f74  cmdwatchd
+    5edbb5c526f04aab4e80ad954b4ad33b8e612bd5ae55d631d2c040d6bd187828  cw-kern
+    04ca446a289d249623d42ffd4d4660d48d61e374a44f9446740b61dae0623652  cmdwatch.bpf.o
+
+sha256 of the shipped sensor/bin (sensor/bin/SHA256SUMS has the same values):
+    6634fc64257a7c5112df6619c80657399cf88f039134164dd381779aadc75f74  cmdwatchd
+    5edbb5c526f04aab4e80ad954b4ad33b8e612bd5ae55d631d2c040d6bd187828  cw-kern
+    04ca446a289d249623d42ffd4d4660d48d61e374a44f9446740b61dae0623652  cmdwatch.bpf.o
+
+cmp of each pair: no difference.
+
+With another compiler version the checksums will differ: the build is repeatable, not independent of the toolchain.

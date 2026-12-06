@@ -1,0 +1,33 @@
+The binary comparison has to be able to fail (kit v8)
+
+Each tool compares a good file with copies of it that were damaged in one place, in memory, and has to report every
+damage through the check that is there for it. The last case of the first tool is the one difference a comment-only
+change is allowed to make, and has to be accepted.
+
+== exec-corpus/dev/bpfobj_compare.py --self-test sensor/bin/cmdwatch.bpf.o
+PASS  the unchanged object: accepted
+PASS  one bit of an instruction: sections other than .BTF and .BTF.ext
+PASS  one bit of a map definition: sections other than .BTF and .BTF.ext
+PASS  the size of the first type: .BTF types
+PASS  a letter of a type's or member's name: .BTF types
+PASS  the function a table entry belongs to: .BTF.ext function table
+PASS  the instruction a relocation patches: .BTF.ext CO-RE relocations
+PASS  the kind of a relocation: .BTF.ext CO-RE relocations
+PASS  the instruction a source line is recorded for: .BTF.ext line table, numbers aside
+PASS  only the line number of a record: accepted
+self-test: 10 of 10 checks passed
+
+== exec-corpus/dev/binaries_compare.py --self-test KIT-V7 KIT-V8  (the v7 daemon against damaged copies of v8's)
+PASS  the undamaged new daemon: accepted by all 8 checks
+PASS  one bit of the machine code: reported by: the machine code (.text); the sections that differ at all
+PASS  one bit of a section that has no line numbers (.data): reported by: the sections that differ at all
+PASS  the stack-pointer table of main.init: reported by: .gopclntab decoded: all but the line numbers
+PASS  a funcdata reference of that function: reported by: .gopclntab decoded: all but the line numbers
+PASS  every line number of that function, by one: reported by: the line of every address (debug/gosym); .gopclntab decoded: the line of every address, the start line of every function
+PASS  the same, as debug/gosym sees it: reported by: the line of every address (debug/gosym); .gopclntab decoded: the line of every address, the start line of every function
+PASS  the start line of that function, by 7,777: reported by: .gopclntab decoded: the line of every address, the start line of every function
+PASS  the call address in an entry of its inline tree: reported by: the read-only data (.rodata)
+PASS  the start line in that entry, by 7,777: reported by: the read-only data (.rodata)
+PASS  the word in front of the module description: reported by: the initialized data (.noptrdata)
+PASS  the address of the code in the module description: reported by: the initialized data (.noptrdata)
+self-test: 12 of 12 cases behave

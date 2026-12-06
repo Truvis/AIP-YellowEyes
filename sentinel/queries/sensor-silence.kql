@@ -1,0 +1,31 @@
+// A sensor that reported in the last 7 days has delivered no heartbeat for 15 minutes.
+// Only heartbeats are read (one a minute per host by default), not every event.
+// Silence is decided on arrival time (ingestion_time), not on the sensor's own clock: a host
+// whose clock was set ahead before the sensor was stopped would otherwise look alive until the
+// real time caught up (Azure Monitor keeps a TimeGenerated up to a day in the future).
+// LastReason tells the cases apart:
+//   stop        the sensor was stopped in an orderly way (systemctl stop, package removal,
+//               shutdown). Expected in a maintenance window, a finding outside one.
+//   kern_exit   the kernel-facing process ended with an error. KernExitCode and KernError
+//               say which: 10 privilege, 11 no BTF, 12 the kernel lacks a feature (or --strict),
+//               13 the verifier; any other code is a failure while running. For 10 to 13, and
+//               for 64 (a mistake in the arguments), the unit does not restart the sensor
+//               (sensor/TROUBLESHOOTING.md).
+//   start or interval: no goodbye. The process was killed, the host went down, or the path to
+//               the workspace is cut.
+// LastReason is taken from the heartbeat with the newest sensor timestamp, so after a clock
+// change it can be an older one; silence itself does not depend on the host clock.
+// Raise the threshold if --heartbeat is longer than 1m or ingestion delay is high.
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(7d)
+| where ActionType == "SensorHeartbeat"
+// Arrived is when the workspace received the row. Per device: the latest arrival, and the
+// heartbeat with the newest sensor time for the details.
+| extend Arrived = ingestion_time()
+| summarize LastArrived = max(Arrived), arg_max(TimeGenerated, SensorVersion, SensorBootId, AdditionalFields) by DeviceName
+| where LastArrived < ago(15m)
+| extend h = parse_json(AdditionalFields)
+| extend LastReason = tostring(h.Reason)
+| project DeviceName, LastArrived, SilentFor = now() - LastArrived, LastHeartbeat = TimeGenerated, LastReason,
+          KernExitCode = toint(h.KernExitCode), KernError = tostring(h.KernError), SensorVersion, SensorBootId
+| order by LastArrived asc

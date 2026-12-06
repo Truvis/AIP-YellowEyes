@@ -1,0 +1,42 @@
+Does the build repeat? (kit v9, 2026-12-05)
+
+The three files in sensor/bin were built from the renamed sources with sensor/build.sh, in the kit at
+/opt/yelloweye. The same sources were then built six more times: in three copies at other paths, once with the
+output directory elsewhere (OUT=FOLDER ./build.sh), and twice in a copy of the finished kit, the second time
+with an empty Go build cache (GOCACHE pointing at an empty folder), so that the daemon and the standard library
+it links were compiled from nothing. Every build gave the same three files, byte for byte. In the last copy the
+files the build regenerates (sensor/kern/yelloweye_bpf.h, sensor/daemon/abi_gen.go,
+sensor/daemon/redact_rules.json) are identical to the shipped ones as well.
+
+Toolchain:
+    Ubuntu clang version 18.1.3 (1ubuntu1)
+    gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+    go version go1.24.7 linux/amd64
+
+    cp -a yelloweye COPY ; cd COPY/sensor ; ./build.sh      (exit status 0: "build: ye-kern linked static-pie")
+    GOCACHE=EMPTY-FOLDER ./build.sh                           (exit status 0, the same line; 258 entries in the folder afterwards)
+
+sha256 of the copy's sensor/bin after the build with the empty cache:
+    e88db2b7a5bf2db955639921834c6f5186947044149eb7bbb8e3bc1f27926c09  yelloweyed
+    c025908a4a6eeacd7cf94a759ff902b57d48bf42764a45dfee0c3a5c3c2b761f  ye-kern
+    56422fa0efe112f9310a0a032905fe0ece8adf08aa6a5e39031cfd732ccec90d  yelloweye.bpf.o
+
+sha256 of the shipped sensor/bin (sensor/bin/SHA256SUMS has the same values):
+    e88db2b7a5bf2db955639921834c6f5186947044149eb7bbb8e3bc1f27926c09  yelloweyed
+    c025908a4a6eeacd7cf94a759ff902b57d48bf42764a45dfee0c3a5c3c2b761f  ye-kern
+    56422fa0efe112f9310a0a032905fe0ece8adf08aa6a5e39031cfd732ccec90d  yelloweye.bpf.o
+
+cmp of each pair: no difference.
+
+Has the toolchain moved since kit v8? The sources of kit v8, as its archive has them, were built the same day
+with the same commands, and the result was held against the checksums kit v8 shipped:
+
+    cd KIT-V8/sensor ; OUT=FOLDER ./build.sh ; cd FOLDER ; sha256sum -c KIT-V8/sensor/bin/SHA256SUMS
+    cmdwatchd: OK
+    cw-kern: OK
+    cmdwatch.bpf.o: OK
+
+They still give the three files of kit v8. So what differs between the binaries of v8 and of v9 comes from the
+sources, which differ in names only (rename-check.md), and not from the compiler.
+
+With another compiler version the checksums will differ: the build is repeatable, not independent of the toolchain.

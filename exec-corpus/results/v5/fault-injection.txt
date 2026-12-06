@@ -1,0 +1,90 @@
+Fault injection, final code (cmdwatchd ref-0.3.0)
+
+== sensor/tools/mutation_check.py (bugs planted in the daemon; a unit test must fail)
+caught   DEL (0x7f) written raw into JSON: caught (--- FAIL: TestJSONString (0.00s))
+caught   semicolons left in syslog payloads: caught (--- FAIL: TestJSONString (0.00s))
+caught   invalid UTF-8 bytes dropped instead of shown: caught (--- FAIL: TestJSONString (0.00s))
+caught   U+2028 line separator written raw: caught (--- FAIL: TestJSONString (0.00s))
+caught   the fast path copies a quote unescaped: caught (--- FAIL: TestJSONString (0.00s))
+caught   the fast path copies a semicolon into syslog: caught (--- FAIL: TestJSONString (0.00s))
+caught   a semicolon kept in the syslog header host: caught (--- FAIL: TestSyslogFit (0.01s))
+caught   syslog: the caller waits for the receiver: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (5.00s))
+caught   syslog: a message dropped at a full queue is not counted: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (0.20s))
+caught   syslog: never connects again after a failure: caught (--- FAIL: TestSyslogSinkReconnects (2.19s))
+caught   syslog: a failed write is not counted: caught (--- FAIL: TestSyslogSinkNeverBlocksTheCaller (0.20s))
+caught   syslog: Close does not let the receiver take the queue: caught (--- FAIL: TestSyslogSinkCloseDrains (0.50s))
+caught   syslog: a datagram the host refused stays counted as sent: caught (--- FAIL: TestSyslogSinkUDPRefusal (0.21s))
+caught   syslog: the UDP refusal rule applied to other transports: caught (--- FAIL: TestSyslogSinkReconnects (0.39s))
+caught   syslog: a broken connection is not counted: caught (--- FAIL: TestSyslogSinkReconnects (2.90s))
+caught   syslog: a queue of any length is accepted: caught (--- FAIL: TestSyslogSinkRejectsBadSettings (0.00s))
+caught   heartbeat slips by a frame when the statistics frame is a moment early: caught (--- FAIL: TestHeartbeatDueWithSlack (0.00s))
+caught   a heartbeat with every statistics frame: caught (--- FAIL: TestHeartbeatDueWithSlack (0.00s))
+caught   files: one file per day instead of per hour: caught (--- FAIL: TestFileSinkRotatesByHour (0.00s))
+caught   cleanup: the file being written can be removed: caught (--- FAIL: TestFileSinkCleanup (0.00s))
+caught   cleanup: names that are not ten digits are removed: caught (--- FAIL: TestFileSinkCleanup (0.00s))
+caught   cleanup: younger files are removed: caught (--- FAIL: TestFileSinkCleanup (0.00s))
+caught   timestamps one month off: caught (--- FAIL: TestISOTime (0.00s))
+caught   record field length not checked: caught (--- FAIL: TestParseRecordRejects (0.00s))
+caught   record length not compared with the frame: caught (--- FAIL: TestParseRecordRejects (0.00s))
+caught   path segment length not checked: caught (--- FAIL: TestPathDecode (0.00s))
+caught   second occurrence of a field overrides the first: caught (--- FAIL: TestParseRecordRejects (0.00s))
+caught   syslog size guard edits the shared event: caught (--- FAIL: TestSyslogFit (0.00s))
+caught   syslog size guard skips the last resort: caught (--- FAIL: TestSyslogFit (0.00s))
+caught   events lost in the buffer are not counted: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+caught   events that did reach the file counted as lost: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+caught   no fresh line after a torn one: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+caught   the buffer is kept after a failed write and written again: caught (--- FAIL: TestFileSinkFullDisk (0.00s))
+caught   a group-writable output directory is accepted: caught (--- FAIL: TestPrepareDirRefusesSharedDirectories (0.00s))
+caught   a FIFO is accepted as the events file: caught (--- FAIL: TestPrepareDirRefusesSharedDirectories (0.00s))
+caught   files on network filesystems are hashed: caught (--- FAIL: TestHasherSkips (0.00s))
+caught   a file that changed size since exec is hashed: caught (--- FAIL: TestHasherSkips (0.00s))
+caught   a handler panic kills the sensor: caught (--- FAIL: TestPanicIsContained (0.00s))
+caught   ptrace target taken from the number the caller passed: caught (--- FAIL: TestKernelEventDetails (0.00s))
+caught   a mismatched memfd is not flagged: caught (--- FAIL: TestKernelEventDetails (0.00s))
+caught   empty command line left empty: caught (--- FAIL: TestArgvEdgeCases (0.00s))
+caught   argv truncation not measured: caught (--- FAIL: TestArgvEdgeCases (0.00s))
+caught   command lines not redacted: caught (--- FAIL: TestExecFileExitFlow (0.00s))
+caught   chroot root not applied to absolute names: caught (--- FAIL: TestUserPath (0.00s))
+caught   IPv4 addresses read from the wrong bytes: caught (--- FAIL: TestIPString (0.00s))
+caught   a symlink target resolved as if it were a path: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+caught   an O_TMPFILE create not marked: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+caught   a result from a filtered process not marked: caught (--- FAIL: TestLinkSymlinkTmpfile (0.00s))
+caught   process cache grows without bound: caught (--- FAIL: TestCacheBound (0.00s))
+caught   unaccounted records not reported: caught (--- FAIL: TestStatsFrame (0.00s))
+caught   an unavailable counter reported as a huge loss: caught (--- FAIL: TestStatsFrame (0.00s))
+caught   the needle pre-filter skips a rule it should run: caught (--- FAIL: TestHasAny (0.00s))
+
+sys	0m15.692s
+
+== exec-corpus/dev/telemetry_mutations.py (faults planted in sensor output; the acceptance scorer must fail)
+22 passed, 0 failed
+
+== exec-corpus/dev/health_mutations.py (faults planted in the query models; the health scorer must fail)
+caught   gaps: range one short: FAIL  reportid-gaps: 37 scattered events removed [positive] reported 36
+caught   gaps: a duplicate counts as two ids: FAIL  reportid-gaps: 10 removed and 10 others delivered twice [variation] MissingEvents 0, DuplicateRows
+caught   gaps: sessions not kept apart: FAIL  reportid-gaps: two sessions of one host, holes in one [variation] [('9bb530be', 1724)]: ReportId restart
+caught   gaps: no slack at the window edges: FAIL  reportid-gaps: window ends between two events written out of time order [variation] ids 197 and 198
+caught   gaps: newest events not left out: FAIL  reportid-gaps: holes in the newest 15 minutes [negative] 1 row(s) 5 minutes after the last event (lat
+caught   locate: block starts one early: FAIL  reportid-gaps-locate: the removed block is located [positive] [(119, 190)], removed 120 to 190
+caught   silence: threshold inverted: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason no row (expected stop)
+caught   silence: decided on the sensor's clock: FAIL  sensor-silence: host clock set 20 hours ahead, then the daemon killed [variation] 0 row(s) 16 m
+caught   integrity: windowed on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [variation] reasons []: t
+caught   integrity: scan limited to the lookback on the sensor's clock: FAIL  sensor-integrity: host clock set 30 hours back, then the ring read [vari
+caught   silence: oldest heartbeat instead of newest: FAIL  sensor-silence: stopped with SIGTERM [positive] LastReason start (expected stop)
+caught   integrity: capacity loss treated as tampering: FAIL  sensor-integrity: one process floods file events [negative] 1 row(s) over 2081 events (1
+caught   integrity: ring theft not reported: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 921 records; rep
+caught   integrity: failed self-check not reported: FAIL  sensor-integrity: the sensor's own test events are held back [positive] 0 failed self-check(
+caught   integrity: faked syscall not reported: FAIL  sensor-integrity: seccomp-faked syscalls, --verify-entry [positive] 0 syscall_skipped report(s) 
+caught   integrity: severity of ring theft is Low: FAIL  sensor-integrity: another process reads the ring buffer [positive] the reader took 921 record
+caught   integrity: process not carried: FAIL  sensor-integrity: descriptor swapped by a second thread [positive] 235 object_mismatch report(s) in 1 r
+caught   loss: counts reports, not events: FAIL  sensor-loss: one process floods file events [positive] 2054 written + 1 reported lost = 2055; the pro
+caught   loss: rate limiting left out: FAIL  sensor-loss: one process floods file events [positive] 2054 written + 0 reported lost = 2054; the proces
+caught   rate-limited: wrong reason: FAIL  sensor-rate-limited: one process floods file events [positive] [('', None, [])], flooder pid 14714
+caught   health: ring theft needs no attention: FAIL  sensor-health: another process reads the ring buffer [positive] Attention 'self-check failed', U
+caught   health: failed self-check needs no attention: FAIL  sensor-health: the sensor's own test events are held back [positive] Attention '', SelfCh
+caught   health: rate limiting raises attention: FAIL  sensor-health: one process floods file events [negative] Attention 'kernel dropped records', Ra
+caught   syslog: semicolon removal not modelled: FAIL  LinuxSensorEventsSyslog: the same event sent without the sensor's \u003b escaping [control] arr
+caught   syslog parser: wrong process name: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positive] 
+caught   syslog parser: numbers become strings: FAIL  LinuxSensorEventsSyslog: every event, through syslog and the parser, equals the file row [positi
+
+26 of 26 faults caught

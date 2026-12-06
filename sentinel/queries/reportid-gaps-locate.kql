@@ -1,0 +1,17 @@
+// Where are the holes? For one session reported by reportid-gaps.kql: each run of missing
+// ids, with the time of the events on either side. One session is small enough to sort.
+// Fill in the two values from a row of reportid-gaps.kql.
+let device = "lab-sensor-01";
+let boot = "00000000-0000-0000-0000-000000000000";
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(1d)
+| where DeviceName == device and SensorBootId == boot
+// One row per id (a row that arrived twice counts once, with its earliest time), in the order
+// of the ids, each next to its predecessor. A step of more than one is a run of missing ids.
+| summarize SeenAt = min(TimeGenerated) by ReportId
+| order by ReportId asc
+| extend PrevId = prev(ReportId), PrevSeenAt = prev(SeenAt)
+| where isnotnull(PrevId) and ReportId - PrevId > 1
+| project MissingFrom = PrevId + 1, MissingTo = ReportId - 1, MissingEvents = ReportId - PrevId - 1,
+          LastEventBefore = PrevSeenAt, FirstEventAfter = SeenAt
+| order by MissingFrom asc

@@ -1,0 +1,40 @@
+The syslog outage test against the v4 daemon (ref-0.2.0, sha256 e20e9b98...), run before any fix of this pass.
+The test had nine scenarios then; 28 checks, 19 pass, 9 fail. Reading the failures:
+  stall          real: the heartbeat paused 6.1 s while the receiver did not read (the whole pipeline waited)
+  late           real: the sensor refused to start without a syslog receiver
+  tcp-blackhole  real: the same, for a TCP target that refuses
+  stall-smallq, tcp-stall   not findings: they pass --syslog-queue, which v4 does not have
+tcp-deaf and the two UDP scenarios did not exist yet.
+
+PASS ok: the sensor starts: started: yes, 0.2 s to the first heartbeat (receives everything)
+PASS ok: files complete: 1855 events, ReportId 1 to 1855; nothing dropped before the output
+PASS ok: heartbeat rhythm kept (1 s): 19 heartbeats, longest pause 1.0 s
+PASS ok: syslog loss accounted for: 1855 of 1855 received, 0 missing, 0 counted lost by the sensor
+PASS ok: delivery came back: newest ReportId received 1855 of 1855
+PASS stall: the sensor starts: started: yes, 0.2 s to the first heartbeat (stops reading for 6 s; default queue)
+PASS stall: files complete: 1851 events, ReportId 1 to 1851; nothing dropped before the output
+FAIL stall: heartbeat rhythm kept (1 s): 13 heartbeats, longest pause 6.1 s
+PASS stall: syslog loss accounted for: 1851 of 1851 received, 0 missing, 0 counted lost by the sensor
+PASS stall: delivery came back: newest ReportId received 1851 of 1851
+FAIL stall-smallq: the sensor starts: started: no, 0.0 s to the first heartbeat (stops reading for 6 s; queue of 256 messages)
+FAIL stall-smallq: everything else: not run: flag provided but not defined: -syslog-queue
+PASS restart: the sensor starts: started: yes, 0.2 s to the first heartbeat (socket gone for 3 s)
+PASS restart: files complete: 1861 events, ReportId 1 to 1861; nothing dropped before the output
+PASS restart: heartbeat rhythm kept (1 s): 19 heartbeats, longest pause 1.0 s
+PASS restart: syslog loss accounted for: 1484 of 1861 received, 377 missing, 372 counted lost by the sensor (up to 600 more can die with the receiver)
+PASS restart: delivery came back: newest ReportId received 1861 of 1861
+FAIL late: the sensor starts: started: no, 0.2 s to the first heartbeat (does not exist until 4 s after the sensor started)
+FAIL late: everything else: not run: cmdwatchd: syslog: dial unixgram /var/lib/exec-corpus/outage/late/devlog: connect: no such file or directory
+FAIL tcp-stall: the sensor starts: started: no, 0.0 s to the first heartbeat (TCP, stops reading for 6 s; queue of 256)
+FAIL tcp-stall: everything else: not run: flag provided but not defined: -syslog-queue
+PASS tcp-restart: the sensor starts: started: yes, 0.2 s to the first heartbeat (TCP, gone for 3 s)
+PASS tcp-restart: files complete: 1869 events, ReportId 1 to 1869; nothing dropped before the output
+PASS tcp-restart: heartbeat rhythm kept (1 s): 19 heartbeats, longest pause 1.0 s
+PASS tcp-restart: syslog loss accounted for: 1493 of 1869 received, 376 missing, 375 counted lost by the sensor (up to 4096 more can die with the receiver)
+PASS tcp-restart: delivery came back: newest ReportId received 1869 of 1869
+FAIL tcp-blackhole: the sensor starts: started: no, 0.0 s to the first heartbeat (TCP target that never answers)
+FAIL tcp-blackhole: everything else: not run: cmdwatchd: syslog: dial tcp 192.0.2.1:514: connect: connection refused
+28 checks: 19 pass, 9 fail
+
+UDP, on the build before the last fix of this pass (sha256 e8f1b427...): the port was closed for 3 s and the sensor counted nothing.
+PASS udp-restart: syslog loss never overstated (UDP: the sender cannot know it): 1504 of 1865 received, 361 missing; the sensor counted 0 lost at exit (0 by its last heartbeat)

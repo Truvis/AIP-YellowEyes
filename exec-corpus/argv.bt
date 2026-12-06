@@ -1,0 +1,16 @@
+// argv.bt: single-hook check. Everything an exec event needs, read inside
+// sched_process_exec alone: argv from the new mm, parent, loginuid, sessionid.
+// Run: bpftrace argv.bt   (in another shell: sudo env XC_BASE=/var/lib/exec-corpus /var/lib/exec-corpus/launch/launcher 09, 13, 14 ...)
+// "args." syntax needs bpftrace 0.19+; use "args->" on older versions.
+// The filter keeps this to the targets of the corpus. The argument area is read from the new
+// address space as raw bytes (%r prints them escaped), which is what the reference sensor
+// does in the same hook.
+tracepoint:sched:sched_process_exec
+/ strncmp(comm, "mark-T", 6) == 0 || strncmp(comm, "memfd", 5) == 0 /
+{
+  $mm = curtask->mm;
+  $len = $mm->arg_end - $mm->arg_start;
+  printf("EXEC pid=%d ppid=%d comm=%s file=%s loginuid=%u sessionid=%u argv=%r\n",
+         pid, curtask->real_parent->tgid, comm, str(args.filename),
+         curtask->loginuid.val, curtask->sessionid, buf(uptr($mm->arg_start), $len));
+}

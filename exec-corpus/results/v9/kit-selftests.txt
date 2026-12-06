@@ -1,0 +1,148 @@
+Self-tests of the kit and of the test tooling, run again for v9 on the renamed build
+(kit at /opt/yelloweye, kernel 6.18.44-fc-v1252; auditd started for dev/selftest.sh and dev/security-selftest.sh and stopped
+afterwards; commands are given from the top of the kit)
+
+== sensor/daemon: go vet ./... and go test -count=1 -v ./... (the daemon's unit tests)
+go vet: exit status 0
+top-level PASS: 71
+top-level FAIL: 0
+test functions: 63
+fuzz targets (seed inputs): 8
+ok  	yelloweye.local/sensor	9.626s
+71 tests pass, 0 fail (63 test functions and the seed inputs of 8 fuzz targets)
+
+== sensor/bin/ye-kern --self-test (the loader's decisions for kernels this host is not)
+self-test: 86 of 86 checks passed
+
+== sudo sensor/bin/yelloweyed --doctor (the first step of sensor/TROUBLESHOOTING.md, which shows these lines for a host where everything works)
+yelloweyed ref-0.5.0 doctor
+  ok    kernel                 Linux 6.18.44-fc-v1252
+  ok    kernel BTF             /sys/kernel/btf/vmlinux
+  info  lockdown               not readable (securityfs is not mounted, or the kernel has no lockdown)
+  ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
+  ok    pid namespace          the host's
+  ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.3.2
+  ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
+  info  output directory       /var/log/yelloweye does not exist yet; the sensor creates it (mode 0750)
+  info  service manager        PID 1 is "process_api", not systemd: install.sh and the unit do not apply
+                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs /opt/yelloweye/sensor/bin/yelloweyed --out-dir /var/log/yelloweye
+  ok    live test: process     started a program: the event arrived
+  ok    live test: file        created and deleted a file: the event arrived
+  ok    live test: network     opened a TCP connection on loopback: the event arrived
+  ok    live test: kernel      created a memfd: the event arrived
+result: ready (0 failed, 0 warnings)
+
+== exec-corpus/dev/selftest.sh (the corpus harness leaves the host as it found it)
+37 passed, 0 failed
+
+== exec-corpus/dev/security-selftest.sh (the tooling refuses what an unprivileged account plants)
+30 passed, 0 failed
+
+== sentinel/tools/selftest_kit.py
+30 passed, 0 failed
+
+== sentinel/tools/kqlcheck (Kusto language service)
+all KQL parses and type-checks against the kit schema
+
+== sentinel/tools/gen_syslog_parser.py --check
+LinuxSensorEventsSyslog.kql matches table.json
+
+== exec-corpus/dev/bpf_floors.py --self-test (run from exec-corpus; the object is ../sensor/bin/yelloweye.bpf.o by default)
+PASS  the unchanged object passes
+PASS  the short snapshot calling bpf_copy_from_user_task is caught
+PASS  process start calling a 5.11 helper is caught
+PASS  a helper this file does not know is caught
+PASS  a call to a kernel function by type id is caught
+self-test: 5 of 5 checks passed
+
+== exec-corpus/dev/btf_tracepoints.py --sources sensor (the programs, the loader and the tool agree on the tracepoint arguments)
+ok    inet_sock_set_state    programs ['sock', '4', '4']; loader ['sock', '4', '4']; this file ['sock', '4', '4']
+ok    module_load            programs ['module']; loader ['module']; this file ['module']
+ok    sched_process_exec     programs ['task_struct', '4', 'linux_binprm']; loader ['task_struct', '4', 'linux_binprm']; this file ['task_struct', '4', 'linux_binprm']
+ok    sched_process_exit     programs ['task_struct']; loader ['task_struct']; this file ['task_struct']
+ok    sched_process_fork     programs ['task_struct', 'task_struct']; loader ['task_struct', 'task_struct']; this file ['task_struct', 'task_struct']
+ok    sys_enter              programs ['pt_regs', '8']; loader ['pt_regs', '8']; this file ['pt_regs', '8']
+ok    sys_exit               programs ['pt_regs', '8']; loader ['pt_regs', '8']; this file ['pt_regs', '8']
+
+== exec-corpus/dev/btf_tracepoints.py /sys/kernel/btf/vmlinux (this kernel)
+vmlinux                                      sched_process_exec     ok        (struct task_struct *, int, struct linux_binprm *)   names: p, old_pid, bprm
+vmlinux                                      sched_process_fork     ok        (struct task_struct *, struct task_struct *)         names: parent, child
+vmlinux                                      sched_process_exit     ok+1      (struct task_struct *, bool)                         names: p, group_dead
+vmlinux                                      sys_enter              ok        (struct pt_regs *, long)                             names: regs, id
+vmlinux                                      sys_exit               ok        (struct pt_regs *, long)                             names: regs, ret
+vmlinux                                      inet_sock_set_state    ok        (struct sock *, int, int)                            names: sk, oldstate, newstate
+vmlinux                                      module_load            absent                                                         
+
+== sensor/bin/ye-kern --check-btf /sys/kernel/btf/vmlinux (the programs against this kernel's type information)
+ye-kern 0.3.2 check: Linux 6.18.44-fc-v1252 x86_64, against BTF from /sys/kernel/btf/vmlinux
+  kernel BTF             ok       /sys/kernel/btf/vmlinux
+  ring buffer            ok       Linux 5.8
+  task storage           ok       Linux 5.11; file and kernel modules
+  copy_from_user_task    ok       Linux 5.18; without it the startup snapshot has no command lines
+  x86-64 registers       ok       the syscall programs are x86-64 only
+  program ye_exec        ok       process start
+  program ye_fork        ok       fork
+  program ye_exit        ok       process exit
+  program ye_sys_exit    ok       file and kernel events, accepted connections
+  program ye_sys_enter   ok       --verify-entry
+  program ye_tcp_state   ok       TCP connections
+  program ye_kmod        no       kernel module loads: kernel has no module support
+  program ye_snap        ok       startup snapshot with command lines
+  program ye_snap_lite   ok       startup snapshot without command lines
+  relocations            ok       424 of 424 field and type lookups resolve against this BTF
+  startup snapshot       full
+  modules                process,file,network,kernel (asked for: process,file,network,kernel)
+result: ready: nothing speaks against it; run as root to load the programs for real
+
+== exec-corpus/dev/fuzz_score.py (hypothesis)
+regressions: ok
+test_strace: ok
+test_snoopy: ok
+test_audit: ok
+test_bpftrace: ok
+test_sensor: ok
+
+== sentinel/tools/fuzz_validate_events.py (hypothesis)
+regression unhashable ActionType: rejected
+regression 100k-deep nesting: rejected
+regression NaN literal: rejected
+regression valid synthetic event (control): ACCEPTED
+regression Infinity literal: rejected
+regression duplicate key, otherwise valid: rejected
+regression lone surrogate in a key: rejected
+regression lone surrogate in a value: rejected
+test_record_never_raises: ok
+test_stream_never_raises: ok
+test_breaking_a_typed_column_is_caught: ok
+
+== The checks of kit v8, which v9 keeps for the next change that is meant to touch comments only
+== exec-corpus/dev/bpfobj_compare.py --self-test sensor/bin/yelloweye.bpf.o
+PASS  the unchanged object: accepted
+PASS  one bit of an instruction: sections other than .BTF and .BTF.ext
+PASS  one bit of a map definition: sections other than .BTF and .BTF.ext
+PASS  the size of the first type: .BTF types
+PASS  a letter of a type's or member's name: .BTF types
+PASS  the function a table entry belongs to: .BTF.ext function table
+PASS  the instruction a relocation patches: .BTF.ext CO-RE relocations
+PASS  the kind of a relocation: .BTF.ext CO-RE relocations
+PASS  the instruction a source line is recorded for: .BTF.ext line table, numbers aside
+PASS  only the line number of a record: accepted
+self-test: 10 of 10 checks passed
+
+== exec-corpus/dev/binaries_compare.py --self-test KIT KIT-BUILT-AGAIN (two builds of this kit: the renamed tool against the renamed binaries)
+PASS  the undamaged new daemon: accepted by all 8 checks
+PASS  one bit of the machine code: reported by: the machine code (.text); the sections that differ at all
+PASS  one bit of a section that has no line numbers (.data): reported by: the sections that differ at all
+PASS  the stack-pointer table of main.init: reported by: .gopclntab decoded: all but the line numbers
+PASS  a funcdata reference of that function: reported by: .gopclntab decoded: all but the line numbers
+PASS  every line number of that function, by one: reported by: the line of every address (debug/gosym); .gopclntab decoded: the line of every address, the start line of every function
+PASS  the same, as debug/gosym sees it: reported by: the line of every address (debug/gosym); .gopclntab decoded: the line of every address, the start line of every function
+PASS  the start line of that function, by 7,777: reported by: .gopclntab decoded: the line of every address, the start line of every function
+PASS  the call address in an entry of its inline tree: reported by: the read-only data (.rodata)
+PASS  the start line in that entry, by 7,777: reported by: the read-only data (.rodata)
+PASS  the word in front of the module description: reported by: the initialized data (.noptrdata)
+PASS  the address of the code in the module description: reported by: the initialized data (.noptrdata)
+self-test: 12 of 12 cases behave
+
+== exec-corpus/dev/comments_only_controls.py KIT (the last line of 49)
+all of 48 controls behave: 17 comment changes accepted, 31 other changes flagged

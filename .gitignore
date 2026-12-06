@@ -1,0 +1,25 @@
+# What the kit's own tools leave inside the tree. None of it belongs in the repository.
+# Measured, not guessed: after a build and a run of every test in place, the files below are
+# the only ones in the tree that the kit does not ship.
+
+# Python byte code, written when a tool imports its neighbour (sentinel/tools, exec-corpus).
+__pycache__/
+
+# The example database of the hypothesis fuzzers (exec-corpus/dev/fuzz_score.py,
+# fuzz_validate_events.py).
+.hypothesis/
+
+# The cache of the ruff linter, if you run it over the Python tools.
+.ruff_cache/
+
+# The Kusto language package that "npm install" puts next to sentinel/tools/kqlcheck, about
+# 31 MB. package.json and package-lock.json are in the repository and bring it back.
+node_modules/
+
+# Left behind only by a build that was interrupted; sensor/build.sh removes both itself.
+sensor/bin/.link.err
+sensor/daemon/abi_gen.go.tmp
+
+# Not ignored, on purpose: sensor/bin/ and exec-corpus/prebuilt/. The binaries there are part
+# of the kit. install.sh checks the sensor's against sensor/bin/SHA256SUMS, and a build with
+# the toolchain named in sensor/bin/BUILDINFO reproduces them byte for byte.

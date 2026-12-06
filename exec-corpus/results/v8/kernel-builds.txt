@@ -1,0 +1,54 @@
+Two builds of one kernel version (kit v8)
+
+The sandbox restarted once while kit v8 was being checked and came back with another build of its kernel:
+6.18.44-fc-v819 before (the kernel of every v7 result and of most v8 results), 6.18.44-fc-v880 after.
+This file says what was compared between the two and what was run again on the second.
+
+== The second build
+$ uname -r
+6.18.44-fc-v880
+
+== What the tracepoints pass: dev/btf_tracepoints.py /sys/kernel/btf/vmlinux
+The output on the second build is byte-identical to the one saved on the first (kit-selftests.txt has it):
+identical: yes
+
+== sensor/bin/cw-kern --check-btf /sys/kernel/btf/vmlinux on the second build
+(the first build resolved the same 424 lookups: results/v7/core-audit.md, row "Test VM")
+cw-kern 0.3.2 check: Linux 6.18.44-fc-v880 x86_64, against BTF from /sys/kernel/btf/vmlinux
+  kernel BTF             ok       /sys/kernel/btf/vmlinux
+  ring buffer            ok       Linux 5.8
+  task storage           ok       Linux 5.11; file and kernel modules
+  copy_from_user_task    ok       Linux 5.18; without it the startup snapshot has no command lines
+  x86-64 registers       ok       the syscall programs are x86-64 only
+  program cw_exec        ok       process start
+  program cw_fork        ok       fork
+  program cw_exit        ok       process exit
+  program cw_sys_exit    ok       file and kernel events, accepted connections
+  program cw_sys_enter   ok       --verify-entry
+  program cw_tcp_state   ok       TCP connections
+  program cw_kmod        no       kernel module loads: kernel has no module support
+  program cw_snap        ok       startup snapshot with command lines
+  program cw_snap_lite   ok       startup snapshot without command lines
+  relocations            ok       424 of 424 field and type lookups resolve against this BTF
+  startup snapshot       full
+  modules                process,file,network,kernel (asked for: process,file,network,kernel)
+result: ready: nothing speaks against it; run as root to load the programs for real
+
+== Tests run again on the second build, with the v8 binaries
+Each result is compared with the file of the first build: the columns that name a check and give its result,
+numbers masked. The telemetry rows that count race outcomes differ between any two runs.
+
+telemetry/run.sh                               exit status 0; 86 rows, 0 failing; check and result columns as on the first build
+SENSOR_ARGS=--verify-entry telemetry/run.sh    exit status 0; 85 rows, 0 failing; as on the first build except:
+    -ABSENT | N
+    (ABSENT counts events that are welcome and not required and did not appear; a race decides, and this run had none)
+SENSOR_USER=cmdwatch telemetry/run.sh          exit status 0; 86 rows, 0 failing; check and result columns as on the first build
+telemetry/stress.sh                            exit status 0; 28 rows, 0 failing; check and result columns as on the first build
+telemetry/health.sh                            exit status 0; 58 rows, 0 failing; check and result columns as on the first build
+sensor-security/sensor-diagnostics.sh          exit status 0; 69 rows, 0 failing; check and result columns as on the first build
+sensor-security/sensor-hardening.sh            exit status 0; 18 rows, 0 failing; check and result columns as on the first build
+dev/install_selftest.sh                        exit status 0; 22 rows, 0 failing; check and result columns as on the first build
+
+The diagnostics test also passed on the second build as the baseline of dev/diagnostics_mutations.py, and the
+daemon's unit tests as the baseline of sensor/tools/mutation_check.py (fault-injection.txt).
+The files of these runs are not kept here: they repeat the files of the same name in this directory.

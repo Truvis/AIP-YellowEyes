@@ -1,0 +1,19 @@
+Go native fuzzing of the daemon, final code (cmdwatchd ref-0.2.0), go1.24.7, 45 s per target, synthetic seeds only
+== FuzzRecord
+fuzz: elapsed: 45s, execs: 83071, new interesting: 63 (total: 307)
+PASS
+ok  	cmdwatch.local/sensor	45.370s
+== FuzzJSONString
+fuzz: elapsed: 45s, execs: 1107211, new interesting: 8 (total: 144)
+PASS
+ok  	cmdwatch.local/sensor	45.091s
+== FuzzSyslogFit
+fuzz: elapsed: 45s, execs: 680278, new interesting: 7 (total: 161)
+PASS
+ok  	cmdwatch.local/sensor	45.476s
+== FuzzRedact
+fuzz: elapsed: 45s, execs: 600649, new interesting: 14 (total: 260)
+PASS
+ok  	cmdwatch.local/sensor	45.176s
+done
+total executions: 2471209, failures: 0

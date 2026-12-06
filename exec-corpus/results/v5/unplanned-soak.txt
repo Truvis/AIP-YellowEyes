@@ -1,0 +1,7 @@
+Unplanned soak: a sensor started by hand for the exec-corpus run (cmdwatchd sha256 e8f1b427..., the build before the last two fixes;
+files only, --heartbeat 5s) was left running while the rest of the test matrix ran next to it. Stopped with SIGTERM.
+ran 2234 s (2026-11-23T05:09:52.819Z to 2026-11-23T05:47:07.186Z); 173514 events, ReportId 1 to 173514 contiguous: True; torn lines: 0
+last heartbeat: Reason stop, KernelDropped 0, Unaccounted 0, DecodeErrors 0, OutputErrors 0, UnknownActors 0, RateLimited 350216, self-checks passed 446, failed 0
+process cache: 72 at start, 1880 at most, 84 at the end, evictions 0; ring high water 390600 of 8388608 bytes
+just before the stop: cmdwatchd RSS 9.1 MB (peak 9.6 MB), 9 descriptors; cw-kern RSS 29.0 MB, 26 descriptors
+SensorDropped by reason: {'rate_limit_started': 0, 'rate_limit': 350216, 'object_mismatch': 2537}
