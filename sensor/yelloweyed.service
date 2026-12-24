@@ -1,7 +1,7 @@
 # yelloweyed.service: hardened unit for the kit's reference sensor.
 # Install:  sensor/install.sh   (copies the two binaries, creates the account and this unit)
 # Check:    systemd-analyze security yelloweyed.service ; systemd-analyze verify yelloweyed.service
-# Trouble:  /usr/local/lib/yelloweye/yelloweyed --doctor   (as root; sensor/TROUBLESHOOTING.md)
+# Trouble:  /usr/local/libexec/yelloweye/yelloweyed --doctor   (as root; sensor/TROUBLESHOOTING.md)
 [Unit]
 Description=yelloweye reference sensor (Linux telemetry for Sentinel)
 # Local file systems first: the sensor writes to /var/log. It waits for nothing else: it has
@@ -28,7 +28,7 @@ TimeoutStartSec=5min
 # What is logged, what is filtered and what an event looks like is in the configuration file. A
 # mistake in it ends the start with exit code 64; check it first with
 #   yelloweyed --config /etc/yelloweye/yelloweyed.json --check-config
-ExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
+ExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
 # Start it again, five seconds later, however it ended. The exceptions are the exit codes
 # listed below.
 Restart=always

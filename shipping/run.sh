@@ -25,7 +25,7 @@
 # Some events can arrive twice after a restart. ReportId with SensorBootId tells them apart.
 set -uo pipefail
 NAME=${1:?the name of the destination}
-VECTOR=${YELLOWEYE_VECTOR:-/usr/local/lib/yelloweye-ship/vector}
+VECTOR=${YELLOWEYE_VECTOR:-/usr/local/libexec/yelloweye-ship/vector}
 CONF=${YELLOWEYE_SHIP_CONF:-/etc/yelloweye/ship/$NAME.yaml}
 DIR=${YELLOWEYE_SHIP_STATE:-/var/lib/yelloweye-ship/$NAME}
 POSITION=$DIR/yelloweye/checkpoints.json

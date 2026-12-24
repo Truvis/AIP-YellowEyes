@@ -10,7 +10,7 @@ StartLimitIntervalSec=0
 
 [Service]
 # run.sh starts Vector and keeps the position from getting past events the destination refused.
-ExecStart=/usr/local/lib/yelloweye-ship/run.sh %i
+ExecStart=/usr/local/libexec/yelloweye-ship/run.sh %i
 # It reads the event files through the group and owns nothing but its own directory.
 User=yelloweye-ship
 Group=yelloweye-ship

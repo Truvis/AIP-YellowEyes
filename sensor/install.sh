@@ -15,7 +15,7 @@
 # ../get.sh fetches the kit and calls this script: the way to install with one line.
 #
 # What it puts where:
-#   /usr/local/lib/yelloweye/{yelloweyed,ye-kern}   root:root 0755 (yelloweyed refuses a ye-kern others can write)
+#   /usr/local/libexec/yelloweye/{yelloweyed,ye-kern}   root:root 0755 (yelloweyed refuses a ye-kern others can write)
 #   /etc/systemd/system/yelloweyed.service         the hardened unit from this directory
 #   /etc/yelloweye/yelloweyed.json                  root:yelloweye-logreaders 0640: what is logged and how it looks.
 #                                                 One that is there already is left alone; the new default is
@@ -38,8 +38,13 @@ set -euo pipefail
 # Where the kit is (the directory of this script) and where things go. With "set -euo
 # pipefail" above, a command that fails ends the installation on the spot, a variable that
 # was never set is an error, and a pipeline fails if any part of it does.
+umask 022
 HERE=$(cd "$(dirname "$0")" && pwd)
-LIB=/usr/local/lib/yelloweye
+# libexec and not lib: under the usual SELinux policies what systemd starts from there is a service
+# like any other. A program in lib counts as a library and may not connect to anything (syslog over TCP).
+# OLDLIB is where the programs were up to v10.
+OLDLIB=/usr/local/lib/yelloweye
+LIB=/usr/local/libexec/yelloweye
 UNIT=/etc/systemd/system/yelloweyed.service
 DROPDIR=/etc/systemd/system/yelloweyed.service.d
 DROPIN=$DROPDIR/10-as-root.conf
@@ -87,8 +92,10 @@ fi
 # files should not be removed: a later account could get its number and the files with it.
 if [[ $MODE == uninstall ]]; then
   systemctl disable --now yelloweyed.service 2>/dev/null || true
-  rm -f "$UNIT" "$DROPDIR"/{05-old-systemd,10-as-root,20-fallback}.conf "$LIB/yelloweyed" "$LIB/ye-kern"
-  rmdir "$LIB" "$DROPDIR" 2>/dev/null || true
+  rm -f "$UNIT" "$DROPDIR"/{05-old-systemd,10-as-root,20-fallback}.conf
+  if [[ -L $OLDLIB ]]; then rm -f "$OLDLIB"; else rm -f "$OLDLIB/yelloweyed" "$OLDLIB/ye-kern"; fi
+  rm -f "$LIB/yelloweyed" "$LIB/ye-kern"
+  rmdir "$LIB" "$OLDLIB" "$DROPDIR" 2>/dev/null || true
   systemctl daemon-reload
   say "removed. /etc/yelloweye, /var/log/yelloweye, user yelloweye and group yelloweye-logreaders were left in place."
   exit 0
@@ -185,11 +192,14 @@ audit_read_works() {
 if [[ -z $ASROOT ]] && ! audit_read_works; then
   ASROOT="systemd $SDV on this host cannot give an account CAP_AUDIT_READ (its libcap does not know it), and without it there are no messages about logons"
 fi
-# On arm64 before Linux 6.4 (Debian 11 and 12, Ubuntu 22.04) some of the programs are kprobes. With
-# kernel.perf_event_paranoid above 2, which only Debian and Ubuntu have, those are for root alone.
+# Some of the programs are kprobes on arm64 before Linux 6.4 (Debian 11 and 12, Ubuntu 22.04) and on
+# RHEL 8. Two things leave those to root alone: kernel.perf_event_paranoid above 2, which only Debian
+# and Ubuntu have, and every kernel before 5.8, where CAP_PERFMON arrived.
 PARANOID=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo 0)
-if [[ -z $ASROOT && $CHECK == *'"kprobes":true'* && $PARANOID -gt 2 ]]; then
-  ASROOT="this kernel gives kprobes to root only (kernel.perf_event_paranoid is $PARANOID), and three of the programs are kprobes here: DNS queries, UDP and the messages about logons"
+IFS=.- read -r KMAJ KMIN _ <<<"$(uname -r)"
+if [[ -z $ASROOT && $CHECK == *'"kprobes":true'* ]]; then
+  if [[ $PARANOID -gt 2 ]]; then ASROOT="this kernel gives kprobes to root only (kernel.perf_event_paranoid is $PARANOID), and three of the programs are kprobes here: DNS queries, UDP and the messages about logons"
+  elif [[ $KMAJ.$KMIN =~ ^([0-4]\.|5\.[0-7]$) ]]; then ASROOT="this kernel gives kprobes to root only, as all before Linux 5.8 do, and those that report file creations are kprobes here"; fi
 fi
 if [[ -n $ASROOT ]]; then
   [[ -f $HERE/yelloweyed-as-root.conf ]] || die "$HERE/yelloweyed-as-root.conf is missing from the kit"
@@ -214,6 +224,12 @@ set +e
 DOCTOR=(--doctor --out-dir /var/log/yelloweye)
 if [[ -e $CONF && -z $REPLACE ]]; then DOCTOR+=(--config "$CONF"); else DOCTOR+=(--config "$SRC"); fi
 [[ -n $FALLBACK ]] && DOCTOR+=(--fallback)
+# An update: the live test would go through the sensor that is running, and what is wrong with that one
+# may be what this update puts right.
+if systemctl is-active -q yelloweyed.service; then
+  DOCTOR+=(--no-live)
+  say "the service is running and will be updated, so there is no live test here"
+fi
 "$BIN/yelloweyed" "${DOCTOR[@]}" 2>&1 | sed 's/^/install:   /'
 DOC=${PIPESTATUS[0]}
 set -e
@@ -240,6 +256,12 @@ id yelloweye >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /no
 # before it runs ye-kern (checkKern in daemon/main.go). Then the unit.
 install -d -o root -g root -m 0755 "$LIB"
 install -o root -g root -m 0755 "$BIN/yelloweyed" "$BIN/ye-kern" "$LIB/"
+# An installation of v10 or earlier: its place becomes a link, because a drop-in or a script of yours
+# may name it.
+if [[ -d $OLDLIB && ! -L $OLDLIB ]]; then
+  rm -f "$OLDLIB/yelloweyed" "$OLDLIB/ye-kern"
+  if rmdir "$OLDLIB" 2>/dev/null; then ln -s "$LIB" "$OLDLIB"; say "the programs are in $LIB now; $OLDLIB is a link to it"; fi
+fi
 install -o root -g root -m 0644 "$HERE/yelloweyed.service" "$UNIT"
 # The configuration. It decides what is not logged, so only root may write it, and the sensor
 # refuses one that others can. It may name paths of secrets (watch.read), so not everybody may
@@ -283,6 +305,11 @@ if [[ -d /var/log/yelloweye && -n $(find /var/log/yelloweye -maxdepth 1 -type f 
   chown "$OWNER:yelloweye-logreaders" /var/log/yelloweye
   find /var/log/yelloweye -maxdepth 1 -type f -links 1 -name 'events-*.json' ! -user "$OWNER" -exec chown -h "$OWNER:yelloweye-logreaders" {} +
   say "the event files that are there now belong to $OWNER, as the service does"
+fi
+# With SELinux, the labels its policy has for these files. install(1) of RHEL 8 gives a unit one
+# that systemd may not read ("Unit file yelloweyed.service does not exist").
+if command -v restorecon >/dev/null; then
+  for f in "$UNIT" "$DROPDIR" "$LIB" "$(dirname "$CONF")"; do [[ ! -e $f ]] || restorecon -R "$f" || true; done
 fi
 # Let systemd read the new unit and say what it thinks of it. What verify prints is for the
 # reader and does not stop the installation.

@@ -254,17 +254,17 @@ Exit code `0` means ready, `3` means it can run with the warnings shown (for exa
 
 ```bash
 sudo ./install.sh --dry-run      # checks this host and says what it would do; changes nothing
-sudo ./install.sh --enable       # /usr/local/lib/yelloweye, account yelloweye, yelloweyed.service; checks that it came up
+sudo ./install.sh --enable       # /usr/local/libexec/yelloweye, account yelloweye, yelloweyed.service; checks that it came up
 systemctl status yelloweyed
 journalctl -u yelloweyed
 sudo sh -c 'tail -f /var/log/yelloweye/events-*.json'   # quoted: the directory is 0750, so your own shell cannot expand the glob
-sudo /usr/local/lib/yelloweye/yelloweyed --doctor        # with the service running, tests that sensor end to end
+sudo /usr/local/libexec/yelloweye/yelloweyed --doctor        # with the service running, tests that sensor end to end
 ```
 
 The installer runs the doctor first and installs nothing if the sensor cannot run on the host (`--force` overrides that). It then adds what this host needs, and says so:
 
 - **systemd 245 and older** (RHEL 8, Ubuntu 20.04) cannot give a non-root account `CAP_BPF` and `CAP_PERFMON`. A drop-in starts the sensor as root with `CAP_SYS_ADMIN` and `CAP_AUDIT_READ`; both programs give them up after loading. `--as-root` chooses that mode anywhere.
-- **Debian and Ubuntu on arm64 before Linux 6.4** get the same drop-in: three of the programs can only be kprobes there, and these distributions give kprobes to root alone (`kernel.perf_event_paranoid` above 2).
+- **Debian and Ubuntu on arm64 before Linux 6.4, and RHEL 8 whatever its systemd can do,** get the same drop-in: some of the programs can only be kprobes there, and these kernels give kprobes to root alone.
 - **systemd before 239** (RHEL 7) does not understand parts of the unit. A second drop-in replaces them.
 - **A kernel that cannot run BPF programs** gets a drop-in with `--fallback` and the capabilities that takes.
 
@@ -280,7 +280,7 @@ The configuration goes to `/etc/yelloweye/yelloweyed.json` and is never overwrit
 What is logged, what is left out and what an event looks like is in one file, `/etc/yelloweye/yelloweyed.json` ([the default, with every entry explained](sensor/yelloweyed.json); [one with every entry in use](sensor/yelloweyed-example.json)). It is JSON with comments. Check a change before you apply it:
 
 ```bash
-sudo /usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --check-config
+sudo /usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --check-config
 sudo systemctl restart yelloweyed
 ```
 
@@ -465,7 +465,7 @@ The unit as shipped ([`sensor/yelloweyed.service`](sensor/yelloweyed.service), a
 [Service]
 Type=notify
 NotifyAccess=main
-ExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
+ExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
 Restart=always
 RestartSec=5s
 RestartPreventExitStatus=64 10 11 12 13
@@ -731,7 +731,7 @@ The profile column says from which profile on a type is on: **m**inimal, **b**al
 | `BpfProgramLoaded` | m | | `ProgId`, `ProgType` (or `ProgTypeId`), `ProgName` |
 | `KernelModuleLoaded`, `KernelModuleUnloaded` | m | | `ModuleName` |
 | `KexecLoaded` | m | Another kernel was loaded | |
-| `FileSystemMounted` | b | Changes of propagation alone are left out | `MountSource`, `FileSystemType`, `MountFlags`, `MountApi` |
+| `FileSystemMounted` | b | Changes of propagation alone are left out. With the newer interface (`MountApi` = `move_mount`, which `mount` of util-linux 2.39 and later can use) the source of a bind mount is its device, there are no flags, and a remount is not seen | `MountSource`, `FileSystemType`, `MountFlags`, `MountApi` |
 | `FileSystemUnmounted` | v | | `Lazy` |
 | `NamespaceChanged` | b | `unshare`, `setns` (`nsenter`, container runtimes) | `Operation`, `Namespaces` |
 | `RootDirectoryChanged` | b | `chroot`, `pivot_root` | `Operation`, `NewRoot` |
@@ -1043,8 +1043,9 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 
 ## Upgrading
 
-**From kit v10.** Run the one-line installer, or `sudo ./install.sh --enable`. The configuration, the table and the queries stay as they are; no event type and no column was added or renamed. Six things are different afterwards:
+**From kit v10.** Run the one-line installer, or `sudo ./install.sh --enable`. The configuration, the table and the queries stay as they are; no event type and no column was added or renamed. Seven things are different afterwards:
 
+- The programs are in `/usr/local/libexec/yelloweye`, because SELinux lets nothing from `/usr/local/lib` use the network. The old directory becomes a link to the new one, so a drop-in or a script that names it goes on working.
 - Failed logons and changes of accounts arrive on hosts where auditing is off as well, which is what stock Debian and Ubuntu are. Expect events where there were none.
 - There are fewer `CredentialsChanged` events: a program that switches back and forth between two accounts, as sshd and cron do, is reported once for each direction. A change that the process had no right to is reported every time.
 - Events about accounts have the name where the message only had a number, and those about groups have the number in `GroupId` and no longer in `AccountUid`.

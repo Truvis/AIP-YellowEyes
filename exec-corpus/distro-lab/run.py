@@ -11,6 +11,7 @@ GitHub: the guest runs "curl .../get.sh | sudo bash" with the kit packed from th
   the service        runs, as whom, with which capabilities; the doctor's word; denials of the security module
   the acts           acts.sh does ordinary administration with the distribution's own tools; each has to be there
   logons             this script logs in over ssh with a key, and tries a wrong password
+  syslog             syslog.sh switches the sensor's own syslog output on, over TCP and through rsyslog
   a restart          of the whole guest: the service is back and reports
   the installer      a second time (nothing changes), then --uninstall (nothing is left but what it says)
 
@@ -132,7 +133,7 @@ class Guest:
         return rc, out
 
     def script(self, name, *args):
-        return self.ssh(("sudo python3 - " if name.endswith(".py") else "sudo bash -s -- ") + " ".join(map(shlex.quote, args)), stdin=open(f"{HERE}/{name}", "rb").read())
+        return self.ssh(("sudo $(command -v python3 || command -v python) - " if name.endswith(".py") else "sudo bash -s -- ") + " ".join(map(shlex.quote, args)), stdin=open(f"{HERE}/{name}", "rb").read())
 
     def wait(self, seconds, other_than=""):
         """Until ssh answers and, after a restart, with another boot id."""
@@ -276,7 +277,7 @@ def test(name, o, key, port, sha):
         if not fallback:
             row("as root only where it has to be", aslong == must, f"systemd {s.get('systemd')}, Linux {s.get('kernel')}: {'root' if aslong else 'its own account'}")
         row("the files belong to it and to the readers' group", s.get("logfile", "").startswith("640 ") and s.get("logfile", "").endswith("yelloweye-logreaders") and s.get("logdir", "").startswith("750 "), f"{s.get('logdir')}; {s.get('logfile')}; configuration {s.get('conf')}")
-        rc, out = g.ssh("sudo /usr/local/lib/yelloweye/yelloweyed --doctor", timeout=300)
+        rc, out = g.ssh("sudo /usr/local/libexec/yelloweye/yelloweyed --doctor", timeout=300)
         with open(f"{g.d}/doctor.txt", "w") as f:
             f.write(out)
         warn = [re.sub(r"\s+", " ", l.strip()) for l in out.splitlines() if re.match(r"\s+(WARN|FAIL)", l)]
@@ -290,12 +291,12 @@ def test(name, o, key, port, sha):
             return did, g.events()
         did, ev = act_and_look()
         info["events"], info["did"], info["mix"] = len(ev), sorted(did), collections.Counter(e["ActionType"] for e in ev).most_common()
-        # Without BPF the account messages depend on the host's auditing. Where it is off, the doctor has
-        # to say so; then it is switched on, as the doctor advises, and they have to come.
-        deaf = fallback and re.search(r"WARN +auditing", out)
         # Before Linux 3.16 the kernel passes audit messages to nobody but auditd: the heartbeat has to say so.
         beat = next((e["_a"] for e in reversed(ev) if e["ActionType"] == "SensorHeartbeat"), {})
         mute = fallback and "audit" in beat.get("ProgramsMissing", "").split(",") and "LogonFailed" in beat.get("ActionsMissing", "")
+        # Without BPF the account messages depend on the host's auditing. Where it is off, the doctor has
+        # to say so; then it is switched on, as the doctor advises, and they have to come.
+        deaf = fallback and not mute and re.search(r"WARN +auditing", out)
         info["auditing"] = "off, and said so" if deaf else "passed to auditd only, and said so" if mute else ""
         for act, (check, inf) in ACTS.items():
             if act in did and (inf or not fallback) and not ((deaf or mute) and act in AUDITED):
@@ -320,6 +321,10 @@ def test(name, o, key, port, sha):
         info["heartbeat"] = last
         row("nothing lost", beats and not last.get("KernelDropped") and not last.get("OutputErrors") and not last.get("Unaccounted"), f"{len(ev)} events; missing: {last.get('ActionsMissing') or 'nothing'}; config: {last.get('Config')}")
         arrived("after the acts")
+        # The sensor's own syslog output, by the ways the documentation has; SELinux has a say in it.
+        said = g.script("syslog.sh")[1].splitlines()
+        info["syslog"] = "; ".join(said)
+        row("its own syslog output: over TCP, and through rsyslog where the host has it", "tcp 3 of 3" in said and ("rsyslog 3 of 3" in said or "rsyslog absent" in said), info["syslog"])
         # 3 a restart of the guest
         g.ssh("sudo systemctl reboot")
         boot2 = g.wait(o.boot_timeout, boot)
@@ -336,7 +341,7 @@ def test(name, o, key, port, sha):
         s3 = g.state()
         row("the one line a second time: updates and keeps the configuration", rc == 0 and s3.get("active") == "active" and s3.get("kit") == "/opt/yelloweye" and "is now" not in out, f"exit {rc}; {s3.get('kit')}")
         rc, out = g.ssh(f"curl -fsSL http://{HOST}:{port}/get.sh | sudo bash -s -- --uninstall", timeout=300)
-        left = g.ssh("sudo sh -c 'ls -d /usr/local/lib/yelloweye* /etc/systemd/system/yelloweye* /etc/yelloweye/ship /var/lib/yelloweye* /opt/yelloweye /etc/yelloweye /var/log/yelloweye 2>/dev/null; pgrep -x yelloweyed; pgrep -x ye-kern; systemctl is-active yelloweyed'")[1].split()
+        left = g.ssh("sudo sh -c 'ls -d /usr/local/libexec/yelloweye* /usr/local/lib/yelloweye* /etc/systemd/system/yelloweye* /etc/yelloweye/ship /var/lib/yelloweye* /opt/yelloweye /etc/yelloweye /var/log/yelloweye 2>/dev/null; pgrep -x yelloweyed; pgrep -x ye-kern; systemctl is-active yelloweyed'")[1].split()
         row("--uninstall leaves the configuration and the logs, and nothing else", rc == 0 and set(left) - {"inactive", "unknown", "failed"} == {"/etc/yelloweye", "/var/log/yelloweye"}, f"exit {rc}; left: {' '.join(left)}")
     except Exception as x:  # noqa: BLE001  a guest that breaks the test is a finding about that guest
         row("the test itself", False, f"{type(x).__name__}: {x}")

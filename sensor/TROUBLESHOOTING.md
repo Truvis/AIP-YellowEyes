@@ -4,7 +4,7 @@ Every message quoted here was produced on the test VM by provoking the fault (th
 
 All commands run on the Linux host that carries the sensor. bash, zsh and fish take them as written; where fish needs another form, it is shown. macOS and Windows only come into it when you copy a file off a host, and `scp` reads the same in all four shells.
 
-Paths assume the service install (`/usr/local/lib/yelloweye`). From the unpacked kit, use `sensor/bin/` instead.
+Paths assume the service install (`/usr/local/libexec/yelloweye`). From the unpacked kit, use `sensor/bin/` instead.
 
 A kit you unpacked as yourself runs with `sudo` as it is. The two programs are then yours and not root's, and the doctor says so:
 
@@ -18,7 +18,7 @@ The sensor says the same in a warning when it starts (`yelloweyed: ye-kern and y
 ## 1. Start here: the doctor
 
 ```
-sudo /usr/local/lib/yelloweye/yelloweyed --doctor
+sudo /usr/local/libexec/yelloweye/yelloweyed --doctor
 ```
 
 It checks the kernel, BTF, lockdown, privileges, the two binaries, the output directory and the limits of the shell, loads every kernel program once without attaching it, and then tests the sensor end to end. If no sensor is running it starts one for a few seconds in a private directory; if one is running it tests that one. In both cases it does one harmless thing per module (starts a program, creates and deletes a file, opens a loopback connection, creates a memfd), each carrying a mark, and looks for exactly those events. It reads nothing else from the event files and prints nothing from them.
@@ -35,7 +35,7 @@ yelloweyed ref-0.7.0 doctor
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
   ok    configuration          /etc/yelloweye/yelloweyed.json (profile balanced, 51b312ad8a1ca172)
-  ok    loader                 /usr/local/lib/yelloweye/ye-kern, version 0.5.0
+  ok    loader                 /usr/local/libexec/yelloweye/ye-kern, version 0.5.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
   ok    output directory       /var/log/yelloweye, mode 0750, 16930 MiB free
   ok    service manager        systemd; yelloweyed.service is installed: systemctl status yelloweyed; journalctl -u yelloweyed
@@ -56,7 +56,7 @@ yelloweyed ref-0.7.0 doctor
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
   ok    configuration          /etc/yelloweye/yelloweyed.json (profile balanced, 51b312ad8a1ca172)
-  ok    loader                 /usr/local/lib/yelloweye/ye-kern, version 0.5.0
+  ok    loader                 /usr/local/libexec/yelloweye/ye-kern, version 0.5.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
   ok    output directory       /var/log/yelloweye, mode 0750, 16930 MiB free
   info  running sensor         a sensor is already running (pid 1540): the live test goes through that one and the files it writes
@@ -79,7 +79,7 @@ yelloweyed ref-0.7.0 doctor
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
   ok    configuration          /etc/yelloweye/yelloweyed.json (profile balanced, 51b312ad8a1ca172)
-  ok    loader                 /usr/local/lib/yelloweye/ye-kern, version 0.5.0
+  ok    loader                 /usr/local/libexec/yelloweye/ye-kern, version 0.5.0
   WARN  kernel programs        not everything can run here: ye_sys_exit: left out on request (--test-fail). Event types that will not arrive: FileCreated,FileModified,FileDeleted,FileRenamed,FileModeChanged,FileCapabilitiesChanged,SensitiveFileRead,ListeningConnectionCreated.Udp,InboundConnectionAccepted,MemfdCreated,ProcessTraced,ProcessMemoryWritten,CredentialsChanged,BpfProgramLoaded,KernelModuleUnloaded,KexecLoaded,FileSystemMounted,NamespaceChanged,RootDirectoryChanged,RawSocketCreated,IoUringCreated,SystemTimeChanged,HostnameChanged
                                -> the sensor starts without them and says so in every heartbeat (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). --strict refuses to start instead
   ok    output directory       /var/log/yelloweye, mode 0750, 16930 MiB free
@@ -120,7 +120,7 @@ Started by hand without root: use `sudo`, or give the process the three capabili
 
 ```
 ulimit -l unlimited      # as root; only Linux before 5.11 needs it
-setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye
+setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /usr/local/libexec/yelloweye/yelloweyed --out-dir /var/log/yelloweye
 ```
 
 Under systemd, the capabilities come from `AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_AUDIT_READ` in the unit (the third one is for the kernel's own messages about logons: without it the sensor runs, and says `ProgramsMissing` `audit` where it depends on them). Three things can keep them from arriving:
@@ -428,7 +428,7 @@ sudoedit /etc/yelloweye/yelloweyed.json      # add:  "options": { "syslog": "uni
 sudo systemctl restart yelloweyed
 ```
 
-fish: the same lines. Check the configuration with `sudo rsyslogd -N1` before the restart. Some RHEL 9 releases read `/etc/rsyslog.d` before the module lines of `rsyslog.conf` (Red Hat bug 2165899, https://bugzilla.redhat.com/show_bug.cgi?id=2165899); if the check complains there, put the line into `rsyslog.conf` after them. [ASSUMPTION: not tested on RHEL]
+fish: the same lines. Check the configuration with `sudo rsyslogd -N1` before the restart. Some RHEL 9 releases read `/etc/rsyslog.d` before the module lines of `rsyslog.conf` (Red Hat bug 2165899, https://bugzilla.redhat.com/show_bug.cgi?id=2165899); if the check complains there, put the line into `rsyslog.conf` after them. Both ways, this one and TCP below, were run on AlmaLinux 8 and 9 with SELinux enforcing (`exec-corpus/distro-lab/syslog.sh`).
 
 TCP to a listener on the same host needs the unit's network sandbox opened for the loopback address, and nothing else:
 

@@ -2423,7 +2423,7 @@ int main(int argc, char **argv)
             if ((bit & P_CORE) || resource_hint(e))
                 fatal(EX_FAIL, resource_hint(e), "cannot attach %s: %s", bpf_program__name(p), strerror(e));
             snprintf(why, sizeof(why), "cannot be attached: %s", e == 524 || e == EOPNOTSUPP ? "this kernel does not support it" :
-                     e == EACCES && has_kprobe(bit) ? "this kernel lets nobody but root use kprobes (kernel.perf_event_paranoid above 2)" :
+                     e == EACCES && has_kprobe(bit) ? "this kernel lets nobody but root use kprobes (kernel.perf_event_paranoid above 2, or a kernel before 5.8)" :
                      e == ENOENT && has_kprobe(bit) ? "this kernel has no such function, or no kprobes" : strerror(e));
             note(&pl, bit, why);
             pl.set &= ~bit;

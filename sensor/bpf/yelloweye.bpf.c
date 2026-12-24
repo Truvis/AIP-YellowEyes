@@ -574,7 +574,7 @@ static __always_inline __u64 ye_put_raw(struct ye_buf *b, __u64 off, __u16 id, c
  * The helper returns the number of bytes copied, NUL included, or a negative error. The field's
  * length leaves the NUL out. A failed read gives an empty field (length 0); the callers that
  * care test for that and set YE_FL_UFAULT.
- * The functions: ye_put_kstr64 (terminal name), ye_put_kstr256 (interpreter), ye_put_kstr4k
+ * The functions: ye_put_kstr64 (terminal name), ye_put_kstr256 (interpreter, the source or type of a mount), ye_put_kstr4k
  * (the file name given to exec), ye_put_ustr4k (a path string in the memory of the process),
  * ye_put_ustr256 (a shorter text from there: the source or type of a mount, a module name). */
 #define YE_DEF_PUT_STR(NAME, MAX, READ)                                                    \
@@ -1430,6 +1430,21 @@ __noinline int ye_sc_setxattrat(long dfd, __u64 upath, __u64 uname, __u64 uargs,
     return ye_finish(b, off, YE_K_FILE_CAPS);
 }
 
+/* The source and the type of a mount, from the kernel's own object. With the interface mount(8) uses
+ * from util-linux 2.39 on (fsopen, fsconfig, fsmount, move_mount) they are arguments of earlier
+ * calls, and what the last one gets is a descriptor. The source is the name in /proc/mounts: of a
+ * directory mounted a second time that is its device. */
+static __always_inline __u64 ye_put_mount(struct ye_buf *b, __u64 off, struct vfsmount *mnt)
+{
+    __u32 mnt_off = __builtin_preserve_field_info(((struct mount *)0)->mnt, BPF_FIELD_BYTE_OFFSET);
+    struct mount *m = (void *)mnt - mnt_off;
+
+    if (!mnt || !bpf_core_field_exists(m->mnt_devname))
+        return off;
+    off = ye_put_kstr256(b, off, YE_F_NAME, BPF_CORE_READ(m, mnt_devname));
+    return ye_put_kstr256(b, off, YE_F_FSTYPE, BPF_CORE_READ(mnt, mnt_sb, s_type, name));
+}
+
 /* The rare calls: one record with the class and the first four arguments, plus the names the
  * class has. ch: the class with the header flags above it. Rare on a quiet host does not mean
  * rare everywhere (a container start makes dozens of mounts), so these share the rate limit of
@@ -1455,9 +1470,16 @@ __noinline int ye_sc_op(__u32 ch, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
         off = ye_put_ustr256(b, off, YE_F_FSTYPE, (void *)a2);
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, YE_AT_FDCWD, a1);
         break;
-    case YE_SC_MOVE_MOUNT:                              /* only where: the source is a descriptor */
+    case YE_SC_MOVE_MOUNT: {                            /* the same, as far as the kernel can still say */
+        char first = 0;
+
+        if (a1 && !bpf_probe_read_user(&first, 1, (void *)a1) && first)
+            off = ye_put_ustr256(b, off, YE_F_NAME, (void *)a1);    /* a mount that is moved, by its path */
+        else
+            off = ye_put_mount(b, off, BPF_CORE_READ(ye_fd_file(t, (int)a0), f_path.mnt));
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, a2, a3);
         break;
+    }
     case YE_SC_UMOUNT:
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, YE_AT_FDCWD, a0);
         break;

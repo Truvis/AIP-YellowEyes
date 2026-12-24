@@ -99,7 +99,7 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement, how often th
     ("the doctor does not say whose files it ran", GO + "doctor.go", "\tif kit {\n\t\td.add(\"info\", \"loader owner\"", "\tif kit && false {\n\t\td.add(\"info\", \"loader owner\"", 1),
     ("the doctor's advice for a refused ye-kern is to run the installer, which asks the doctor", GO + "doctor.go",
      'fix := "someone else could have replaced this file. If it is the one you built or unpacked: chown root:root and chmod 0755 on it and on yelloweyed, then run this again"',
-     'fix := "ye-kern belongs next to yelloweyed, owned by root and not writable by anyone else (install.sh puts both in /usr/local/lib/yelloweye)"', 1),
+     'fix := "ye-kern belongs next to yelloweyed, owned by root and not writable by anyone else (install.sh puts both in /usr/local/libexec/yelloweye)"', 1),
     ("the doctor starts a second sensor next to a running one", GO + "doctor.go", "\tcase d.otherPid != 0:\n\t\td.liveRunning()\n\t\treturn\n", "", 1),
     ("SIGUSR1 does nothing", GO + "diag.go", "\t\t\ts.requestDump(3 * time.Second)\n", "\t\t\t_ = s\n", 1),
     ("SIGUSR2 does not change the level", GO + "diag.go", "\t\t\t\tlg.level.Store(next)", "\t\t\t\t_ = next", 1),

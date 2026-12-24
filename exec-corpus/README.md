@@ -100,7 +100,7 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `telemetry/health.sh`, `benign.sh`, `health_score.py` | The health queries in `sentinel/queries`, as Python models, over real sensor output in 15 situations, among them a sensor that runs degraded, one that cannot start and one in a PID namespace of its own |
 | `telemetry/docker.py` | The sensor and real Docker containers: what it sees in them from the host, the sensor in one, and the commands of `../INSTALL.md`, "Without systemd", in Debian and Alpine |
 | `kernel-lab/fetch.py`, `run.py`, `init.sh`, `table.py` | The telemetry acceptance test on the kernels of real distributions, in QEMU, without root (below) |
-| `distro-lab/fetch.py`, `run.py`, `images.py`, `acts.sh`, `state.sh`, `audit-on.py`, `table.py` | The one line on the publishers' own cloud images, in QEMU, without root (below) |
+| `distro-lab/fetch.py`, `run.py`, `images.py`, `acts.sh`, `syslog.sh`, `state.sh`, `audit-on.py`, `table.py` | The one line on the publishers' own cloud images, in QEMU, without root (below) |
 | `config-matrix/matrix.py` | Every combination of the settings, checked and live (below) |
 | `shipping/lab.py`, `guard.py`, `agents.py`, `consumers.py` | Every destination of the shipper, the configurations for other agents, and the SQL files (below) |
 | `bench/` | Exec-storm cost of each observer; open-storm event loss by delivery shape; `sensorbench.py`, `syscall-tax.py` and `exit-cost.py` for the reference sensor |

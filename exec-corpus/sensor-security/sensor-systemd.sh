@@ -127,7 +127,7 @@ row "$([[ $(gin cat /proc/1/comm) == systemd && -z $(xc_other_sensor) && ! -e /e
 
 log "1 install"
 gin sh -c "cd '$SENSOR' && ./install.sh --dry-run" > "$T/dry.txt" 2>&1; rc=$?
-row "$([[ $rc -eq 0 ]] && grep -q 'dry run, nothing was changed' "$T/dry.txt" && grep -q 'live test: network .*the event arrived' "$T/dry.txt" && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/lib/yelloweye && echo PASS || echo FAIL)" \
+row "$([[ $rc -eq 0 ]] && grep -q 'dry run, nothing was changed' "$T/dry.txt" && grep -q 'live test: network .*the event arrived' "$T/dry.txt" && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/libexec/yelloweye && echo PASS || echo FAIL)" \
   "install.sh --dry-run: the doctor runs with its live test, nothing is installed" "exit $rc; $(grep -m1 'result:' "$T/dry.txt" | sed 's/^install: *//'); $(tail -n 1 "$T/dry.txt" | cut -c1-90)"
 gin sh -c "cd '$SENSOR' && ./install.sh --enable" > "$T/install.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 0 ]] && active && [[ $(gin systemctl is-enabled $U 2>/dev/null) == enabled ]] && grep -q 'yelloweyed is running' "$T/install.txt" && ! grep -q -- '--force' "$T/install.txt" && echo PASS || echo FAIL)" \
@@ -183,14 +183,14 @@ row "$([[ $(gin stat -c '%a %U %G' /var/log/yelloweye) == "750 yelloweye yellowe
 exp=$(gin systemd-analyze security $U.service --no-pager 2>/dev/null | tail -n 1)
 lvl=$(sed -n 's/.*: \([0-9.]*\) .*/\1/p' <<<"$exp")
 row "$(python3 -I -c 'import sys; sys.exit(0 if sys.argv[1] and float(sys.argv[1]) <= 1.6 else 1)' "$lvl" 2>/dev/null && echo PASS || echo FAIL)" "systemd-analyze security: exposure at most 1.6 of 10" "$(sed 's/^[^A-Za-z]*//' <<<"$exp" | cut -c1-90)"
-gin /usr/local/lib/yelloweye/yelloweyed --doctor > "$T/doctor.txt" 2>&1; rc=$?
+gin /usr/local/libexec/yelloweye/yelloweyed --doctor > "$T/doctor.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 3 ]] && ! grep -q '^  FAIL' "$T/doctor.txt" && [[ $(grep -c '^  ok    live test: .*through the running sensor' "$T/doctor.txt") -eq 4 ]] && grep -q '^  ok    service manager .*systemd' "$T/doctor.txt" && echo PASS || echo FAIL)" \
   "the doctor against the running service: four live tests through it; the one warning is the PID namespace" "exit $rc; live tests ok: $(grep -c '^  ok    live test: ' "$T/doctor.txt"); warnings: $(grep -c '^  WARN' "$T/doctor.txt") ($(grep -m1 '^  WARN' "$T/doctor.txt" | awk '{print $2, $3}')); $(tail -n 1 "$T/doctor.txt")"
 
 log "3 signals"
 # From here to the end of part 4 the service writes a heartbeat every 2 s, so that what the
 # sensor says about itself can be read without waiting a minute.
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
 gin systemctl restart $U; waitfor 15 active; sleep 1
 gin systemctl kill -s USR1 $U; sleep 1.5
 row "$([[ $(procs) -eq 2 && $(jsince 3 | grep -c 'state: ') -ge 5 && $(show NRestarts) == 0 ]] && echo PASS || echo FAIL)" "systemctl kill -s USR1, to every process of the unit as is the default: the state is in the journal, both programs live" \
@@ -233,7 +233,7 @@ row "$([[ $alive -eq 2 && $nr == 0 && $((b - a)) -ge 100 && $(beat LogLinesDropp
 
 log "5 restart rules"
 gin systemctl stop $U; no_dropin
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --strict --kern-args --test-fail=ye_tcp_state\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --strict --kern-args --test-fail=ye_tcp_state\n"
 gin systemctl start $U >/dev/null 2>&1; sleep 8
 row "$([[ $(show ActiveState) == failed && $(show ExecMainStatus) == 12 && $(show NRestarts) == 0 ]] && jhas 12 '--strict: [1-9] program' && echo PASS || echo FAIL)" \
   "a start that cannot succeed (exit 12): eight seconds later the unit has failed and was not started again, with the reason in the journal" "$(show ActiveState), exit status $(show ExecMainStatus), restarts $(show NRestarts); $(jsince 12 | grep -m1 -- '--strict' | cut -c1-90)"
@@ -272,7 +272,7 @@ log "6 older systemd"
 # selfcheck_ok: the last heartbeat reports at least one self-check passed and none failed.
 selfcheck_ok() { [[ $(beat SelfChecksPassed) -ge 1 && $(beat SelfChecksFailed) == 0 ]]; }
 fresh() { gin sh -c 'rm -f /var/log/yelloweye/events-*.json'; }      # the next "last heartbeat" is one of the next start
-HB="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
+HB="ExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
 # A call outside the filter gets the error the unit names: ENOSYS since kit v7, so that the C
 # library and the Go runtime take their older ways. The third round puts EPERM back, which the
 # unit had until kit v6 and with which ye-kern could not find the kernel's BTF under such a
@@ -475,7 +475,7 @@ PY
     "guest $GQ; host $HOSTQ before the test and $(cat /proc/sys/net/unix/max_dgram_qlen) now; rsyslog's socket: $(gin systemctl show syslog.socket -p Listen --value 2>/dev/null | tr '\n' ' ')"
   # SY: the beginning of a drop-in that starts the sensor with a heartbeat every 2 s and a
   # syslog target. Each run adds the target.
-  SY="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s --syslog"
+  SY="ExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s --syslog"
   # srun <drop-in body> <rsyslog configuration of the test, or ""> <processes of the burst, 0 for none> [seconds to wait for journald's note, or ""] [events to send while rsyslog is stopped]
   # journald writes its note about forwards it missed at most every 30 s, and a note counts what was missed since the one before:
   # a run that reads SM waits those seconds, and so must the run before it if it lost anything
@@ -507,8 +507,8 @@ PY
     "events in the file $SF; in the journal $SJ ($SO not filed as expected); in /var/log/syslog $SS ($S1 at the first look)$([[ $SS == "$SF" ]] || sed -n '2,4p' "$T/syslog-run$SRUN.txt" | tr '\n' ';'); journald's setting: $(gin sh -c 'systemd-analyze cat-config systemd/journald.conf 2>/dev/null | grep -i "^ForwardToSyslog" | tail -n 1') from $(gin sh -c 'grep -l ForwardToSyslog /usr/lib/systemd/journald.conf.d/* /etc/systemd/journald.conf.d/* 2>/dev/null | head -n 1')"
   # The doctor's view of the same target: here, and in a new network namespace, where
   # net.unix.max_dgram_qlen is the kernel's own 10 again.
-  gin /usr/local/lib/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog.txt" 2>&1
-  gin unshare --net /usr/local/lib/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog-newnet.txt" 2>&1
+  gin /usr/local/libexec/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog.txt" 2>&1
+  gin unshare --net /usr/local/libexec/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog-newnet.txt" 2>&1
   row "$(grep -q "^  ok    syslog target .*journald's socket" "$T/doctor-syslog.txt" && ! grep -q 'syslog queue' "$T/doctor-syslog.txt" && grep -q '^  WARN  syslog queue .*is 10 here' "$T/doctor-syslog-newnet.txt" && echo PASS || echo FAIL)" \
     "the doctor with --syslog unixgram:/dev/log: it says the socket is journald's and has nothing to say about the queue; started in a new network namespace, where the queue length is the kernel's 10 again, it warns" \
     "here: $(grep -m1 'syslog target' "$T/doctor-syslog.txt" | cut -c1-95)...; queue lines: $(grep -c 'syslog queue' "$T/doctor-syslog.txt"). New network namespace: $(grep -m1 'syslog queue' "$T/doctor-syslog-newnet.txt" | cut -c1-110)..."
@@ -596,7 +596,7 @@ row "$([[ $rc -eq 0 ]] && active && [[ $(mainpid) != "$p" && $(procs) -eq 2 ]] &
 # /run/hostproc is the host's /proc, which inside.sh mounted there. With --procfs the sensor
 # looks process ids up in it; its first self-check tells it whether the mount really shows the
 # kernel's numbers.
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --procfs /run/hostproc\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --procfs /run/hostproc\n"
 gin systemctl restart $U; waitfor 15 active; sleep 6.5
 row "$([[ $(beat PidNamespace) == own && $(beat ProcLookups) == on && $(beat SelfChecksFailed) == 0 ]] && ! jhas 10 'does not show the kernel' && echo PASS || echo FAIL)" \
   "the unit with --procfs on the host's /proc: lookups are on, and the first self-check found the mount to be the host's" "heartbeat: PidNamespace $(beat PidNamespace), ProcLookups $(beat ProcLookups), self-checks passed $(beat SelfChecksPassed) failed $(beat SelfChecksFailed)"
@@ -607,8 +607,8 @@ row "$([[ $rc -eq 0 && $(show ActiveState) == inactive && $(show Result) == succ
 gin systemctl start $U; waitfor 15 active
 n=$(nevents)
 gin sh -c "cd '$SENSOR' && ./install.sh --uninstall" > "$T/uninstall.txt" 2>&1; rc=$?
-row "$([[ $rc -eq 0 && $(procs) -eq 0 ]] && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/lib/yelloweye/yelloweyed && [[ $(gin systemctl is-enabled $U 2>&1) != enabled && $(nevents) -ge $n ]] && echo PASS || echo FAIL)" \
-  "install.sh --uninstall with the service running: stopped, disabled, unit and programs removed, the events kept" "exit $rc; processes $(procs); unit file: $(gin test -e /etc/systemd/system/$U.service && echo there || echo gone); programs: $(gin test -e /usr/local/lib/yelloweye/yelloweyed && echo there || echo gone); event lines kept: $(nevents)"
+row "$([[ $rc -eq 0 && $(procs) -eq 0 ]] && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/libexec/yelloweye/yelloweyed && [[ $(gin systemctl is-enabled $U 2>&1) != enabled && $(nevents) -ge $n ]] && echo PASS || echo FAIL)" \
+  "install.sh --uninstall with the service running: stopped, disabled, unit and programs removed, the events kept" "exit $rc; processes $(procs); unit file: $(gin test -e /etc/systemd/system/$U.service && echo there || echo gone); programs: $(gin test -e /usr/local/libexec/yelloweye/yelloweyed && echo there || echo gone); event lines kept: $(nevents)"
 
 # With KEEP the guest is left running and the log says how to enter and how to end it.
 # Otherwise it is ended here, and the last row checks that nothing of it is left on the host.

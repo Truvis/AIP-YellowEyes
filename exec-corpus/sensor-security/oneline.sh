@@ -38,7 +38,7 @@ trap 'exit 130' INT TERM
 # check <what> <detail> <command...>: PASS if the command succeeds
 check() { local w=$1 d=$2; shift 2; if "$@"; then row PASS "$w" "$d"; else row FAIL "$w" "$d"; fi; }
 # state: what an installation would leave behind, as one line. Empty: nothing.
-state() { gin sh -c 'ls -d /opt/yelloweye* /usr/local/lib/yelloweye* /etc/yelloweye /etc/systemd/system/yelloweye* 2>/dev/null | tr "\n" " "; id yelloweye 2>/dev/null; true'; }
+state() { gin sh -c 'ls -d /opt/yelloweye* /usr/local/libexec/yelloweye* /etc/yelloweye /etc/systemd/system/yelloweye* 2>/dev/null | tr "\n" " "; id yelloweye 2>/dev/null; true'; }
 active() { [[ $(gin systemctl is-active "$1" 2>/dev/null) == active ]]; }
 waitfor() { local n=$(($1 * 5)); shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
 conf() { gin python3 -I -c 'import re,json,sys; t=open(sys.argv[1]).read(); print(json.dumps(json.loads(re.sub(r",(\s*[}\]])", r"\1", re.sub(r"(?m)^\s*//.*$", "", t)))))' "${1:-/etc/yelloweye/yelloweyed.json}"; }
@@ -168,7 +168,7 @@ else
   check "every event of the files is at the destination" "missing, there, twice: $(arrived "$W/got-a")" all_arrived "$W/got-a"
   P=$(gin systemctl show yelloweye-ship@http -p MainPID --value)
   check "the shipper has an account of its own and no capability" "$(gin sh -c "ps -o user= -p $P; grep Cap /proc/$P/status" | tr '\n\t' '  ')" gin sh -c "[ \"\$(ps -o user:20= -p $P | tr -d ' ')\" = yelloweye-ship ] && ! grep '^Cap' /proc/$P/status | grep -v 0000000000000000"
-  where=$(gin sh -c 'read -r s; grep -rlF -- "$s" /etc /opt/yelloweye /usr/local/lib /var/lib/yelloweye-ship 2>/dev/null; ps axww -o args | grep -F -- "$s" | grep -v grep' <<<"$SECRET")
+  where=$(gin sh -c 'read -r s; grep -rlF -- "$s" /etc /opt/yelloweye /usr/local/lib /usr/local/libexec /var/lib/yelloweye-ship 2>/dev/null; ps axww -o args | grep -F -- "$s" | grep -v grep' <<<"$SECRET")
   check "the secret is in one file, for root and that account, and nowhere else" "$(gin stat -c '%n %U:%G %a' $where 2>&1 | tr '\n' ' ')" \
     test "$where" = /etc/yelloweye/ship/http.secrets/HTTP_AUTH_VALUE -a "$(gin stat -c '%U:%G %a' "$where")" = "root:yelloweye-ship 640"
   check "the account can read the events and not write them, and not read the configuration of the sensor's neighbours" "" \
@@ -252,7 +252,7 @@ log "6 --uninstall"
 gin rm -f /etc/systemd/system/yelloweyed.service.d/relay.conf          # this test's own, and what an administrator adds is left alone
 ye --uninstall > "$T/uninstall.txt" 2>&1; rc=$?
 check "--uninstall takes programs, units, kit, shippers and their secrets away" "exit $rc; left: $(state)" \
-  test "$rc" -eq 0 -a -z "$(gin sh -c 'ls -d /opt/yelloweye /usr/local/lib/yelloweye* /etc/systemd/system/yelloweye* /etc/systemd/system/multi-user.target.wants/yelloweye* /etc/yelloweye/ship /var/lib/yelloweye-ship 2>/dev/null; pgrep -x "yelloweyed|ye-kern|vector"')"
+  test "$rc" -eq 0 -a -z "$(gin sh -c 'ls -d /opt/yelloweye /usr/local/libexec/yelloweye* /etc/systemd/system/yelloweye* /etc/systemd/system/multi-user.target.wants/yelloweye* /etc/yelloweye/ship /var/lib/yelloweye-ship 2>/dev/null; pgrep -x "yelloweyed|ye-kern|vector"')"
 check "and leaves the configuration and the events" "" gin sh -c 'test -s /etc/yelloweye/yelloweyed.json && ls /var/log/yelloweye/events-*.json >/dev/null'
 check "the host itself has nothing of it" "" test ! -e /opt/yelloweye -a ! -e /etc/systemd/system/yelloweyed.service -a -z "$(xc_other_sensor)"
 echo; echo "Failures: $FAILS. Skipped: $SKIPS."

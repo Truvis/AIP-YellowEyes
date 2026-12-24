@@ -43,7 +43,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 T=$HERE/vector
 ETC=/etc/yelloweye/ship
 STATE=/var/lib/yelloweye-ship
-LIB=/usr/local/lib/yelloweye-ship
+umask 022
+# Not /usr/local/lib: under SELinux a program there may not connect to anything (sensor/install.sh).
+LIB=/usr/local/libexec/yelloweye-ship
 UNIT=/etc/systemd/system/yelloweye-ship@.service
 ACCOUNT=yelloweye-ship
 READERS=yelloweye-logreaders
@@ -296,6 +298,11 @@ setup() {
     printf '[Service]\nReadWritePaths=%s\n' "${V[FILE_DIR]}" > "$n/10-directory.conf"
   fi
   install -o root -g root -m 0755 "$HERE/run.sh" "$LIB/run.sh"
+  # With SELinux, the labels its policy has for these files: install(1) of RHEL 8 gives a unit one that
+  # systemd may not read.
+  if command -v restorecon >/dev/null; then
+    for f in "$UNIT" "$n" "$LIB" "$ETC" "$STATE"; do [[ ! -e $f ]] || restorecon -R "$f" || true; done
+  fi
   systemctl daemon-reload
   s=$(systemctl enable "yelloweye-ship@$NAME" 2>&1) || die "systemctl enable yelloweye-ship@$NAME: $s"
   # Stopped first, so that what it still gets delivered with the old settings is not taken for a success

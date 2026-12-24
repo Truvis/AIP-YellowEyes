@@ -4,7 +4,7 @@
 #   sudo ./dev/install_selftest.sh
 #
 # sensor/install.sh needs a running systemd, which a test VM may not have. This runs it in a
-# mount namespace of its own where /run/systemd/system exists, /usr/local/lib, /var/log and
+# mount namespace of its own where /run/systemd/system exists, /usr/local, /var/log and
 # /etc/systemd/system are empty tmpfs mounts, /etc is a copy, and systemctl and journalctl are
 # stand-ins that record how they were called and answer as told. So it tests what install.sh decides and
 # says (preflight, dry run, refusal, the reading of a failed start), and nothing about systemd
@@ -26,7 +26,7 @@ T=$(xc_fresh_dir "$XC_BASE/install")
 KIT=$(cd "$HERE/../.." && pwd)
 INSTALL=$KIT/sensor/install.sh
 [[ -x $KIT/sensor/bin/yelloweyed ]] || xc_die "sensor/bin/yelloweyed not found: run sensor/build.sh"
-[[ -d /usr/local/lib && -d /etc/systemd/system && -d /run ]] || xc_die "this host lacks /usr/local/lib, /etc/systemd/system or /run to mount over"
+[[ -d /usr/local && -d /etc/systemd/system && -d /run ]] || xc_die "this host lacks /usr/local, /etc/systemd/system or /run to mount over"
 # row <PASS|FAIL|SKIPPED> <check> <detail>: one line of the result table. When a check fails, all that
 # the installer said goes to stderr.
 FAILS=0
@@ -47,6 +47,7 @@ echo "systemctl $*" >> "$d/calls"
 case "$*" in
   --version) echo "systemd $(cat "$d/version") (stand-in)" ;;
   "is-active yelloweyed.service") cat "$d/state"; [ "$(cat "$d/state")" = active ] ;;
+  "is-active -q yelloweyed.service") [ -e "$d/running" ]; exit ;;
   "show -p ExecMainStatus --value yelloweyed.service") cat "$d/code" ;;
 esac
 exit 0
@@ -63,12 +64,16 @@ printf '#!/bin/sh\nd=$(dirname "$0")\necho "systemd-run $*" >> "$d/calls"\n[ ! -
 # shellcheck disable=SC2016
 { printf '#!/bin/sh\necho "groupadd $*" >> "$(dirname "$0")/calls"\n[ -z "$YE_STAGED" ] || echo "yelloweye-logreaders:x:64990:" >> /etc/group\n' > "$T/stubs/groupadd"
   printf '#!/bin/sh\necho "useradd $*" >> "$(dirname "$0")/calls"\n[ -z "$YE_STAGED" ] || echo "yelloweye:x:64991:64990::/nonexistent:/usr/sbin/nologin" >> /etc/passwd\n' > "$T/stubs/useradd"; }
+# uname, for the version of another kernel.
+printf '#!/bin/sh\nd=$(dirname "$0")\nif [ "$*" = -r ] && [ -e "$d/release" ]; then cat "$d/release"; else exec /usr/bin/uname "$@"; fi\n' > "$T/stubs/uname"
+# restorecon, which only a host with SELinux has: that it was asked, and for what.
+printf '#!/bin/sh\necho "restorecon $*" >> "$(dirname "$0")/calls"\n' > "$T/stubs/restorecon"
 chmod 0755 "$T"/stubs/*
 answer() { echo "$1" > "$T/stubs/version"; echo "$2" > "$T/stubs/state"; echo "$3" > "$T/stubs/code"; echo "$4" > "$T/stubs/journal"; : > "$T/stubs/calls"; }
 
 installed() { echo "$1" | sed -n 's/^INSTALLED: *//p' | tr -d ' '; }   # what the run left in the staged directories
 # Inside the namespace: a tmpfs over /run (with the directory by which install.sh recognizes
-# systemd), over /usr/local/lib, over /var/log, over /etc with a copy of what is there, and over
+# systemd), over /usr/local, over /var/log, over /etc with a copy of what is there, and over
 # /etc/systemd/system; the stand-ins first in PATH; then the command. After it, the lines for the
 # checks: what was installed, the drop-ins and the text of the as-root one, the configuration
 # with owner, group and mode, and the same of the installed files.
@@ -78,17 +83,18 @@ inns() {
   unshare -m bash -c '
     stubs=$1; shift
     mount -t tmpfs none /run && mkdir -p /run/systemd/system || exit 97
-    mount -t tmpfs none /usr/local/lib || exit 97
+    mount -t tmpfs none /usr/local && mkdir /usr/local/lib || exit 97
+    if [ -n "${YE_OLDLIB:-}" ]; then mkdir /usr/local/lib/yelloweye && touch /usr/local/lib/yelloweye/yelloweyed /usr/local/lib/yelloweye/ye-kern; fi      # as v10 left it
     mount -t tmpfs none /var/log && mkdir /run/etc && cp -a /etc/. /run/etc/ && mount --bind /run/etc /etc || exit 97
     mount -t tmpfs none /etc/systemd/system || exit 97
     export YE_STAGED=1
     if [ -n "${FAKELIB:-}" ]; then mount --bind "$FAKELIB" /usr/lib/systemd || exit 97; fi     # the library directory of another systemd
     PATH=$stubs:$PATH "$@"; rc=$?
-    echo "INSTALLED: $(cd / && ls usr/local/lib/yelloweye 2>/dev/null | tr "\n" " ")$(ls /etc/systemd/system 2>/dev/null | tr "\n" " ")"
+    echo "INSTALLED: $(cd / && ls usr/local/libexec/yelloweye 2>/dev/null | tr "\n" " ")$(ls /etc/systemd/system 2>/dev/null | tr "\n" " ")"
     echo "DROPINS: $(ls /etc/systemd/system/yelloweyed.service.d 2>/dev/null | tr "\n" " ")"
     echo "CONFIG: $(cd /etc/yelloweye 2>/dev/null && stat -c %n:%u:%g:%a * | tr "\n" " ")"
     echo "DROPIN: $(grep -v "^#" /etc/systemd/system/yelloweyed.service.d/10-as-root.conf 2>/dev/null | tr "\n" " ")"
-    echo "OWNERS: $(stat -c %u:%g:%a /usr/local/lib/yelloweye/yelloweyed /usr/local/lib/yelloweye/ye-kern /etc/systemd/system/yelloweyed.service 2>/dev/null | tr "\n" " ")"
+    echo "OWNERS: $(stat -c %u:%g:%a /usr/local/libexec/yelloweye/yelloweyed /usr/local/libexec/yelloweye/ye-kern /etc/systemd/system/yelloweyed.service 2>/dev/null | tr "\n" " ")"
     exit $rc' _ "$T/stubs" "$@"
 }
 
@@ -123,6 +129,14 @@ answer 255 active 0 "yelloweyed: started: (stand-in)"
 out=$(inns bash "$INSTALL" --enable 2>&1); rc=$?
 row "$([[ $rc -eq 0 && $out == *"yelloweyed is running"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* && $out == *"DROPINS: "$'\n'* && $out == *"CONFIG: yelloweyed.json:0:64990:640 "$'\n'* ]] && grep -q 'systemctl enable yelloweyed.service' "$T/stubs/calls" && grep -q 'systemctl restart yelloweyed.service' "$T/stubs/calls" && echo PASS || echo FAIL)" \
   "--enable, the service starts: both binaries, the unit and the configuration (0640, for the sensor's group) installed, enabled, started, reported as running" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep CONFIG); $(echo "$out" | grep 'is running' | cut -c1-70)"
+# With SELinux, the labels have to be right before systemd reads the unit.
+row "$(awk '/^restorecon .*yelloweyed.service$/{l=NR} /^restorecon -R \/usr\/local\/libexec\/yelloweye$/{b=NR} /^systemctl daemon-reload/{d=NR} END{exit !(l && b && l < d && b < d)}' "$T/stubs/calls" && echo PASS || echo FAIL)" \
+  "SELinux: restorecon for the unit and the programs, and then daemon-reload" "$(grep -c '^restorecon' "$T/stubs/calls") calls"
+# An installation of v10 had its programs in another place, which a drop-in may name.
+answer 255 active 0 "yelloweyed: started: (stand-in)"
+out=$(YE_OLDLIB=1 inns bash -c 'bash "$1" --enable && echo "LINK: $(readlink /usr/local/lib/yelloweye) $(stat -L -c %s:%a /usr/local/lib/yelloweye/yelloweyed)" && bash "$1" --enable >/dev/null && echo "AGAIN: $(readlink /usr/local/lib/yelloweye) $(ls /usr/local/libexec/yelloweye | tr "\n" " ")" && bash "$1" --uninstall && echo "LEFT: $(ls /usr/local/lib /usr/local/libexec | tr "\n" " ")"' _ "$INSTALL" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"LINK: /usr/local/libexec/yelloweye "*":755"* && $out == *"AGAIN: /usr/local/libexec/yelloweye ye-kern yelloweyed "* && $out == *"LEFT: /usr/local/lib:  /usr/local/libexec: "$'\n'* ]] && echo PASS || echo FAIL)" \
+  "over an installation of v10: the programs move, the old path is a link to the new one, --uninstall takes both away" "exit $rc; $(echo "$out" | grep '^LINK\|^AGAIN\|^LEFT' | tr '\n' ' ')"
 
 # 3b. A configuration that is there stays as it is; the new default is put next to it.
 answer 255 active 0 "yelloweyed: started: (stand-in)"
@@ -188,6 +202,22 @@ for level in 4 2; do
       "the same with perf_event_paranoid 2: the service has its own account" "$(brief DROPINS)"
   fi
 done
+
+# RHEL 8, with a systemd that knows the two capabilities (8.10 has one now): its kernel gives kprobes to
+# root whatever the setting says.
+echo 2 > "$T/paranoid"; echo 4.18.0-553.el8_10.x86_64 > "$T/stubs/release"
+answer 255 active 0 "yelloweyed: started: (stand-in)"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'mount --bind "$1" /proc/sys/kernel/perf_event_paranoid && bash "$2" --enable' _ "$T/paranoid" "$KP/install.sh" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"gives kprobes to root only, as all before Linux 5.8 do"* && $out == *"DROPINS: 10-as-root.conf "* ]] && echo PASS || echo FAIL)" \
+  "the same on Linux 4.18: the service starts as root, and it says why" "$(brief 'DROPINS|note:')"
+rm -f "$T/stubs/release"
+
+# 3e. An update of a service that runs: the check does not go through the old sensor.
+answer 255 active 0 "yelloweyed: started: (stand-in)"; : > "$T/stubs/running"
+out=$(inns bash "$INSTALL" --enable 2>&1); rc=$?; rm -f "$T/stubs/running"
+row "$([[ $rc -eq 0 && $out == *"the service is running and will be updated"* && $out == *"not asked for (--no-live)"* && $out == *"kernel programs"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* ]] && echo PASS || echo FAIL)" \
+  "over a running service: every program is loaded once, the live test through the old sensor is left out" "exit $rc; $(echo "$out" | grep 'live test ' | cut -c1-90)"
 
 # 4. Install and enable, the service fails with each exit code that has a meaning.
 # Each pair is an exit code and what the installer has to say about it. The stand-in systemctl
@@ -300,7 +330,7 @@ else
 fi
 
 # 8. Nothing of this reached the real host.
-row "$([[ ! -e /etc/systemd/system/yelloweyed.service && ! -e /usr/local/lib/yelloweye ]] && [[ -z $(xc_other_sensor) ]] && echo PASS || echo FAIL)" \
+row "$([[ ! -e /etc/systemd/system/yelloweyed.service && ! -e /usr/local/libexec/yelloweye ]] && [[ -z $(xc_other_sensor) ]] && echo PASS || echo FAIL)" \
   "the host itself is unchanged: no unit, no binaries, no sensor left running" "unit: $([[ -e /etc/systemd/system/yelloweyed.service ]] && echo present || echo absent), sensors: '$(xc_other_sensor)'"
 echo
 echo "Failures: $FAILS"

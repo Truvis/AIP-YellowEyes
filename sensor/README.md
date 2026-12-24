@@ -18,7 +18,7 @@ sudo ./install.sh --dry-run        # what installing would do; changes nothing
 sudo ./install.sh --enable         # install as a service, start it, check that it came up
 ```
 
-Unpacked like this the two programs belong to you, not to root. The doctor and the sensor run them all the same and say so in a line of their own; the installer copies them to `/usr/local/lib/yelloweye` as root. Until it has, whoever can act as your account can replace what `sudo` is about to run. For a sensor that stays on a host, unpack as root instead (`sudo git clone https://github.com/Truvis/AIP-YellowEyes /opt/yelloweye`); the runbook, `../DEPLOY-AND-TEST.md`, does that for the tests.
+Unpacked like this the two programs belong to you, not to root. The doctor and the sensor run them all the same and say so in a line of their own; the installer copies them to `/usr/local/libexec/yelloweye` as root. Until it has, whoever can act as your account can replace what `sudo` is about to run. For a sensor that stays on a host, unpack as root instead (`sudo git clone https://github.com/Truvis/AIP-YellowEyes /opt/yelloweye`); the runbook, `../DEPLOY-AND-TEST.md`, does that for the tests.
 
 ## How it is put together
 
@@ -124,9 +124,9 @@ sudo ./bin/yelloweyed --out-dir /var/log/yelloweye --stdout
 As a service, with a dedicated account and three capabilities:
 ```bash
 sudo ./install.sh --dry-run     # check this host and say what would be done; changes nothing
-sudo ./install.sh --enable      # /usr/local/lib/yelloweye, user yelloweye, yelloweyed.service; checks that it came up
+sudo ./install.sh --enable      # /usr/local/libexec/yelloweye, user yelloweye, yelloweyed.service; checks that it came up
 systemctl status yelloweyed
-sudo /usr/local/lib/yelloweye/yelloweyed --doctor   # tests the running service end to end
+sudo /usr/local/libexec/yelloweye/yelloweyed --doctor   # tests the running service end to end
 sudo ./install.sh --uninstall
 ```
 

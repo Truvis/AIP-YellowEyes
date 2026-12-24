@@ -67,7 +67,7 @@ sudo ./setup.sh splunk --env-file /root/splunk.env && sudo rm /root/splunk.env
 It says how it went (from a test with an HTTP collector):
 
 ```text
-ship: vector: 0.60.0 installed in /usr/local/lib/yelloweye-ship, checksum matches
+ship: vector: 0.60.0 installed in /usr/local/libexec/yelloweye-ship, checksum matches
 ship: yelloweye-ship@http runs: from /var/log/yelloweye to Any collector that takes JSON lines over HTTP: Cribl, Sumo Logic, Panther, Logstash, Fluentd, Vector
 ship: delivered: the destination has confirmed the first 259286 bytes of events
 ```
@@ -306,7 +306,7 @@ To change a setting or a secret, run `setup.sh` again with all of them: it write
 | `0 of N bytes confirmed` for five minutes with S3, Blob or Cloud Storage | Normal: an object is written when five minutes are full |
 | Stopping a shipper with `--receive` takes half a minute | Vector waits that long for the sensors that are connected |
 | `certificate verify failed` | A private authority: `TLS_CA_FILE` |
-| Nothing for hours, and no error | Is the sensor writing? `sudo /usr/local/lib/yelloweye/yelloweyed --doctor` |
+| Nothing for hours, and no error | Is the sensor writing? `sudo /usr/local/libexec/yelloweye/yelloweyed --doctor` |
 
 ## An agent you already have
 

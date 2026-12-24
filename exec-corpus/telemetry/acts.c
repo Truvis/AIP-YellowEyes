@@ -1494,6 +1494,21 @@ static void kern_mount(void)
     ex("expect", "FileSystemMounted", me); ms("FolderPath", m); end_n(1, "a call that only sets the propagation is not a mount");
     if (!mount("yetest", none, "tmpfs", 0, NULL)) die("ENOENT expected");
     ex("forbid", "FileSystemMounted", me); ms("FolderPath", none); end_n(0, "the mount failed");
+    /* The interface mount(8) uses today, from Linux 5.2: fsopen, fsconfig, fsmount, move_mount, and
+     * open_tree for a directory that is mounted a second time. */
+    char *n = P("km-%d-new", me), *t = P("km-%d-tree", me);
+    if (mkdir(n, 0755) || mkdir(t, 0755)) die("mkdir");
+    int fs = (int)syscall(430, "tmpfs", 1), mfd = -1, tfd = -1;
+    if (fs >= 0 && !syscall(431, fs, 1, "source", "yetest2", 0) && !syscall(431, fs, 6, NULL, NULL, 0)) mfd = (int)syscall(432, fs, 1, 0);
+    if (mfd < 0 || syscall(429, mfd, "", AT_FDCWD, n, 4)) skip("FileSystemMounted", "no move_mount on this kernel");
+    else {
+        ex("expect", "FileSystemMounted", me); ms("FolderPath", n); af(); ms("MountApi", "move_mount"); ms("MountSource", "yetest2"); ms("FileSystemType", "tmpfs"); mnull("MountFlags"); end();
+        tfd = (int)syscall(428, AT_FDCWD, n, 1);
+        if (tfd < 0 || syscall(429, tfd, "", AT_FDCWD, t, 4)) die("open_tree");
+        ex("expect", "FileSystemMounted", me); ms("FolderPath", t); af(); ms("MountApi", "move_mount"); ms("MountSource", "yetest2"); ms("FileSystemType", "tmpfs"); end_n(1, "a second mount of a directory has the source of the first");
+        umount2(t, MNT_DETACH); umount2(n, MNT_DETACH);
+    }
+    close(fs); close(mfd); close(tfd);
     umount2(b, 0); umount2(m, MNT_DETACH);
     ex("expect", "FileSystemUnmounted", me); ms("FolderPath", b); end();
     ex("expect", "FileSystemUnmounted", me); ms("FolderPath", m); af(); mb("Lazy", 1); end();
@@ -1697,7 +1712,9 @@ static void logon_forged(void)
         int fd = open("/proc/self/loginuid", O_WRONLY);
         if (fd < 0 || write(fd, "4711", 4) != 4) _exit(77);
         close(fd);
-        execl("/bin/true", "true", (char *)NULL);   /* the directory of the test may not be open to this uid */
+        /* The directory of the test may not be open to this uid, so a program of the host. It lives long
+         * enough for the fallback, which has to look into /proc. */
+        execl("/bin/sleep", "sleep", "1", (char *)NULL);
         _exit(0);
     }
     waitpid(kid, &st, 0);

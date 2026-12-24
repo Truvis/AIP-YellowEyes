@@ -53,7 +53,7 @@ func fakeHost(t *testing.T, files map[string]string) doctorOpts {
 	for k, v := range files {
 		base[k] = v
 		if cmd := strings.Replace(k, "/comm", "/cmdline", 1); cmd != k && files[cmd] == "" {
-			base[cmd] = "/usr/local/lib/yelloweye/" + v + "\x00--config\x00/etc/yelloweye/yelloweyed.json\x00"
+			base[cmd] = "/usr/local/libexec/yelloweye/" + v + "\x00--config\x00/etc/yelloweye/yelloweyed.json\x00"
 		}
 	}
 	for name, content := range base {
@@ -473,7 +473,7 @@ func TestDoctorKnowsTheFallback(t *testing.T) {
 		t.Errorf("nothing says --fallback: exit %d, %+v, %+v", code, by["kernel BTF"], by["kernel programs"])
 	}
 	for name, files := range map[string]map[string]string{
-		"the running sensor": {"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "/usr/local/lib/yelloweye/yelloweyed\x00--config\x00x\x00--fallback\x00"},
+		"the running sensor": {"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "/usr/local/libexec/yelloweye/yelloweyed\x00--config\x00x\x00--fallback\x00"},
 		"the unit":           {dropIn: "[Service]\nExecStart=\nExecStart=/x/yelloweyed --fallback\n"},
 	} {
 		by, code := diagnose(t, host(files))

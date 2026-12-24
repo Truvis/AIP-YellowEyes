@@ -39,7 +39,7 @@ struct vfsmount { struct dentry *mnt_root; struct super_block *mnt_sb; };
 struct file_system_type { const char *name; };
 /* A struct mount contains its struct vfsmount (the member mnt). The program gets from the one
  * to the other with the offset of that member. */
-struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; };
+struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; const char *mnt_devname; };
 struct path { struct vfsmount *mnt; struct dentry *dentry; };
 /* An open file: where it is (f_path), what it is (f_inode), how it was opened (f_flags), whether
  * this open created it (FMODE_CREATED in f_mode), and private_data, which is the struct socket

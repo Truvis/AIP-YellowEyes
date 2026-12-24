@@ -216,7 +216,7 @@ main() {
   bash "$KIT/sensor/install.sh" --enable ${install[@]+"${install[@]}"} || a=$?
   if [[ $a -ne 0 ]]; then
     # It gave up before it installed anything, or the service did not start. Only then the kit is of use.
-    if ! cmp -s /usr/local/lib/yelloweye/yelloweyed "$KIT/sensor/bin$([[ $(uname -m) == aarch64 ]] && echo /aarch64)/yelloweyed" || [[ ! -f /etc/systemd/system/yelloweyed.service ]]; then
+    if ! cmp -s /usr/local/libexec/yelloweye/yelloweyed "$KIT/sensor/bin$([[ $(uname -m) == aarch64 ]] && echo /aarch64)/yelloweyed" || [[ ! -f /etc/systemd/system/yelloweyed.service ]]; then
       rm -rf "${KIT:?}"; [[ ! -e $work.old ]] || mv "$work.old" "$KIT"
     fi
     exit "$a"
@@ -231,7 +231,7 @@ main() {
 
   say "done. Look at the events:   sudo sh -c 'tail -f /var/log/yelloweye/events-*.json'"
   say "what is logged, and how:    /etc/yelloweye/yelloweyed.json (then: systemctl restart yelloweyed)"
-  say "is everything all right?    sudo /usr/local/lib/yelloweye/yelloweyed --doctor"
+  say "is everything all right?    sudo /usr/local/libexec/yelloweye/yelloweyed --doctor"
   [[ -n $ship ]] || say "send them to a SIEM or S3:  $KIT/shipping/README.md"
   return "$a"
 }

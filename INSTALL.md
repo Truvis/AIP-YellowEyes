@@ -41,7 +41,7 @@ Each of these was started from its publisher's own cloud image, and the line abo
 
 @@DISTROS@@
 
-**SELinux and AppArmor** can stay as they are: nothing was denied under the policies these images come with.
+**SELinux and AppArmor** can stay as they are: nothing was denied under the policies these images come with. The programs lie in `/usr/local/libexec` for that reason: what a service starts from `/usr/local/lib` may not connect to anything under SELinux.
 
 ## What the line does
 
@@ -60,7 +60,7 @@ What is on the host afterwards:
 
 | Where | What |
 |---|---|
-| `/usr/local/lib/yelloweye/` | `yelloweyed`, the daemon, and `ye-kern`, the loader of the kernel programs |
+| `/usr/local/libexec/yelloweye/` | `yelloweyed`, the daemon, and `ye-kern`, the loader of the kernel programs |
 | `/etc/yelloweye/yelloweyed.json` | [The configuration](README.md#configuration). It is yours: no later run changes it |
 | `/var/log/yelloweye/` | The event files, one an hour, for root and the group `yelloweye-logreaders` |
 | `yelloweyed.service` | The service, with drop-ins only where this host needs them |
@@ -94,7 +94,7 @@ The profiles, every event type and the filters are in the [main README](README.m
 
 ```bash
 systemctl status yelloweyed
-sudo /usr/local/lib/yelloweye/yelloweyed --doctor           # tests the running service from end to end
+sudo /usr/local/libexec/yelloweye/yelloweyed --doctor           # tests the running service from end to end
 sudo sh -c 'tail -f /var/log/yelloweye/events-*.json'       # quoted: your own shell may not look into the directory
 ```
 
@@ -176,13 +176,13 @@ For `--ship` the host also needs the archive of Vector: [Running it](shipping/RE
 The sensor needs no service manager; `install.sh` and the unit do. As root, in the unpacked kit:
 
 ```bash
-install -d /usr/local/lib/yelloweye /etc/yelloweye
-install -m 0755 sensor/bin/yelloweyed sensor/bin/ye-kern /usr/local/lib/yelloweye/        # arm64: sensor/bin/aarch64/
+install -d /usr/local/libexec/yelloweye /etc/yelloweye
+install -m 0755 sensor/bin/yelloweyed sensor/bin/ye-kern /usr/local/libexec/yelloweye/        # arm64: sensor/bin/aarch64/
 install -m 0644 sensor/yelloweyed.json /etc/yelloweye/
 groupadd --system yelloweye-logreaders
 useradd --system --gid yelloweye-logreaders --no-create-home --shell /usr/sbin/nologin yelloweye
 install -d -o yelloweye -g yelloweye-logreaders -m 0750 /var/log/yelloweye
-/usr/local/lib/yelloweye/yelloweyed --doctor --config /etc/yelloweye/yelloweyed.json
+/usr/local/libexec/yelloweye/yelloweyed --doctor --config /etc/yelloweye/yelloweyed.json
 ```
 
 Then let your init system start this, and start it again when it ends with 1 or 2 ([exit codes](README.md#exit-codes)). It gives the sensor what the unit gives it: its own account and three capabilities, and no way to more.
@@ -191,7 +191,7 @@ Then let your init system start this, and start it again when it ends with 1 or 
 setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups \
   --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read \
   --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs \
-  /usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
+  /usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
 ```
 
 Linux before 5.11 counts the kernel programs against the limit for locked memory: there, `ulimit -l unlimited` comes first, as root. `setpriv` is part of util-linux; the one of BusyBox (Alpine) does not know these options, so install `setpriv` there, or start the sensor as root: it gives up what it does not need. What is missing without the unit is its sandbox. The programs are static and do not mind musl.
@@ -214,12 +214,12 @@ The sensor's configuration, the event files and the accounts stay. The shipper g
 
 ## When it does not work
 
-`sudo /usr/local/lib/yelloweye/yelloweyed --doctor` (or, when nothing is installed yet, `sudo /opt/yelloweye/sensor/bin/yelloweyed --doctor`) says what is wrong and what to do about it. What it can say, and more, is in [`sensor/TROUBLESHOOTING.md`](sensor/TROUBLESHOOTING.md).
+`sudo /usr/local/libexec/yelloweye/yelloweyed --doctor` (or, when nothing is installed yet, `sudo /opt/yelloweye/sensor/bin/yelloweyed --doctor`) says what is wrong and what to do about it. What it can say, and more, is in [`sensor/TROUBLESHOOTING.md`](sensor/TROUBLESHOOTING.md).
 
 | The installer says | What to do |
 |---|---|
 | `this kernel cannot run the BPF programs` | It goes on, with programs and logons only. A newer kernel of the same distribution gives the rest: Ubuntu 20.04 `linux-generic-hwe-20.04`, Debian 10 `linux-image-5.10-amd64` from backports |
-| `the service will start as root` | systemd before 246 cannot give an account the capabilities it takes (RHEL 8, Ubuntu 20.04), or this kernel gives kprobes to root only (Debian and Ubuntu on arm64 before Linux 6.4). The sensor gives up what it does not need once it runs |
+| `the service will start as root` | systemd before 246 cannot give an account the capabilities it takes (RHEL 8, Ubuntu 20.04), or this kernel gives kprobes to root only (RHEL 8, and Debian and Ubuntu on arm64 before Linux 6.4). The sensor gives up what it does not need once it runs |
 | `cannot fetch ...` | A proxy (above), or [no internet](#hosts-without-the-internet) |
 | `the binaries do not match` | A damaged download, or somebody changed it. Nothing was installed |
 | `PID 1 is not systemd` | A container, WSL without systemd, or another init system: [Without systemd](#without-systemd) |
