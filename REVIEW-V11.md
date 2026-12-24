@@ -11,7 +11,7 @@ Tags: [VERIFIED: source], [INFERENCE: basis], [ASSUMPTION: basis], [SPECULATION]
 1. **One line installs it**, on @@DISTRO-N@@ images of distributions as their publishers ship them, from CentOS 7 to Arch, with their own systemd, sshd, PAM, SELinux and AppArmor (section 1) [VERIFIED: lab, `distributions.md`]. v10 had met the distributions' kernels only.
 2. **That found the most important defect of v10**: failed logons and changes of accounts did not arrive on a stock Debian or Ubuntu, because auditing is switched off there and the kernel then passes no message on. The sensor now reads them where they enter the kernel, and it does not matter whether auditing is on (section 2) [VERIFIED: lab].
 3. **The events go to 15 kinds of destination** with a shipper of its own, and nothing is lost when a destination is down, refuses the credentials, or the shipper is killed. No destination was a vendor's cloud: four ran against the real server, two against one that speaks the protocol, nine against a stand-in (section 3) [VERIFIED: lab, `shipping.md`].
-4. **9,486 combinations of settings were checked, and every pair of 25 settings ran live** (section 4) [VERIFIED: lab, `config-matrix.md`]. Five settings did something other than they said.
+4. **9,486 combinations of settings were checked, and every pair of 25 settings ran live** (section 4) [VERIFIED: lab, `config-matrix.md`]. Six settings did something other than they said.
 5. **The documentation is run, not only written.** A test takes the configurations, commands, links and options out of the documents and tries them (section 5).
 
 ## 1. Real distributions
@@ -26,7 +26,7 @@ What it found, all of it invisible in a lab that brings its own user space:
 | 2 | High, arm64 | Debian and Ubuntu give kprobes to root only (`kernel.perf_event_paranoid` 3 and 4). arm64 before Linux 6.4 has nothing but kprobes for three of the programs, so DNS queries and UDP were missing there under the service's own account (the heartbeat said so) | functions are hooked by fentry wherever the kernel has it, which needs no such right; on the rest the installer starts the service as root, with the capabilities it needs and no others | v10 |
 | 3 | Medium | RHEL's `groupadd`, `passwd` and `userdel` report numbers and no names, so the events had none | the name is looked up, in the files as they were before the change as well, because that is where a deleted account still is | v10 |
 | 4 | Medium | One logon was ten and more `CredentialsChanged`, because sshd and sudo go back and forth between two accounts | each change is reported once per program run, and one that the process had no right to every time | v10 |
-| 5 | Medium | `useradd` and `groupadd` report the number of a new account before the file with its name is in its place. A sensor that was quick wrote the event without a name, or with that of a deleted account that had had the number (seen on Ubuntu 18.04 and measured on @@RACE@@) | the event waits up to five seconds for the name, and a new account never gets an old one's | v10 |
+| 5 | Medium | `useradd` and `groupadd` report the number of a new account before the file with its name is in its place. A sensor that was quick wrote the event without a name, or with that of a deleted account that had had the number (on Debian 12, 11 of 60 new accounts had no name; now none of 60) | the event waits up to five seconds for the name, and a new account never gets an old one's | v10 |
 | 6 | High, new in v11 | The shipper could not start on systemd before 239 (CentOS 7, Ubuntu 18.04, Amazon Linux 2): its filter of system calls names a group that such a systemd does not know, and what is left of the filter is nearly nothing | a drop-in, as the sensor has had one since v10 | v11 |
 
 **A note on RHEL's `chpasswd`.** It sends no message, because it is built without PAM there [VERIFIED: lab, `chpasswd_pam`]. The change of `/etc/shadow` is a file event; `PasswordChangeAttempt` comes from `passwd`.
@@ -38,7 +38,9 @@ What it found, all of it invisible in a lab that brings its own user space:
 | 1 | Medium | With `"modules": ["process", "kernel"]` no `RawSocketCreated` arrived: the switch for that system call hung on the network module | it hangs on the kernel module | v10 |
 | 2 | Low | A 32-bit program's `accept` and UDP `bind` were still reported after those types had been switched off | the switch is asked there too | v10 |
 | 3 | Low | `"heartbeat": "0s"`, negative `keep-hours` and `cache-max`, a syslog target without a port and a relative path of a socket were accepted, and the sensor did something else than one would think | refused, by `--check-config` too, with the reason | v10 |
-| 4 | Low | Which modules belong to which event type was written down twice, in the loader and in the daemon, and nothing compared them | a unit test does | v10 |
+| 4 | Medium | With `--seen 0` and syslog over UDP every message was an event, which was sent as a message, and so on without end, up to the rate limit | the sensor's own messages are reported once a minute | v10 |
+| 5 | Low | `sensor-health.kql` called a host degraded where everything arrives as long as auditing is on | it says what depends on auditing, and only until the first message has come | v11 |
+| 6 | Low | Which modules belong to which event type was written down twice, in the loader and in the daemon, and nothing compared them | a unit test does | v10 |
 
 ## 3. Shipping
 
@@ -62,7 +64,7 @@ The sensor has no network, by design, so something else reads its files. For Sen
 
 - **`--check`**: 9,486 configurations through `--check-config`: each value of each setting with each value of every other, and all combinations of the main ones. What the sensor says it will do is compared with what a second, independent reading of the documentation says it should.
 - **`--mistakes`**: 104 wrong or borderline configurations; 91 have to be refused with a reason, 13 are allowed.
-- **`--live`**: 66 runs of the sensor that together have every pair of values of 25 settings. In each, a program does one act of every kind, and the events that arrive have to be exactly those that the configuration asks for, in the shape it asks for.
+- **`--live`**: 66 runs of the sensor that together have every pair of values of 25 settings. In each, a program does one act of every kind, and the events that arrive have to be exactly those that the configuration asks for, in the shape it asks for. It ran on this machine and in a guest with Ubuntu 24.04's own kernel, where every program runs. The endless loop in section 2 showed only there, because this machine's kernel has no UDP events.
 
 ## 5. The documentation
 

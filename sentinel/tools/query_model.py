@@ -171,7 +171,7 @@ def sensor_health(events, now, lookback=HOUR):
         used = round(100.0 * high / ring_bytes, 1) if ring_bytes and high is not None else None
         selfcheck = str(h.get("SelfCheck", ""))
         kern = h.get("Kern") if isinstance(h.get("Kern"), dict) else {}
-        missing = {k: str(h.get(k, "")) for k in ("ModulesMissing", "ProgramsMissing", "ActionsMissing")}
+        missing = {k: str(h.get(k, "")) for k in ("ModulesMissing", "ProgramsMissing", "ActionsMissing", "ActionsNeedAuditing")}
         snapshot = str(h.get("Snapshot", "")) or str(kern.get("snapshot", ""))   # iff(isnotempty(h.Snapshot), h.Snapshot, h.Kern.snapshot)
         pidns, lookups = str(h.get("PidNamespace", "")), str(h.get("ProcLookups", ""))
 
@@ -179,7 +179,10 @@ def sensor_health(events, now, lookback=HOUR):
             return g[k] is not None and g[k] > 0
         attention = [text for cond, text in (
             (gt0("Unaccounted"), "ring buffer read by another process"),
-            (missing["ProgramsMissing"] != "", "runs degraded, cannot send: " + (missing["ActionsMissing"] or "(all event types still arrive)")),
+            (missing["ProgramsMissing"] != "" and (missing["ActionsMissing"] != "" or missing["ActionsNeedAuditing"] == ""),
+             "runs degraded, cannot send: " + (missing["ActionsMissing"] or "(all event types still arrive)")),
+            (missing["ActionsNeedAuditing"] != "" and tolong(h.get("AuditMessages")) == 0,
+             "nothing from the audit system yet; if auditing is off on the host, these cannot arrive: " + missing["ActionsNeedAuditing"]),
             (snapshot == "unavailable", "no startup snapshot: older processes are unknown"),
             (pidns == "own" and lookups == "off", "runs in a PID namespace of its own: programs of the host that were already running have no name or history"),
             (gt0("LogBroken"), "its own log is not being written: restart the service to reconnect it"),

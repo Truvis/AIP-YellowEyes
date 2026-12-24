@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,23 @@ func TestDNSQuestion(t *testing.T) {
 	}
 	if ev[2]["ActionType"] != "ListeningConnectionCreated" || ev[2]["LocalIP"] != "0.0.0.0" || ev[2]["LocalPort"] != 514.0 || ev[2]["RemoteIP"] != nil {
 		t.Errorf("UDP bind: %v", ev[2])
+	}
+}
+
+// The sensor's own syslog output over UDP must not make an event of every event it sends.
+func TestOwnSyslogOverUDP(t *testing.T) {
+	s, c := testSensor(t)
+	s.kpid = 10
+	flow := func(sec uint64, pid uint32) []byte {
+		return newRec(YE_K_UDP, 0, sec*1e9, pid, 9, 0).sock(2, 0, 514, nil, []byte{10, 0, 0, 5}).bytes()
+	}
+	feed(t, s, flow(1, 10), flow(1, 11), flow(2, 10), flow(2, 11), flow(60, 10), flow(61, 10), flow(62, 10))
+	var got []any
+	for _, e := range c.events(t) {
+		got = append(got, e["InitiatingProcessId"])
+	}
+	if want := []any{10.0, 11.0, 11.0, 10.0}; !reflect.DeepEqual(got, want) || s.cnt.ownFlows != 3 {
+		t.Errorf("events of %v, want %v; %d of its own not written, want 3", got, want, s.cnt.ownFlows)
 	}
 }
 

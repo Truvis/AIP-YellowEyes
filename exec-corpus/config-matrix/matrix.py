@@ -236,7 +236,7 @@ def pairwise(factors, seed=5):
 
 SOME_OFF = {"FileCreated": False, "DnsQuery": False, "ProcessCreated": False, "ConnectionSuccess": False, "FileModeChanged": False, "LogonFailed": False, "RawSocketCreated": False}
 SPLIT_EVENTS = ["ProcessCreated", "FileCreated", "ConnectionSuccess", "MemfdCreated", "LogonFailed"]
-COLUMNS = ["FileName", "ProcessCommandLine", "FolderPath", "InitiatingProcessCommandLine", "RemotePort", "LocalPort", "AdditionalFields", "SHA256"]
+COLUMNS = ["FileName", "ProcessCommandLine", "FolderPath", "InitiatingProcessCommandLine", "Protocol", "RemoteIP", "RemotePort", "RemoteUrl", "LocalPort", "AccountName", "AdditionalFields", "SHA256"]       # what the acts are known by
 
 
 def shapes(kind, sinks):

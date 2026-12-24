@@ -167,6 +167,8 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
     ("audit: an account that failed to be made is waited for", "logon.go", " && !failed && len(s.logon.nameless)", " && len(s.logon.nameless)"),
     ("audit: what waits for a name is forgotten when the sensor stops", "logon.go", "over := all || now.Sub(w.t) >= nameGrace", "over := now.Sub(w.t) >= nameGrace"),
     ("audit: a change reported by number and by name is two", "logon.go", "\t\t\tseen = true\n", "\t\t\tseen = i > 0\n"),
+    ("network: every message to a syslog receiver over UDP makes another", "sensor.go", "d >= 0 && d < time.Minute {", "d >= 0 && d < 0 {"),
+    ("network: the UDP traffic of others is taken for the sensor's own", "sensor.go", "s.kpid != 0 && r.Tgid == s.kpid", "s.kpid != 0"),
     ("audit: a deleted account has no name", "host.go", "\treturn before[id]\n", "\treturn before[id][:0]\n"),
     ("credentials: the same step is reported every time", "proc.go", "\t\treturn !step.from.mayTake(now)\n", "\t\treturn true\n"),
     ("credentials: a way back to root that nobody has is taken for the usual back and forth", "proc.go", "\t\treturn !step.from.mayTake(now)\n", "\t\treturn false\n"),

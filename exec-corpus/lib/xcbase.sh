@@ -141,15 +141,15 @@ xc_kit_check() {
 
 # xc_host_args <sensor> <file>: sets the array HOST to the options that switch off what this host
 # cannot do. A few kernels (some virtual machine monitors build theirs without kprobes and without
-# attaching programs to functions) refuse the UDP programs. The sensor then says that it runs
-# degraded, which is right and is not what most tests are about. Where everything loads, HOST
-# stays empty and the sensor is tested as it is installed.
+# attaching programs to functions) refuse the UDP programs and the one for audit messages. The
+# sensor then says that it runs degraded, which is right and is not what most tests are about.
+# Where everything loads, HOST stays empty and the sensor is tested as it is installed.
 xc_host_args() {
   local missing
   HOST=()
   missing=$("$(dirname "$1")/ye-kern" --check --json 2>/dev/null | python3 -I -c 'import json, sys; print(",".join(json.load(sys.stdin).get("missing", [])))' 2>/dev/null)
   [[ $missing == ye_udp4,ye_udp6 ]] || return 0
-  printf '{"events": {"ConnectionSuccess.Udp": false, "DnsQuery": false}}\n' > "$2" && chmod 0644 "$2" || return 0
+  printf '{"modules": ["process", "file", "network", "kernel"], "events": {"ConnectionSuccess.Udp": false, "DnsQuery": false}}\n' > "$2" && chmod 0644 "$2" || return 0
   HOST=(--config "$2")
-  printf '%s: this kernel refuses the UDP programs: UDP flows and DNS queries are switched off for this test\n' "${0##*/}" >&2
+  printf '%s: this kernel refuses the UDP programs: UDP flows, DNS queries and the logon module are switched off for this test\n' "${0##*/}" >&2
 }

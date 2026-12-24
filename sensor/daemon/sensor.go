@@ -113,7 +113,7 @@ var progTypes = []string{"unspec", "socket_filter", "kprobe", "sched_cls", "sche
 // panics: records whose handler panicked; each is also counted in decodeErr. unwatched: opens
 // of a file that only has the name of a watched one.
 type counters struct {
-	written, decodeErr, unknownActor, suppressed, panics, unwatched int64
+	written, decodeErr, unknownActor, suppressed, panics, unwatched, ownFlows int64
 }
 
 // Sensor is the state of the daemon between records: who we are (host), how to turn kernel
@@ -171,7 +171,8 @@ type Sensor struct {
 	lastSweep   time.Time
 	lastOutLog  time.Time
 
-	canary canary
+	canary  canary
+	ownFlow time.Time // when the sensor's own UDP output was last reported
 
 	pidNs    string // host, own or unknown: the PID namespace this daemon runs in (see procView)
 	kpid     uint32 // this daemon's process id as the kernel numbers it; 0: not known yet
@@ -880,6 +881,15 @@ func (s *Sensor) onNet(r *Record) {
 		return
 	}
 	t := s.clock.wall(r.TS)
+	if r.Kind == YE_K_UDP && s.kpid != 0 && r.Tgid == s.kpid {
+		// The syslog output over UDP. With --seen 0 every message would be an event, which is sent
+		// as a message, and so on without end: the sensor's own are reported once a minute.
+		if d := t.Sub(s.ownFlow); d >= 0 && d < time.Minute {
+			s.cnt.ownFlows++
+			return
+		}
+		s.ownFlow = t
+	}
 	p := s.actor(r)
 	e := s.begin(actionOf(r.Kind), t)
 	var a af

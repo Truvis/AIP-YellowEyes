@@ -440,7 +440,7 @@ The same settings can stand under `"options"` in the file, by name without the d
 | `--syslog-queue` | `4096` | Messages that may wait for a slow receiver (16 to 65,536). When the queue is full, new messages are dropped and counted |
 | `--heartbeat` | `1m` | `SensorHeartbeat` interval, from `1s` to `24h`; a self-check runs after each one |
 | `--rate`, `--burst` | `500`, `2000` | Events per second, and burst, per process and kind (files, TCP, UDP, DNS, rare system calls, the rest that can flood). `--rate 0` means unlimited |
-| `--seen` | `60` | Seconds in which the same process opening the same file, or sending to the same UDP peer, is reported once (`0`: every time). The kernel program does this, so a busy process costs little |
+| `--seen` | `60` | Seconds in which the same process opening the same file, or sending to the same UDP peer, is reported once (`0`: every time). The kernel program does this, so a busy process costs little. Leave it on where another program on the host, such as rsyslog, forwards the events over UDP: with `0` each message it sends is an event, and so the next message |
 | `--fallback` | off | On a kernel that cannot run the BPF programs, report process events and logons instead of not starting |
 | `--ring-mb` | `8` | Ring buffer size in MiB (power of two) |
 | `--reserve-pct` | `25` | Share of the ring that file events may not use |
