@@ -50,10 +50,32 @@ Each of these was started from its publisher's own cloud image, and the line abo
 3. Puts the kit into `/opt/yelloweye`, where only root can write, and runs [`sensor/install.sh`](sensor/install.sh) from there. That loads every kernel program once to see whether this kernel takes it, creates the account `yelloweye` and the group `yelloweye-logreaders`, installs the service, starts it, and does one harmless thing of each kind to see whether the event arrives.
 4. With `--ship`, sets up the way to a SIEM or a bucket ([`shipping/README.md`](shipping/README.md)).
 
-On Debian 12 it says (some lines left out):
+On Debian 12, with `--ship http`, it says (some lines left out):
 
 ```text
-@@OUTPUT@@
+yelloweye: host: x86_64, Linux 6.1.0-59-cloud-amd64, Debian GNU/Linux 12 (bookworm), systemd 252
+yelloweye: kit: yelloweyed ref-0.7.0, ye-kern 0.5.0, checksums match
+ship: http: the settings are complete
+install: binaries match bin/SHA256SUMS (the build the kit was tested with)
+install: checking this host (bin/yelloweyed --doctor):
+install:   yelloweyed ref-0.7.0 doctor
+install:     ok    kernel                 Linux 6.1.0-59-cloud-amd64
+install:     ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
+install:     ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.5.0
+install:     ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
+install:     ok    live test: process     started a program: the event arrived
+install:     ok    live test: file        created and deleted a file: the event arrived
+install:     ok    live test: network     opened a TCP connection on loopback: the event arrived
+install:     ok    live test: kernel      created a memfd: the event arrived
+install:   result: ready (0 failed, 0 warnings)
+install:   yelloweyed: started: yelloweyed ref-0.7.0, ye-kern 0.5.0, Linux 6.1.0-59-cloud-amd64, modules process,file,network,kernel,logon, snapshot full, output to files in /var/log/yelloweye
+install: yelloweyed is running. Events are written to /var/log/yelloweye/events-YYYYMMDDHH.json; '/usr/local/libexec/yelloweye/yelloweyed --doctor' as root tests it end to end.
+ship: vector: 0.60.0 installed in /usr/local/libexec/yelloweye-ship, checksum matches
+ship: yelloweye-ship@http runs: from /var/log/yelloweye to Any collector that takes JSON lines over HTTP: Cribl, Sumo Logic, Panther, Logstash, Fluentd, Vector
+ship: delivered: the destination has confirmed the first 563160 bytes of events
+yelloweye: done. Look at the events:   sudo sh -c 'tail -f /var/log/yelloweye/events-*.json'
+yelloweye: what is logged, and how:    /etc/yelloweye/yelloweyed.json (then: systemctl restart yelloweyed)
+yelloweye: is everything all right?    sudo /usr/local/libexec/yelloweye/yelloweyed --doctor
 ```
 
 What is on the host afterwards:

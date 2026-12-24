@@ -8,7 +8,7 @@ Sandbox: x86_64, 4 vCPUs, Ubuntu 24.04, kernel `6.18.44-fc-v5705`. That kernel i
 |---|---|---|
 | `distributions.md` | `distro-lab/run.py --ship`, `distro-lab/table.py` | @@DISTRO-RESULT@@ |
 | `kernel-lab.md` | `kernel-lab/run.py`, `kernel-lab/table.py` | 35 kernels from 3.10 to 7.3, 29 on x86_64 and 6 on arm64, with auditing on and with auditing off: no failure; 29 run every program, 6 the fallback |
-| `shipping.md` | `shipping/lab.py`, also with `--poison` and `--bare`; `shipping/guard.py`, also with `--faults` | @@SHIP-RESULT@@ |
+| `shipping.md` | `shipping/lab.py`, also with `--poison` and `--bare`; `shipping/guard.py`, also with `--faults` | 54 of 54 (15 destinations in 18 set-ups; Defender format and ECS with Vector 0.60.0, Defender format with 0.64.0), four of them in a second run; refused events 14 of 14, two of them in a second run; without `run.sh` events are lost, as they have to be; `guard.py` 14 of 14 |
 | `agents.md` | `shipping/agents.py` | Fluent Bit, Filebeat, the OpenTelemetry Collector and rsyslog with the kit's files: every event arrives, in both forms |
 | `consumers.md` | `shipping/consumers.py` | 11 of 11: the SQL for DuckDB over what the shipper wrote, and Athena's statement through a parser |
 | `config-matrix.md` | `config-matrix/matrix.py --check --mistakes --live` | 9,486 configurations, 104 mistakes, 66 live runs in the sandbox and again on Ubuntu 24.04's own kernel, where every program runs: 0 wrong |

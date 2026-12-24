@@ -12,7 +12,7 @@
 curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh | sudo bash
 ```
 
-That checks the host, installs the sensor as a service and starts it, on x86_64 and arm64, with systemd. With the events going to S3 as well (or [Splunk, Elastic, Kafka and twelve others](shipping/README.md)):
+That checks the host, installs the sensor as a service and starts it, on x86_64 and arm64, with systemd. With the events going to S3 as well (or [Splunk, Elastic, Kafka and eleven others](shipping/README.md)):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh | sudo bash -s -- \
@@ -968,8 +968,8 @@ Every measurement in this README comes from a test in this repository, and the r
 | Distribution kernels (3.10 to 7.3, x86_64 and arm64) | `exec-corpus/kernel-lab/run.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback ([table](exec-corpus/results/v11/kernel-lab.md)) |
 | Whole distributions: the one line, the service, logons, accounts, a restart, updating, uninstalling | `exec-corpus/distro-lab/run.py` | @@DISTRO-RESULT@@ ([table](exec-corpus/results/v11/distributions.md)) |
 | Every combination of settings | `exec-corpus/config-matrix/matrix.py` | 9,486 configurations checked, 104 mistakes tried, 66 live runs that cover every pair of 25 settings: 0 wrong |
-| Every destination of the shipper: an outage, a kill, refused credentials | `exec-corpus/shipping/lab.py` | @@SHIP-RESULT@@ ([table](exec-corpus/results/v11/shipping.md)) |
-| What the shipper does with everything a refusal can look like | `exec-corpus/shipping/lab.py --poison`, `guard.py` | @@POISON@@ |
+| Every destination of the shipper: an outage, a kill, refused credentials | `exec-corpus/shipping/lab.py` | 54 of 54, four of them in a second run: 15 destinations in 18 set-ups, in both formats, with two versions of Vector; every event arrived ([table](exec-corpus/results/v11/shipping.md)) |
+| What the shipper does with everything a refusal can look like | `exec-corpus/shipping/lab.py --poison`, `guard.py` | 14 of 14: held up for the time that is set, then passed over with what shared a request with it, and the rest arrives. `guard.py`: 14 of 14, and 17 of 17 planted bugs caught |
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | @@ONELINE@@ |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
 | What the documentation shows | `exec-corpus/dev/docs_check.py` | @@DOCS-CHECK@@ |
