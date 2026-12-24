@@ -18,6 +18,10 @@ StartLimitIntervalSec=0
 # Only the main process, yelloweyed, may send these.
 Type=notify
 NotifyAccess=main
+# Checking the programs is work for the kernel: a second on most hosts, but a small or very busy
+# one can take more than systemd's usual 90 seconds while it boots. Stopping the sensor then and
+# starting it over would only begin the same work again, so it gets longer.
+TimeoutStartSec=5min
 # By default the sensor starts with whatever this kernel can run and says in every heartbeat
 # what is missing (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). Add --strict to
 # make it refuse to start instead. --log-level debug (or SIGUSR2, below) for more in the journal.

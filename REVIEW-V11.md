@@ -40,7 +40,9 @@ What it found, all of it invisible in a lab that brings its own user space:
 | 3 | Low | `"heartbeat": "0s"`, negative `keep-hours` and `cache-max`, a syslog target without a port and a relative path of a socket were accepted, and the sensor did something else than one would think | refused, by `--check-config` too, with the reason | v10 |
 | 4 | Medium | With `--seen 0` and syslog over UDP every message was an event, which was sent as a message, and so on without end, up to the rate limit | the sensor's own messages are reported once a minute | v10 |
 | 5 | Low | `sensor-health.kql` called a host degraded where everything arrives as long as auditing is on | it says what depends on auditing, and only until the first message has come | v11 |
-| 6 | Low | Which modules belong to which event type was written down twice, in the loader and in the daemon, and nothing compared them | a unit test does | v10 |
+| 6 | Low | The doctor, run right after a sensor was stopped or beside another doctor, took what was ending for a running sensor and left its live test out | it looks whether the process is a sensor, and still one | v6 |
+| 7 | Medium | On a host so slow that the start takes more than 90 seconds, systemd stopped the sensor and started it over, again and again (Ubuntu 26.04 in the emulator, booting beside four others) | the unit allows five minutes | v3 |
+| 8 | Low | Which modules belong to which event type was written down twice, in the loader and in the daemon, and nothing compared them | a unit test does | v10 |
 
 ## 3. Shipping
 
