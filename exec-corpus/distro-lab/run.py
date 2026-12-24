@@ -92,7 +92,9 @@ class Guest:
 
     def boot(self):
         disk, seed = f"{self.d}/disk.qcow2", f"{self.d}/seed"
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", os.path.abspath(f"{self.o.images}/{self.name}.qcow2"), disk, "20G"], check=True)
+        image = os.path.abspath(f"{self.o.images}/{self.name}.qcow2")
+        size = json.loads(subprocess.run(["qemu-img", "info", "--output=json", image], check=True, capture_output=True).stdout)["virtual-size"]
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image, disk, str(max(size, 20 << 30))], check=True)
         os.makedirs(seed)
         pub = open(self.key + ".pub").read().strip()
         with open(f"{seed}/meta-data", "w") as f:
