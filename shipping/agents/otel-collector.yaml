@@ -1,0 +1,64 @@
+# The OpenTelemetry Collector (the "contrib" distribution) reads Yelloweye's event files and sends them on.
+# One exporter is in the pipeline at the end; the others are examples.
+#
+#   usermod -aG yelloweye-logreaders otelcol-contrib
+#   mkdir -p /var/lib/otelcol/yelloweye && chown otelcol-contrib: /var/lib/otelcol/yelloweye
+#   otelcol-contrib validate --config otel-collector.yaml
+#
+# Tested with 0.141.0: exec-corpus/shipping/agents.py.
+receivers:
+  filelog/yelloweye:
+    include: [/var/log/yelloweye/events-*.json]
+    start_at: beginning
+    max_log_size: 1MiB
+    # How far it has read is written down, and a batch that was not delivered is read again.
+    storage: file_storage/yelloweye
+    retry_on_failure: {enabled: true, max_elapsed_time: 0}
+    include_file_name: false
+    operators:
+      # The body stays the line as the sensor wrote it. Its fields become attributes only for the time.
+      - type: json_parser
+        parse_from: body
+        parse_to: attributes.event
+        timestamp:
+          parse_from: attributes.event.TimeGenerated
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999999Z07:00"
+        on_error: send_quiet
+      - type: remove
+        field: attributes.event
+        on_error: send_quiet
+
+extensions:
+  file_storage/yelloweye:
+    directory: /var/lib/otelcol/yelloweye
+
+processors:
+  resource/yelloweye:
+    attributes:
+      - {key: service.name, value: yelloweye, action: upsert}
+
+exporters:
+  otlphttp:
+    endpoint: https://otel.example.com:4318
+    headers: {Authorization: "Bearer CHANGE-ME"}
+    # What waits for the destination is on the disk, and there again after a restart. When the queue is
+    # full the file receiver waits.
+    sending_queue: {enabled: true, storage: file_storage/yelloweye, queue_size: 5000, block_on_overflow: true}
+    retry_on_failure: {enabled: true, max_elapsed_time: 0}
+
+  # awss3:
+  #   s3uploader: {region: eu-central-1, s3_bucket: my-logs, s3_prefix: yelloweye, compression: gzip}
+  #   marshaler: body
+  # splunk_hec:
+  #   endpoint: https://splunk.example.com:8088/services/collector
+  #   token: CHANGE-ME
+  #   sourcetype: yelloweye:json
+
+service:
+  extensions: [file_storage/yelloweye]
+  pipelines:
+    logs/yelloweye:
+      receivers: [filelog/yelloweye]
+      processors: [resource/yelloweye]
+      exporters: [otlphttp]

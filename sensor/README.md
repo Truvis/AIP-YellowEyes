@@ -2,23 +2,23 @@
 
 A small, complete implementation of the telemetry design in the research doc: kernel programs that record process, file, network and kernel events, a reader of the kernel's audit messages for logons and changes of accounts, and a daemon that writes all of it as JSON Lines to files and, optionally, to syslog, in the shape its configuration file says. It logs only; it never blocks anything.
 
-Version `ref-0.6.0` with loader `ye-kern 0.4.0`, wire ABI 3. What changed since v9 is in `../REVIEW-V10.md`. The configuration file, all options and the list of event types are in `../README.md` ("Configuration", "Event types"); this file is about how the sensor works, what it needs and how it was tested.
+Version `ref-0.7.0` with loader `ye-kern 0.5.0`, wire ABI 3. What changed since v10 is in `../REVIEW-V11.md`. The configuration file, all options and the list of event types are in `../README.md` ("Configuration", "Event types"); this file is about how the sensor works, what it needs and how it was tested.
 
 **When something does not work: `sudo ./bin/yelloweyed --doctor`, then `TROUBLESHOOTING.md`.**
 
 ## First look
 
-The kit carries the binaries it was tested with, so a first look needs no build. Linux only, since the sensor runs nowhere else; bash and fish take the lines as written.
+To install the sensor with one line, see `../INSTALL.md`. This is the way by hand. The kit carries the binaries it was tested with, so a first look needs no build. Linux only, since the sensor runs nowhere else; bash and fish take the lines as written.
 
 ```bash
-unzip yelloweye-v10.zip              # or clone the repository into a folder named yelloweye
+git clone https://github.com/Truvis/AIP-YellowEyes yelloweye      # or unpack an archive of it
 cd yelloweye/sensor
 sudo ./bin/yelloweyed --doctor      # can this host run it? checks, loads every program, tests one event per module
 sudo ./install.sh --dry-run        # what installing would do; changes nothing
 sudo ./install.sh --enable         # install as a service, start it, check that it came up
 ```
 
-Unpacked like this the two programs belong to you, not to root. The doctor and the sensor run them all the same and say so in a line of their own; the installer copies them to `/usr/local/lib/yelloweye` as root. Until it has, whoever can act as your account can replace what `sudo` is about to run. For a sensor that stays on a host, unpack as root instead (`sudo unzip yelloweye-v10.zip -d /opt`); the runbook, `../DEPLOY-AND-TEST.md`, does that for the tests.
+Unpacked like this the two programs belong to you, not to root. The doctor and the sensor run them all the same and say so in a line of their own; the installer copies them to `/usr/local/libexec/yelloweye` as root. Until it has, whoever can act as your account can replace what `sudo` is about to run. For a sensor that stays on a host, unpack as root instead (`sudo git clone https://github.com/Truvis/AIP-YellowEyes /opt/yelloweye`); the runbook, `../DEPLOY-AND-TEST.md`, does that for the tests.
 
 ## How it is put together
 
@@ -39,10 +39,10 @@ Choose modules with `--modules` (default: all five) and single event types in th
 | file | FileCreated, FileModified, FileDeleted, FileRenamed, FileModeChanged, FileOwnerChanged, FileCapabilitiesChanged, SensitiveFileRead | `sys_exit`, successful calls only |
 | network | ConnectionSuccess, ConnectionFailed, ListeningConnectionCreated, InboundConnectionAccepted, DnsQuery | `inet_sock_set_state` for TCP; `accept` and `bind` at `sys_exit`; `udp_sendmsg` and `udpv6_sendmsg` (fentry, or kprobes where the kernel has no fentry) for UDP and DNS |
 | kernel | MemfdCreated, ProcessTraced, ProcessMemoryWritten, CredentialsChanged, BpfProgramLoaded, KernelModuleLoaded, KernelModuleUnloaded, KexecLoaded, FileSystemMounted, FileSystemUnmounted, NamespaceChanged, RootDirectoryChanged, RawSocketCreated, IoUringCreated, SystemTimeChanged, HostnameChanged | `sys_exit`, `module_load` |
-| logon | LogonSuccess, LogonFailed, LogonSessionEnded, LoginUidSet, PasswordChangeAttempt, UserAccount*, SecurityGroup* | the kernel's audit multicast group, and the session number of every process |
+| logon | LogonSuccess, LogonFailed, LogonSessionEnded, LoginUidSet, PasswordChangeAttempt, UserAccount*, SecurityGroup* | what PAM, sshd and the account tools report to the kernel's audit system, at its entrance (`audit_receive`; fentry, or a kprobe), so that auditing need not be on; the kernel's audit multicast group where that cannot run; and the session number of every process |
 | health | SensorHeartbeat, SensorDropped | the daemon |
 
-The tracepoint programs are BTF tracepoints (`tp_btf`): they read the kernel's own structures, checked by the verifier, not a copy of the arguments. The logon module reads a multicast copy of the audit messages: auditd, or whoever else owns the audit socket, keeps everything it had.
+The tracepoint programs are BTF tracepoints (`tp_btf`): they read the kernel's own structures, checked by the verifier, not a copy of the arguments. The logon module only looks at the audit messages: auditd, or whoever else owns the audit socket, keeps everything it had.
 
 Every event carries the acting process as `InitiatingProcess*` columns, a per-start sequence number (`ReportId`) and the start identifier (`SensorBootId`). Columns and types are in `../sentinel/table.json`; required fields per ActionType in `../sentinel/contract.json`.
 
@@ -64,15 +64,15 @@ Everything held back at steps 3 to 7 is counted in the heartbeat.
 
 ## Which kernels
 
-x86_64 and arm64. `../README.md`, "Kernel support", has the table of what runs where, and `../exec-corpus/results/v10/kernel-lab.md` the 35 kernels it was run on. The loader decides by what the kernel offers, because version numbers mislead: RHEL's 4.18 has nearly all of 5.x's BPF, and Ubuntu's `5.8.0-63-generic` has no BTF where `5.11.0-46-generic` has.
+x86_64 and arm64. `../README.md`, "Kernel support", has the table of what runs where, and `../exec-corpus/results/v11/kernel-lab.md` the 35 kernels it was run on. The loader decides by what the kernel offers, because version numbers mislead: RHEL's 4.18 has nearly all of 5.x's BPF, and Ubuntu's `5.8.0-63-generic` has no BTF where `5.11.0-46-generic` has.
 
 | What the kernel offers | What the loader does |
 |---|---|
 | BTF, ring buffer, task storage for BPF, iterators | loads the standard programs (`variant` `current`) |
 | no task storage for BPF (before 5.11, RHEL 8) | loads the system call programs in a second form, which keeps its marks in hash maps (`variant` `older`) |
 | no iterators over tasks with user memory (before 5.18) | reads command lines of running processes from `/proc` (`Snapshot` `lite`) |
-| no fentry | UDP through kprobes; without those too, no UDP events |
-| programs that can be preempted (7.0 on) | switches preemption off inside the programs and attaches a second copy of each, which covers for one that was skipped |
+| no fentry | UDP and the messages about logons through kprobes; without those too, no UDP events, and failed logons and accounts only while auditing is on (`ActionsNeedAuditing`) |
+| programs that can be preempted (7.0 on) | switches preemption off inside the programs and attaches a second copy of those that run often, which covers for one that was skipped |
 | no BTF or no ring buffer | with `--fallback`, the proc connector and `/proc`; otherwise exit code 11 or 12 |
 
 By default a sensor that cannot run everything starts with what it can and says so in the journal and in every heartbeat: `ProgramsMissing`, `ModulesMissing`, and `ActionsMissing`, the list of `ActionType` values that cannot arrive from that host. `--strict` makes it refuse to start instead. Nothing is ever left out without being reported.
@@ -89,7 +89,7 @@ The sensor does not need systemd; the unit and `install.sh` do. systemd 247 or l
 | before 239, as on RHEL 7 (219) | `05-old-systemd.conf` | the unit's system call filter needs the group `@system-service`, which came with 239; and the installer makes the log directory itself |
 | any, on a kernel without BPF for this | `20-fallback.conf` | `--fallback`, with CAP_NET_ADMIN and CAP_SYS_PTRACE for the proc connector and `/proc` |
 
-The behaviour of older versions was staged under systemd 255; no older systemd ran it. Details: TROUBLESHOOTING.md, "Older systemd".
+These were run on the distributions named, with their own systemd ([results](../exec-corpus/results/v11/distributions.md)). On arm64 before Linux 6.4, Debian and Ubuntu get `10-as-root.conf` whatever their systemd: three programs are kprobes there, which these two leave to root. Details: TROUBLESHOOTING.md, "Older systemd".
 
 ## Containers
 
@@ -124,9 +124,9 @@ sudo ./bin/yelloweyed --out-dir /var/log/yelloweye --stdout
 As a service, with a dedicated account and three capabilities:
 ```bash
 sudo ./install.sh --dry-run     # check this host and say what would be done; changes nothing
-sudo ./install.sh --enable      # /usr/local/lib/yelloweye, user yelloweye, yelloweyed.service; checks that it came up
+sudo ./install.sh --enable      # /usr/local/libexec/yelloweye, user yelloweye, yelloweyed.service; checks that it came up
 systemctl status yelloweyed
-sudo /usr/local/lib/yelloweye/yelloweyed --doctor   # tests the running service end to end
+sudo /usr/local/libexec/yelloweye/yelloweyed --doctor   # tests the running service end to end
 sudo ./install.sh --uninstall
 ```
 
@@ -180,26 +180,26 @@ Files are the output that must not lose events. Syslog is the convenient one, an
 | What | Command | Result in the sandbox |
 |---|---|---|
 | Unit tests | `cd daemon && go test .` | 101 tests pass, also with `-race` |
-| Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 170 of 170 caught |
-| Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 2.5 million executions, 20 s for each target |
-| Loader decisions | `./bin/ye-kern --self-test` | 4,181 of 4,181: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
-| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 25 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
+| Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 192 of 192 caught |
+| Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 4.5 million executions, 20 s for each target |
+| Loader decisions | `./bin/ye-kern --self-test` | 4,185 of 4,185: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
+| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 27 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
 | System call numbers | `python3 -I ../exec-corpus/dev/syscall_tables.py KERNEL_SOURCE` | 193 rows in three tables, no difference from the kernel's own files |
 | Tracepoint arguments, three statements compared | `python3 -I ../exec-corpus/dev/btf_tracepoints.py --sources .` | the programs, the loader and the tool agree on all seven |
-| Distribution kernels | `python3 -I ../exec-corpus/kernel-lab/run.py` | 35 kernels, no failure (`../exec-corpus/results/v10/kernel-lab.md`) |
+| Distribution kernels | `python3 -I ../exec-corpus/kernel-lab/run.py` | 35 kernels, no failure (`../exec-corpus/results/v11/kernel-lab.md`) |
 | Diagnostics and fallbacks | `sudo ../exec-corpus/sensor-security/sensor-diagnostics.sh` | 68 of 68: every start failure, every forced fallback, a closed and a stalled log, every signal, the doctor in each situation, a kit unpacked by another account, a PID namespace of its own, system-call filters that answer for the kernel |
 | Planted bugs, loader and diagnostics | `sudo python3 -I ../exec-corpus/dev/diagnostics_mutations.py` | 12 of 12 tried, of 63 |
 | Installer logic | `sudo ../exec-corpus/dev/install_selftest.sh` | 24 of 24, against a stand-in `systemctl` and stand-ins for older systemd |
-| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,237 expectations, 0 failures, in three configurations: as installed, as a non-root account, with `--verify-entry` |
+| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,248 expectations, 0 failures, in three configurations: as installed, as a non-root account, with `--verify-entry` |
 | Loss accounting | `sudo ../exec-corpus/telemetry/stress.sh` | 27 of 27 |
 | Syslog outages | `sudo ../exec-corpus/telemetry/outage.sh` | 53 of 53: the files stay complete whatever the receiver does |
-| Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 57 checks: 54 pass, 0 fail, 2 blind by design, 1 informational |
+| Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 59 checks: 56 pass, 0 fail, 2 blind by design, 1 informational |
 | Hardening | `sudo ../exec-corpus/sensor-security/sensor-hardening.sh` | 17 of 17 |
 | Lifecycle | `sudo ../exec-corpus/sensor-security/sensor-lifecycle.sh` | 5 of 5: 40 random starts and stops, then a soak |
 | Unit and installer under a real systemd | `sudo ../exec-corpus/sensor-security/sensor-systemd.sh` | 46 of 46 under systemd 255 started for the test |
 | Syslog through real receivers | `sudo ../exec-corpus/telemetry/receivers.sh` | 50 of 50 with rsyslog 8.2312 |
 
-The raw output of all of these is in `../exec-corpus/results/v10/`, whose README also says what was not run again. On a kernel that refuses the UDP programs, as the sandbox's does, the tests that are not about UDP switch those events off and say so.
+The raw output of all of these is in `../exec-corpus/results/v11/`, whose README also says what was not run again. On a kernel that refuses the UDP programs, as the sandbox's does, the tests that are about something else switch UDP events, and some of them the logon module, off and say so.
 
 Lab VMs only: the tests run as root and load BPF programs. The diagnostics, hardening, health, lifecycle and systemd tests refuse to run while another sensor is running on the host (`sudo systemctl stop yelloweyed` first); the others warn. Details and numbers are in `../REVIEW-V4.md` (cost, threat model, queries), `../REVIEW-V5.md` (the bug and security pass), `../REVIEW-V6.md` (fallbacks, diagnostics), `../REVIEW-V7.md` (systemd, containers, receivers) and `../REVIEW-V10.md` (kernels, two security reviews, new event types, configuration). The systemd test starts systemd in namespaces of its own and needs the systemd package installed, not systemd as the host's init.
 

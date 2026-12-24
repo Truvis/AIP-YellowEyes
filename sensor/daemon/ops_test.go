@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,9 @@ func TestSysops(t *testing.T) {
 		{"a share with the password on the command line", opRec(YE_SC_MOUNT, 0, 0, 0, 0).str(YE_F_NAME, "https://bob:hunter2@files.example/x").str(YE_F_UPATH, "/mnt"),
 			map[string]any{".MountSource": "https://bob:[REDACTED]@files.example/x"}},
 		{"only the propagation", opRec(YE_SC_MOUNT, 0, 0, 0, 1<<18|1<<14).str(YE_F_NAME, "none").str(YE_F_UPATH, "/"), nil},
-		{"mount by the new interface", opRec(YE_SC_MOVE_MOUNT, 5, 0, 7, 0).str(YE_F_UPATH, "/mnt"), map[string]any{"ActionType": "FileSystemMounted", ".MountApi": "move_mount"}},
+		{"mount by the new interface", opRec(YE_SC_MOVE_MOUNT, 5, 0, 7, 0).str(YE_F_UPATH, "/mnt"), map[string]any{"ActionType": "FileSystemMounted", ".MountApi": "move_mount", ".MountSource": nil, ".FileSystemType": nil, ".MountFlags": nil}},
+		{"the same, with what the kernel has", opRec(YE_SC_MOVE_MOUNT, 5, 0, 7, 0xffff7f<<20|1<<18|1).str(YE_F_NAME, "https://bob:hunter2@files.example/x").str(YE_F_FSTYPE, "nfs4").str(YE_F_UPATH, "/mnt"),
+			map[string]any{"ActionType": "FileSystemMounted", "FolderPath": "/mnt", ".MountApi": "move_mount", ".MountSource": "https://bob:[REDACTED]@files.example/x", ".FileSystemType": "nfs4", ".MountFlags": nil}},
 		{"umount -l", opRec(YE_SC_UMOUNT, 0, 2).str(YE_F_UPATH, "/mnt"), map[string]any{"ActionType": "FileSystemUnmounted", ".Lazy": true}},
 		{"nsenter", opRec(YE_SC_SETNS, 3, 0), map[string]any{"ActionType": "NamespaceChanged", ".Operation": "setns", ".Namespaces": "any"}},
 		{"unshare -Urn", opRec(YE_SC_UNSHARE, 0x50000000), map[string]any{"ActionType": "NamespaceChanged", ".Operation": "unshare", ".Namespaces": "user,net"}},
@@ -120,6 +123,23 @@ func TestDNSQuestion(t *testing.T) {
 	}
 	if ev[2]["ActionType"] != "ListeningConnectionCreated" || ev[2]["LocalIP"] != "0.0.0.0" || ev[2]["LocalPort"] != 514.0 || ev[2]["RemoteIP"] != nil {
 		t.Errorf("UDP bind: %v", ev[2])
+	}
+}
+
+// The sensor's own syslog output over UDP must not make an event of every event it sends.
+func TestOwnSyslogOverUDP(t *testing.T) {
+	s, c := testSensor(t)
+	s.kpid = 10
+	flow := func(sec uint64, pid uint32) []byte {
+		return newRec(YE_K_UDP, 0, sec*1e9, pid, 9, 0).sock(2, 0, 514, nil, []byte{10, 0, 0, 5}).bytes()
+	}
+	feed(t, s, flow(1, 10), flow(1, 11), flow(2, 10), flow(2, 11), flow(60, 10), flow(61, 10), flow(62, 10))
+	var got []any
+	for _, e := range c.events(t) {
+		got = append(got, e["InitiatingProcessId"])
+	}
+	if want := []any{10.0, 11.0, 11.0, 10.0}; !reflect.DeepEqual(got, want) || s.cnt.ownFlows != 3 {
+		t.Errorf("events of %v, want %v; %d of its own not written, want 3", got, want, s.cnt.ownFlows)
 	}
 }
 

@@ -66,10 +66,14 @@ type logons struct {
 	failing  map[uint32]*failedTry  // by process id: attempts sshd reported, until it is clear what became of them
 	recent   map[string]time.Time   // account changes just reported: the tools report one change several times
 	pamSaid  map[uint32]time.Time   // by process id: PAM reported a failure for it, so sshd's own message about it is the second
+	nameless []*lateName            // changes of accounts whose name is not in the files yet
 	noRoom   int64                  // sessions and attempts that were not followed because a table was full, since the last report
 }
 
-const maxFollowed = 4096 // entries in each of the tables above
+const (
+	maxFollowed = 4096 // entries in each of the tables above
+	maxNameless = 256  // account events that wait for a name; one more is written without
+)
 
 type newSession struct {
 	p    *Proc
@@ -85,6 +89,15 @@ type failedTry struct {
 	n          int64
 	last       time.Time
 	uid        uint32
+}
+
+// lateName is an account event that waits for the name that belongs to its number. useradd and
+// groupadd report the new account before they put the new file in its place.
+type lateName struct {
+	id           uint32
+	group, isNew bool
+	t            time.Time
+	write        func(name string)
 }
 
 func newLogons(on bool) *logons {
@@ -523,24 +536,64 @@ func (s *Sensor) accountEvent(typ uint32, op string, m auditMsg, p *Proc, uid, s
 	if grp == "" {
 		grp = m.msg["new_group"]
 	}
+	// libaudit writes the name or the number, not both: RHEL's groupadd, passwd and userdel give
+	// the number. In a message about a group both mean the group, unless it names one besides.
+	id := auditNum(m.msg, "id")
+	aboutGroup := grp == "" && (typ == audAddGroup || typ == audDelGroup || typ == audGrpMgmt || typ == audGrpChauth)
+	// The files are the host's: what a number means in a container they do not say.
+	gone := action == "UserAccountDeleted" || action == "SecurityGroupDeleted"
+	wait := false
+	if acct == "" && id != unsetID && p.ContainerID == "" {
+		acct = s.users.changed(id, aboutGroup, gone)
+		wait = acct == "" && !gone && !failed && len(s.logon.nameless) < maxNameless
+	}
 	// Two different changes are two events: the operation is part of what makes a message the same,
 	// except for the additions that every new account comes with.
 	what := lop
 	if action != "UserAccountModified" && action != "PasswordChangeAttempt" {
 		what = ""
 	}
-	key := strings.Join([]string{action, acct, grp, what, strconv.FormatBool(failed), strconv.Itoa(int(p.Pid))}, "\x00")
-	if last, ok := s.logon.recent[key]; ok && m.t.Sub(last) < 2*time.Second {
-		return
+	// It is remembered by name and by number, because one of its messages can have the one and the
+	// next the other.
+	whom, seen := []string{acct}, false
+	if id != unsetID {
+		whom = []string{strconv.Itoa(int(id)), acct}
 	}
 	if len(s.logon.recent) >= 1024 {
 		s.logon.recent = map[string]time.Time{}
 	}
-	s.logon.recent[key] = m.t
+	for i, w := range whom {
+		if w == "" && i > 0 {
+			break
+		}
+		key := strings.Join([]string{action, w, grp, what, strconv.FormatBool(failed), strconv.Itoa(int(p.Pid))}, "\x00")
+		if last, ok := s.logon.recent[key]; ok && m.t.Sub(last) < 2*time.Second {
+			seen = true
+			continue
+		}
+		s.logon.recent[key] = m.t
+	}
+	if seen {
+		return
+	}
 
+	q := *p // as it is now, for the event that waits
+	write := func(acct string) { s.writeAccount(action, op, acct, grp, id, aboutGroup, failed, m, &q, ses) }
+	if wait {
+		isNew := action == "UserAccountCreated" || action == "SecurityGroupCreated"
+		s.logon.nameless = append(s.logon.nameless, &lateName{id: id, group: aboutGroup, isNew: isNew, t: m.t, write: write})
+		return
+	}
+	write(acct)
+}
+
+func (s *Sensor) writeAccount(action, op, acct, grp string, id uint32, aboutGroup, failed bool, m auditMsg, p *Proc, ses uint32) {
+	if aboutGroup {
+		grp = acct
+	}
 	e := s.begin(action, m.t)
 	e.S("AccountName", acct)
-	if id := auditNum(m.msg, "id"); id != unsetID {
+	if id != unsetID && !aboutGroup {
 		e.I("AccountUid", int64(id))
 	}
 	if ip := net.ParseIP(m.msg["addr"]); ip != nil {
@@ -551,6 +604,9 @@ func (s *Sensor) accountEvent(typ uint32, op string, m auditMsg, p *Proc, uid, s
 	a.S("Operation", op)
 	if grp != "" {
 		a.S("GroupName", grp)
+	}
+	if id != unsetID && aboutGroup {
+		a.I("GroupId", int64(id))
 	}
 	if failed {
 		a.T("Failed")
@@ -581,6 +637,7 @@ func (s *Sensor) sessionSeen(p *Proc, live bool, t time.Time) {
 // or succeed after a failed method.
 const (
 	logonGrace = 3 * time.Second
+	nameGrace  = 5 * time.Second   // for a tool to put the new account into the file
 	failGrace  = 130 * time.Second // sshd gives a client 120 s (LoginGraceTime)
 )
 
@@ -590,6 +647,20 @@ func (s *Sensor) logonTick(now time.Time, all bool) {
 	if l == nil || !l.on {
 		return
 	}
+	wait := l.nameless[:0]
+	for _, w := range l.nameless {
+		over := all || now.Sub(w.t) >= nameGrace
+		// What there is no more when the time is up may have been deleted meanwhile, but a new
+		// account does not get the name of an earlier one.
+		name := s.users.changed(w.id, w.group, over && !w.isNew)
+		if name == "" && !over {
+			wait = append(wait, w)
+			continue
+		}
+		w.write(name)
+	}
+	clear(l.nameless[len(wait):])
+	l.nameless = wait
 	for ses, w := range l.waiting {
 		if !all && now.Sub(w.t) < logonGrace {
 			continue

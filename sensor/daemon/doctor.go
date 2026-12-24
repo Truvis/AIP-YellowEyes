@@ -14,6 +14,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,16 +44,17 @@ type doctorOpts struct {
 	sw                                  *switches
 
 	// Replaceable in tests.
-	root    string                                    // prefix for /proc, /sys and /etc
-	release string                                    // kernel release; "" asks the kernel
-	euid    int                                       // -1 asks the kernel
-	capEff  uint64                                    // effective capabilities, when euid >= 0
-	nofile  uint64                                    // soft limit on open files; 0 asks the kernel
-	wait    time.Duration                             // how long to wait for a running sensor to write the test events; 0: six seconds
-	pid     int                                       // this process's id here; 0 asks the kernel
-	nsLink  string                                    // the PID namespace link; "" is /proc/self/ns/pid under root
-	runKern func(args ...string) ([]byte, int, error) // runs ye-kern
-	out     *os.File
+	root     string                                    // prefix for /proc, /sys and /etc
+	release  string                                    // kernel release; "" asks the kernel
+	euid     int                                       // -1 asks the kernel
+	capEff   uint64                                    // effective capabilities, when euid >= 0
+	nofile   uint64                                    // soft limit on open files; 0 asks the kernel
+	wait     time.Duration                             // how long to wait for a running sensor to write the test events; 0: six seconds
+	pid      int                                       // this process's id here; 0 asks the kernel
+	nsLink   string                                    // the PID namespace link; "" is /proc/self/ns/pid under root
+	runKern  func(args ...string) ([]byte, int, error) // runs ye-kern
+	auditing func() (bool, error)                      // askAuditing
+	out      *os.File
 }
 
 // The sensor was measured to start with 28 descriptors and to fail with 26 (results/v6); below
@@ -79,6 +82,7 @@ type doctor struct {
 	canLoad     bool
 	procOnly    bool // no BPF here, and the fallback was asked for
 	otherPid    int
+	otherUid    int    // the account it runs as
 	pidNs       string // host, own or unknown, by the namespace link
 	filesShaped bool   // the configuration renames or leaves out columns in the files
 	procSelf    int    // this process's id in --procfs, when that was given and is a proc filesystem
@@ -107,6 +111,56 @@ type kernCheck struct {
 // add appends a finding.
 func (d *doctor) add(status, check, detail, fix string) {
 	d.f = append(d.f, finding{status, check, detail, fix})
+}
+
+// findSensor looks for a sensor that is running already, and for the way this host's service is
+// started. On a kernel without BPF install.sh sets the service up with --fallback, and a doctor
+// that does not know would call a sensor that is doing its work impossible.
+func (d *doctor) findSensor() {
+	entries, _ := os.ReadDir(d.path("/proc"))
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		if d.isSensor("/proc/" + e.Name()) {
+			d.otherPid = pid
+			if st, err := os.Stat(d.path("/proc/" + e.Name())); err == nil {
+				if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+					d.otherUid = int(sys.Uid)
+				}
+			}
+			break
+		}
+	}
+	args := strings.Split(d.read(fmt.Sprintf("/proc/%d/cmdline", d.otherPid)), "\x00")
+	unit := d.read("/etc/systemd/system/yelloweyed.service.d/20-fallback.conf")
+	if slices.Contains(args, "--fallback") || d.otherPid == 0 && strings.Contains(unit, "--fallback") {
+		d.o.fallback = true
+	}
+}
+
+// isSensor reports whether a process is a sensor that is running, and not one that is just ending:
+// taking its programs out of the kernel keeps a loader busy for a moment after its sensor is gone.
+func (d *doctor) isSensor(proc string) bool {
+	comm := d.read(proc + "/comm")
+	if comm != "yelloweyed" && comm != "ye-kern" {
+		return false
+	}
+	args := d.read(proc + "/cmdline")
+	if args == "" { // its memory is gone already
+		return false
+	}
+	for _, a := range strings.Split(args, "\x00")[1:] {
+		switch name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name {
+		case "doctor", "check-config", "version", "check", "check-btf", "self-test": // it looks and ends
+			if strings.HasPrefix(a, "-") {
+				return false
+			}
+		}
+	}
+	// A loader without its sensor: whoever started it has ended, and it is about to.
+	return comm == "yelloweyed" || !strings.Contains("\n"+d.read(proc+"/status")+"\n", "\nPPid:\t1\n")
 }
 
 // path and read look at the host through the root prefix, which is empty outside tests. read
@@ -321,7 +375,7 @@ func (d *doctor) checkLoader() {
 			"the sensor starts without them and says so in every heartbeat (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). --strict refuses to start instead")
 	case "proc_only":
 		if d.o.fallback {
-			d.add("warn", "kernel programs", "this kernel cannot run the BPF programs: "+strings.Join(no, "; "), "with --fallback the sensor starts all the same and reports process events, changed credentials and logons, through the proc connector and the audit messages. File, network and other kernel events are not possible here")
+			d.add("warn", "kernel programs", "this kernel cannot run the BPF programs: "+strings.Join(no, "; "), "with --fallback the sensor starts all the same and reports process events, changed credentials and logons, through the proc connector and, where the kernel passes them on, the audit messages. File, network and other kernel events are not possible here")
 			d.procOnly = d.priv
 			return
 		}
@@ -345,6 +399,70 @@ func (k *kernCheck) gone(prog string) bool {
 		}
 	}
 	return false
+}
+
+// checkAuditing asks whether the kernel's auditing is switched on. It matters to a sensor without
+// ye_audit only: that one gets what PAM, sshd and useradd report from the kernel, which passes it on
+// while auditing is on and throws it away otherwise. Debian and Ubuntu start with it off.
+func (d *doctor) checkAuditing() {
+	if d.kern == nil || !strings.Contains(normModules(d.o.modules), "logon") {
+		return
+	}
+	if p, ok := d.kern.Programs["ye_audit"]; ok && p.OK && !d.procOnly && d.kern.Result != "proc_only" {
+		return
+	}
+	if d.kern.gone("audit") { // before Linux 3.16
+		d.add("warn", "auditing", "this kernel passes the messages of PAM, sshd and the account tools to auditd and to nobody else. Not reported: failed logons, changes of accounts; logons come without the address",
+			"nothing on this host changes that; a kernel from Linux 3.16 on has it. auditd's own log has these messages")
+		return
+	}
+	on, err := d.o.auditing()
+	switch {
+	case err != nil:
+		d.add("skip", "auditing", "cannot ask the kernel whether auditing is on ("+err.Error()+"); failed logons and changed accounts are only reported while it is", "")
+	case on:
+		d.add("ok", "auditing", "switched on: the messages of PAM, sshd and the account tools reach the sensor", "")
+	default:
+		d.add("warn", "auditing", "switched off on this host. The kernel throws away what PAM, sshd and the account tools report, and this sensor cannot read it before that. Not reported: failed logons, changes of accounts; logons come without the address",
+			"'auditctl -e 1' (package audit or auditd) switches it on until the next boot, the kernel parameter audit=1 for good. No audit rule is needed")
+	}
+}
+
+// askAuditing asks the kernel: AUDIT_GET, answered with a struct audit_status whose second member
+// says whether auditing is on. It needs CAP_AUDIT_CONTROL, which root has.
+func askAuditing() (bool, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 9) // NETLINK_AUDIT
+	if err != nil {
+		return false, err
+	}
+	defer syscall.Close(fd)
+	syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 2})
+	ask := make([]byte, 16) // a struct nlmsghdr with nothing behind it
+	binary.NativeEndian.PutUint32(ask[0:], 16)
+	binary.NativeEndian.PutUint16(ask[4:], 1000) // AUDIT_GET
+	binary.NativeEndian.PutUint16(ask[6:], syscall.NLM_F_REQUEST)
+	if err := syscall.Sendto(fd, ask, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+		return false, err
+	}
+	b := make([]byte, 4096)
+	for i := 0; i < 4; i++ {
+		n, _, err := syscall.Recvfrom(fd, b, 0)
+		if err != nil {
+			return false, err
+		}
+		if n < 24 {
+			continue
+		}
+		switch binary.NativeEndian.Uint16(b[4:]) {
+		case 1000:
+			return binary.NativeEndian.Uint32(b[20:]) != 0, nil // 16 bytes of header, then mask, then enabled
+		case syscall.NLMSG_ERROR:
+			if e := int32(binary.NativeEndian.Uint32(b[16:])); e != 0 {
+				return false, syscall.Errno(-e)
+			}
+		}
+	}
+	return false, errors.New("no answer")
 }
 
 // checkOutDir applies the rules prepareDir enforces at a start (output.go), without changing
@@ -374,7 +492,7 @@ func (d *doctor) checkOutDir() {
 		d.add("fail", "output directory", dir+" is not a real directory", "remove it or choose another --out-dir; the sensor does not follow a symlink there")
 	case st.Mode().Perm()&0o022 != 0:
 		d.add("fail", "output directory", fmt.Sprintf("%s is writable by group or others (mode %04o)", dir, st.Mode().Perm()), "chmod 0750 "+dir+": whoever can write there can replace the log")
-	case sys != nil && sys.Uid != 0 && int(sys.Uid) != os.Geteuid():
+	case sys != nil && sys.Uid != 0 && int(sys.Uid) != os.Geteuid() && !d.sensorAccount(int(sys.Uid)):
 		d.add("warn", "output directory", fmt.Sprintf("%s is owned by uid %d", dir, sys.Uid), "it must belong to root or to the account the sensor runs as")
 	default:
 		var fs syscall.Statfs_t
@@ -391,24 +509,25 @@ func (d *doctor) checkOutDir() {
 	}
 }
 
+// sensorAccount reports whether uid is the account the sensor runs as here: the one a running
+// sensor has, or the one install.sh makes for the service.
+func (d *doctor) sensorAccount(uid int) bool {
+	if d.otherPid != 0 && d.otherUid == uid {
+		return true
+	}
+	for _, line := range strings.Split(d.read("/etc/passwd"), "\n") {
+		if f := strings.Split(line, ":"); len(f) > 2 && f[0] == serviceAccount && f[2] == strconv.Itoa(uid) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkHost collects what surrounds the sensor: a sensor that is already running, the service
 // manager, the limit on open files, and the things that can refuse BPF although the
 // capabilities are there (SELinux, a container). Most of it is information, and nothing of it
 // is a failure by itself.
 func (d *doctor) checkHost() {
-	// another sensor
-	if entries, err := os.ReadDir(d.path("/proc")); err == nil {
-		for _, e := range entries {
-			pid, perr := strconv.Atoi(e.Name())
-			if perr != nil || pid == os.Getpid() {
-				continue
-			}
-			if comm := d.read("/proc/" + e.Name() + "/comm"); comm == "yelloweyed" || comm == "ye-kern" {
-				d.otherPid = pid
-				break
-			}
-		}
-	}
 	if d.otherPid != 0 {
 		d.add("info", "running sensor", fmt.Sprintf("a sensor is already running (pid %d): the live test goes through that one and the files it writes", d.otherPid), "")
 	}
@@ -438,7 +557,7 @@ func (d *doctor) checkHost() {
 	}
 	// things that can say no although the capabilities are there
 	if d.read("/sys/fs/selinux/enforce") == "1" {
-		d.add("info", "SELinux", "enforcing", "if loading fails with 'operation not permitted' although the capabilities are there, look for a denial: ausearch -m avc -ts recent | grep -e yelloweye -e ye-kern. Not tested with this sensor")
+		d.add("info", "SELinux", "enforcing", "the targeted policy as RHEL and its relatives ship it lets the sensor run. With another one: if loading fails with 'operation not permitted' although the capabilities are there, look for a denial: ausearch -m avc -ts recent | grep -e yelloweye -e ye-kern")
 	}
 	cg := d.read("/proc/1/cgroup")
 	if _, err := os.Stat(d.path("/.dockerenv")); err == nil || strings.Contains(cg, "docker") || strings.Contains(cg, "kubepods") || strings.Contains(cg, "/lxc/") {
@@ -796,11 +915,14 @@ func (d *doctor) liveTest() {
 	exited := make(chan error, 1)
 	go func() { exited <- c.Wait() }()
 	started := false
-	// Up to eight seconds for the start heartbeat, which is written once the startup snapshot is in.
-	for i := 0; i < 80 && !started; i++ {
+	// The start heartbeat is written once the startup snapshot is in: a second on most machines, and
+	// much longer on a small one that is still busy with its own start.
+	const patience = 45 // seconds
+	gaveUp := true
+	for i := 0; i < patience*10 && !started; i++ {
 		select {
 		case <-exited:
-			i = 80
+			i, gaveUp = patience*10, false
 		case <-time.After(100 * time.Millisecond):
 			started = hasEvent(readEvents(events, nil, "SensorHeartbeat"), "SensorHeartbeat", nil)
 		}
@@ -809,6 +931,9 @@ func (d *doctor) liveTest() {
 		c.Process.Kill()
 		msg, _ := os.ReadFile(filepath.Join(tmp, "stderr"))
 		first := strings.SplitN(strings.TrimSpace(string(msg)), "\n", 2)[0]
+		if gaveUp {
+			first = strings.TrimSpace(fmt.Sprintf("no start heartbeat after %d seconds. %s", patience, first))
+		}
 		d.add("fail", "live test", "the sensor did not start: "+first, "the lines above name the cause; '"+d.o.self+" --debug' shows every step")
 		return
 	}
@@ -868,7 +993,9 @@ func heartbeatFinding(last map[string]any, now time.Time) (status, detail, fix s
 	gone := str("ProgramsMissing")
 	if _, has := hb["ProgramsMissing"]; has {
 		have := "," + gone + ","
-		missing = func(prog string) bool { return strings.Contains(have, ","+prog+",") }
+		missing = func(prog string) bool {
+			return strings.Contains(have, ","+prog+",") || prog != "ye_exec" && strings.Contains(have, ",bpf,") // process events come without BPF too
+		}
 	}
 	if gone == "" {
 		gone = "none"
@@ -1015,7 +1142,11 @@ func runDoctor(o doctorOpts) int {
 	if o.runKern == nil && o.root == "" {
 		o.euid = -1
 	}
+	if o.auditing == nil {
+		o.auditing = askAuditing
+	}
 	d := &doctor{o: o}
+	d.findSensor()
 	d.checkKernel()
 	d.checkBTF()
 	d.checkLockdown()
@@ -1023,6 +1154,7 @@ func runDoctor(o doctorOpts) int {
 	d.checkPidNs()
 	d.checkConfig()
 	d.checkLoader()
+	d.checkAuditing()
 	d.checkOutDir()
 	d.checkSyslog()
 	d.checkHost()

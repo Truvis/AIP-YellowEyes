@@ -1,7 +1,7 @@
 # yelloweyed.service: hardened unit for the kit's reference sensor.
 # Install:  sensor/install.sh   (copies the two binaries, creates the account and this unit)
 # Check:    systemd-analyze security yelloweyed.service ; systemd-analyze verify yelloweyed.service
-# Trouble:  /usr/local/lib/yelloweye/yelloweyed --doctor   (as root; sensor/TROUBLESHOOTING.md)
+# Trouble:  /usr/local/libexec/yelloweye/yelloweyed --doctor   (as root; sensor/TROUBLESHOOTING.md)
 [Unit]
 Description=yelloweye reference sensor (Linux telemetry for Sentinel)
 # Local file systems first: the sensor writes to /var/log. It waits for nothing else: it has
@@ -18,13 +18,17 @@ StartLimitIntervalSec=0
 # Only the main process, yelloweyed, may send these.
 Type=notify
 NotifyAccess=main
+# Checking the programs is work for the kernel: a second on most hosts, but a small or very busy
+# one can take more than systemd's usual 90 seconds while it boots. Stopping the sensor then and
+# starting it over would only begin the same work again, so it gets longer.
+TimeoutStartSec=5min
 # By default the sensor starts with whatever this kernel can run and says in every heartbeat
 # what is missing (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). Add --strict to
 # make it refuse to start instead. --log-level debug (or SIGUSR2, below) for more in the journal.
 # What is logged, what is filtered and what an event looks like is in the configuration file. A
 # mistake in it ends the start with exit code 64; check it first with
 #   yelloweyed --config /etc/yelloweye/yelloweyed.json --check-config
-ExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
+ExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
 # Start it again, five seconds later, however it ended. The exceptions are the exit codes
 # listed below.
 Restart=always

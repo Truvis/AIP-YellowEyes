@@ -191,9 +191,13 @@ func (s *Sensor) onSysop(r *Record) {
 		}
 	}
 	switch cls {
-	case YE_SC_MOUNT:
+	case YE_SC_MOUNT, YE_SC_MOVE_MOUNT:
 		// The kernel looks at the lower half, and drops MS_MGC_VAL, which old programs still pass.
 		fl := uint64(uint32(arg[3]))
+		if cls == YE_SC_MOVE_MOUNT {
+			fl = 0 // the options went into calls before this one, and argument 3 is an address
+			a.S("MountApi", "move_mount")
+		}
 		if fl&0xffff0000 == 0xc0ed0000 {
 			fl &= 0xffff
 		}
@@ -211,9 +215,6 @@ func (s *Sensor) onSysop(r *Record) {
 		if v := flagNames(fl&^(msSilent|msPropagation|msOther), mountFlags); v != "" {
 			a.S("MountFlags", v)
 		}
-	case YE_SC_MOVE_MOUNT:
-		target()
-		a.S("MountApi", "move_mount") // the new interface: the source was named in calls before this one
 	case YE_SC_UMOUNT:
 		target()
 		if arg[1]&2 != 0 {

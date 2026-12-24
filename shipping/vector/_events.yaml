@@ -1,0 +1,20 @@
+
+transforms:
+  # One log per event: .message is the line as the sensor wrote it. The rest is what a destination
+  # files it by, taken from either form of an event ("defender" or "ecs").
+  lines:
+    type: remap
+    inputs: [yelloweye]
+    source: |
+      line = string!(.message)
+      event = object(parse_json(line) ?? {}) ?? {}
+      time = parse_timestamp(event.TimeGenerated, "%+") ?? parse_timestamp(event."@timestamp", "%+") ?? now()
+      host = string(event.DeviceName) ?? string(event.host.name) ?? get_hostname() ?? "unknown"
+      action = string(event.ActionType) ?? string(event.event.action) ?? "unknown"
+      # The host goes into paths and keys, so it keeps only what a host name has.
+      host = replace(host, r'[^A-Za-z0-9._-]', "_")
+      # The same for every delivery of one event: the start of the sensor and the number in it.
+      start = string(event.SensorBootId) ?? string(event.yelloweye.SensorBootId) ?? null
+      number = event.ReportId || event.event.sequence
+      . = {"message": line, "timestamp": time, "host": host, "action": action}
+      if start != null && number != null { .id = sha1(host + "/" + string!(start) + "/" + to_string!(number)) }

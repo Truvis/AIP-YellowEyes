@@ -1,6 +1,6 @@
 # Deploy and Test: Yelloweye for Microsoft Sentinel
 
-TachTech Detection Engineering · Runbook · 23 November 2026, last changed 24 December 2026 (kit v10)
+TachTech Detection Engineering · Runbook · 23 November 2026, last changed 24 December 2026 (kit v11)
 
 **What this deploys.** The Sentinel side of the Linux telemetry design: a custom table (`LinuxSensorEvents_CL`), a data collection rule that has Azure Monitor Agent (AMA) read the sensor's JSON Lines from `/var/log/yelloweye/`, six Defender-shaped workspace functions and a parser for the syslog transport. It also covers testing collection on lab hosts with the exec corpus, building and testing the kit's reference sensor (phase 2b), and the canary for the sensor itself once yelloweye writes the Defender profile.
 
@@ -10,7 +10,7 @@ TachTech Detection Engineering · Runbook · 23 November 2026, last changed 24 D
 - All KQL parses and type-checks with Microsoft's Kusto.Language analyzer against the table schema. Generated events pass the event contract.
 - Each checker caught every one of its deliberately broken inputs: 30 of 30 checks passed (`sentinel/tools/selftest_kit.py`), including the redaction transform's corpus, a function allowlist for DCR transforms and the health queries run as models over synthetic events.
 - A stand-in eBPF process sensor wrote contract-valid events that scored 30 of 30 on the corpus.
-- The reference sensor in `sensor/` (ref-0.6.0, loader 0.4.0) passed its telemetry acceptance test, the diagnostics, loss, outage, health-query, hardening and lifecycle tests, and ran on 35 distribution kernels from 3.10 to 7.3 in an emulator. The numbers are in `README.md`, "Testing and evidence", and in `exec-corpus/results/v10/`; what was found and fixed is in `REVIEW-V10.md`. Cost, threat model and query design: `REVIEW-V4.md`.
+- The reference sensor in `sensor/` (ref-0.7.0, loader 0.5.0) passed its telemetry acceptance test, the diagnostics, loss, outage, health-query, hardening and lifecycle tests, ran on 35 distribution kernels from 3.10 to 7.3 in an emulator, and was installed with the one-line installer on the cloud images of 23 distribution releases there. The numbers are in `README.md`, "Testing and evidence", and in `exec-corpus/results/v11/`; what was found and fixed is in `REVIEW-V11.md`. Cost, threat model and query design: `REVIEW-V4.md`.
 - Kit v8 added comments to every source file and changed no code. Its binaries differ from v7's in line numbers only, and the tests above passed again on them (`REVIEW-V8.md`, sections 2 and 3). Reading the code turned up 17 findings, which kit v10 fixed.
 - Kit v9 gave the kit its name, Yelloweye, and changed nothing else: one table renamed every identifier, file, path and message, and the tests above passed again on the renamed build (`REVIEW-V9.md`). A host that ran an earlier sensor and a workspace deployed from an earlier kit each need a step by hand (`REVIEW-V9.md`, section 4).
 - Earlier security and performance findings: `SECURITY-AND-PERFORMANCE.md` (kit v3).
@@ -90,7 +90,7 @@ uname -r; ls -l /sys/kernel/btf/vmlinux; cat /sys/kernel/security/lsm; cat /sys/
 **Pass, per host:**
 - `/var/lib/exec-corpus/out/results.md` shows eBPF `sched_process_exec` equal to the "run" count (30 unless rows say `not run`). auditd shows the same, if auditd runs there.
 - `uring-check.sh` shows the syscall-entry hook MISSED for both io_uring rows, while the TCP-stack tracepoint and fanotify show `seen`. fanotify file names need kernel 5.9 or later.
-- Record per kernel (`exec-corpus/results/v10/kernel-lab.md` has the answers for 35 distribution kernels): BTF present (CO-RE works without BTFHub), `bpf` in the LSM list (BPF LSM hooks usable), lockdown mode. This decides the file module's hook path in section 5.2 of the research doc.
+- Record per kernel (`exec-corpus/results/v11/kernel-lab.md` has the answers for 35 distribution kernels): BTF present (CO-RE works without BTFHub), `bpf` in the LSM list (BPF LSM hooks usable), lockdown mode. This decides the file module's hook path in section 5.2 of the research doc.
 
 **If eBPF shows `n/a`:** read `/var/lib/exec-corpus/out/bpftrace.err`. Kernel too old, no BTF, or lockdown in confidentiality mode means this host class gets the sensor's own fallback (`--fallback`: processes, credentials, logons) or needs auditd as a provider.
 
@@ -154,7 +154,7 @@ The doctor and the installer also run from a kit you unpacked as yourself and st
 
 What the sensor logs, and in which form, is decided by `/etc/yelloweye/yelloweyed.json`, which the installer puts there with the default profile (`README.md`, "Configuration"). Decide on the profile, the filters and the shape of the output before the table in phase 3 is deployed: the DCR streams the Defender form.
 
-To try it as a service, in `sensor/`: `sudo ./install.sh --dry-run` checks the host and says what it would do; `sudo ./install.sh --enable` installs, starts the service and checks that it came up, or tells you why it did not. Then `journalctl -u yelloweyed`, `sudo tail -f /var/log/yelloweye/events-*.json`, and `sudo /usr/local/lib/yelloweye/yelloweyed --doctor`, which with the service running tests that one end to end. Remove with `sudo ./install.sh --uninstall`. The unit and the installer were run under systemd 255 in namespaces, and against stand-ins for older releases, not on a machine with systemd as its init. The unit keeps restarting the sensor after failures that may pass (`StartLimitIntervalSec=0`, one attempt every 5 s) and stops for the ones that cannot (exit codes 2 and 10 to 13), so a host that cannot run the sensor ends as a failed unit with the reason in the journal and in the last heartbeat. [INFERENCE: from the unit's settings; https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html]
+To try it as a service, in `sensor/`: `sudo ./install.sh --dry-run` checks the host and says what it would do; `sudo ./install.sh --enable` installs, starts the service and checks that it came up, or tells you why it did not. Then `journalctl -u yelloweyed`, `sudo tail -f /var/log/yelloweye/events-*.json`, and `sudo /usr/local/libexec/yelloweye/yelloweyed --doctor`, which with the service running tests that one end to end. Remove with `sudo ./install.sh --uninstall`. The unit and the installer were run under systemd 255 in namespaces, and against stand-ins for older releases, not on a machine with systemd as its init. The unit keeps restarting the sensor after failures that may pass (`StartLimitIntervalSec=0`, one attempt every 5 s) and stops for the ones that cannot (exit codes 2 and 10 to 13), so a host that cannot run the sensor ends as a failed unit with the reason in the journal and in the last heartbeat. [INFERENCE: from the unit's settings; https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html]
 
 ---
 
@@ -339,6 +339,10 @@ Limits to know before relying on it:
 
 | Path | What it is |
 |---|---|
+| `INSTALL.md` | What a host needs, the one-line installer and its options, updating, many hosts, hosts without internet or without systemd, containers, uninstalling |
+| `get.sh` | The one-line installer |
+| `shipping/` | Sending the events on: destinations, templates, the shipper's unit, configurations for other agents, SQL for what lands in a bucket; see its README |
+| `REVIEW-V11.md` | Kit v11: the installer, shipping, every combination of settings, 23 distributions, and what all of that found in the sensor |
 | `REVIEW-V10.md` | Kit v10: 35 kernels, two independent security reviews and their 30 findings, new event types, the configuration file, cost, and what was not tested |
 | `REVIEW-V9.md` | Kit v9: the rename to Yelloweye, the proof that nothing else changed, the tests run again, and what a host or a workspace set up from v8 has to change |
 | `REVIEW-V8.md` | Kit v8: comments in every source file, the proof that no code changed, 17 findings from reading every line (fixed in v10) |
@@ -354,7 +358,9 @@ Limits to know before relying on it:
 | `exec-corpus/sensor-security/` | Design tests, `sensor-hardening.sh`, `sensor-lifecycle.sh`, `sensor-diagnostics.sh` and `sensor-systemd.sh` for the reference sensor |
 | `exec-corpus/dev/` | The tools that test the tests: planted bugs for the scorers, the query models and the diagnostics test, the installer's self-test, and two build guards (`bpf_floors.py`, `btf_tracepoints.py`) |
 | `exec-corpus/kernel-lab/` | Boots the kernels of real distributions in an emulator and runs the acceptance test in each; needs no root |
-| `exec-corpus/results/v10/`, `v9/`, `v8/`, `v7/`, `v6/`, `v5/`, `v4/` | Results quoted in `REVIEW-V10.md`, `REVIEW-V9.md`, `REVIEW-V8.md`, `REVIEW-V7.md`, `REVIEW-V6.md`, `REVIEW-V5.md` and `REVIEW-V4.md`. Those of v8 and earlier are kept as the tests wrote them, under the kit's old names |
+| `exec-corpus/distro-lab/` | Runs the one-line installer on the cloud images of real distributions in an emulator |
+| `exec-corpus/config-matrix/`, `exec-corpus/shipping/` | Every combination of the settings, and every destination of the shipper |
+| `exec-corpus/results/v11/`, `v10/`, `v9/`, `v8/`, `v7/`, `v6/`, `v5/`, `v4/` | Results quoted in `REVIEW-V11.md`, `REVIEW-V10.md`, `REVIEW-V9.md`, `REVIEW-V8.md`, `REVIEW-V7.md`, `REVIEW-V6.md`, `REVIEW-V5.md` and `REVIEW-V4.md`. Those of v8 and earlier are kept as the tests wrote them, under the kit's old names |
 | `branding/` | The name and the logo: SVG and PNG files, the tools that draw and check them, and how the name was picked |
 | `sentinel/table.json` | Table definition; the single source of truth for columns |
 | `sentinel/contract.json` | Required fields per ActionType |

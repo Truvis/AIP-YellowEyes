@@ -1,0 +1,23 @@
+#: title    Microsoft Sentinel through the Logs Ingestion API: for hosts without Azure Monitor Agent
+#: setting  SENTINEL_ENDPOINT           logs ingestion address of the data collection endpoint: https://NAME.REGION-1.ingest.monitor.azure.com
+#: setting  SENTINEL_DCR_ID             immutable ID of the data collection rule (dcr-...)
+#: setting  SENTINEL_STREAM=Custom-Json-LinuxSensorEvents   stream of the kit's rule
+#: setting  AZURE_TENANT_ID?            an application that has the role "Monitoring Metrics Publisher" on the rule
+#: setting  AZURE_CLIENT_ID?
+#: secret   AZURE_CLIENT_SECRET?        without these three: the managed identity of the virtual machine
+#: first    within seconds
+#: fields
+      .timestamp = time
+sinks:
+  sentinel:
+    type: azure_logs_ingestion
+    inputs: [fields]
+    endpoint: "@SENTINEL_ENDPOINT@"
+    dcr_immutable_id: "@SENTINEL_DCR_ID@"
+    stream_name: "@SENTINEL_STREAM@"
+    auth: {azure_credential_kind: client_secret_credential, azure_tenant_id: "@AZURE_TENANT_ID@", azure_client_id: "@AZURE_CLIENT_ID@", azure_client_secret: "@AZURE_CLIENT_SECRET@"}
+    auth: {azure_credential_kind: managed_identity}  # @AZURE_CLIENT_ID:-of the virtual machine@
+    timestamp_field: TimeGenerated
+    # Try again whatever may pass, a token that ran out included. 400, 413 and 422 are about the events.
+    retry_strategy: {type: custom, status_codes: [401, 403, 404, 405, 407, 408, 409, 410, 425, 429, 500, 501, 502, 503, 504, 507, 508, 509, 520, 521, 522, 523, 524, 525, 526, 529, 530]}
+    acknowledgements: {enabled: true}

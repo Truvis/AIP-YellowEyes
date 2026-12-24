@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -103,24 +104,62 @@ type procKey struct {
 // Proc is one process image: what a pid is running since its last exec (or its fork, if it
 // has not exec'd).
 type Proc struct {
-	Pid, PPid    uint32  // the kernel's numbers; PPid as it was at the fork, exec or snapshot
-	Start        uint64  // start time of the process (CLOCK_BOOTTIME ns): with Pid, the key
-	FileName     string  // last component of FolderPath, or [name] for a kernel thread
-	FolderPath   string  // the executed file as the kernel resolved it; ends in " (deleted)" if it was unlinked
-	CmdLine      string  // already redacted
-	UniqueID     string  // see Sensor.uniqueID
-	CreationTime string  // time of the exec; the start time for an entry from a fork or the snapshot
-	Account      string  // name for Creds[0], the real user id
-	SHA256       string  // of the executed file, with --hash
-	ContainerID  string  // the container its control group belongs to, "" on the host (container.go)
-	Unit         string  // the systemd unit of its control group
-	Creds        credSet // as of the last exec, snapshot or credential change
-	LoginUID     uint32  // audit login id, unsetID if none
-	Session      uint32  // audit session, unsetID if none
-	Known        bool    // false: no exec, fork or snapshot was seen for it
-	Execd        bool    // has exec'd since it was forked
-	exitedAt     uint64  // kernel time of the exit record, 0 while the process runs
+	Pid, PPid    uint32     // the kernel's numbers; PPid as it was at the fork, exec or snapshot
+	Start        uint64     // start time of the process (CLOCK_BOOTTIME ns): with Pid, the key
+	FileName     string     // last component of FolderPath, or [name] for a kernel thread
+	FolderPath   string     // the executed file as the kernel resolved it; ends in " (deleted)" if it was unlinked
+	CmdLine      string     // already redacted
+	UniqueID     string     // see Sensor.uniqueID
+	CreationTime string     // time of the exec; the start time for an entry from a fork or the snapshot
+	Account      string     // name for Creds[0], the real user id
+	SHA256       string     // of the executed file, with --hash
+	ContainerID  string     // the container its control group belongs to, "" on the host (container.go)
+	Unit         string     // the systemd unit of its control group
+	Creds        credSet    // as of the last exec, snapshot or credential change
+	steps        []credStep // the changes of ids this program run has made, for CredentialsChanged (tookOn)
+	LoginUID     uint32     // audit login id, unsetID if none
+	Session      uint32     // audit session, unsetID if none
+	Known        bool       // false: no exec, fork or snapshot was seen for it
+	Execd        bool       // has exec'd since it was forked
+	exitedAt     uint64     // kernel time of the exit record, 0 while the process runs
 }
+
+// credStep is one change of a process's ids.
+type credStep struct{ from, to credSet }
+
+// tookOn notes that the process has these ids now and says whether that is worth an event. sshd and
+// sudo go back and forth between root and the user they work for, ten and more times for one logon:
+// each step between two sets of ids is one event for a run of the program, the same step again is
+// none. Unless the process had no right to take it: a daemon that gave up root for good and is root
+// again got there through a hole in the kernel, whatever it was before.
+func (p *Proc) tookOn(now credSet) bool {
+	step := credStep{p.Creds, now}
+	p.Creds = now
+	if slices.Contains(p.steps, step) {
+		return !step.from.mayTake(now)
+	}
+	if len(p.steps) == maxCreds {
+		p.steps = slices.Delete(p.steps, 0, 1)
+	}
+	p.steps = append(p.steps, step)
+	return true
+}
+
+// mayTake says whether a process with these ids can switch to the others by itself: root to any, the
+// rest among the real, effective, saved and file system ids they have (setresuid(2)).
+func (c credSet) mayTake(to credSet) bool {
+	if c[4] == 0 {
+		return true
+	}
+	for i, id := range to {
+		if k := i % 2; id != c[k] && id != c[k+2] && id != c[k+4] && id != c[k+6] {
+			return false
+		}
+	}
+	return true
+}
+
+const maxCreds = 32
 
 // What the kernel reports for an audit login id or session that was never set.
 const unsetID = 0xffffffff

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -320,7 +321,7 @@ func TestActionTable(t *testing.T) {
 		}
 	}
 	for kind, name := range kindName {
-		if kind == YE_K_FORK || kind == YE_K_SNAP || kind == YE_K_NOTICE {
+		if kind == YE_K_FORK || kind == YE_K_SNAP || kind == YE_K_NOTICE || kind == YE_K_AUDIT {
 			continue
 		}
 		if !byKind[kind] {
@@ -371,12 +372,20 @@ func TestDegradedIsReported(t *testing.T) {
 	if hb["Modules"] != "process,network" || hb["ModulesMissing"] != "file,kernel" || hb["ProgramsMissing"] != "ye_sys_exit" || hb["ActionsMissing"] != sysExit || hb["Snapshot"] != "lite" {
 		t.Fatalf("heartbeat says Modules %v, ModulesMissing %v, ProgramsMissing %v, ActionsMissing %v, Snapshot %v", hb["Modules"], hb["ModulesMissing"], hb["ProgramsMissing"], hb["ActionsMissing"], hb["Snapshot"])
 	}
+	// Failed logons and account changes without ye_audit: they depend on the host's auditing.
+	s3, c3 := testSensor(t)
+	s3.asked, s3.modules = "process,logon", "process,logon"
+	s3.onHello([]byte(`{"kern":"0.5.0","abi":3,"active":"process,logon","audit":"messages","missing":{"ye_audit":"no"}}`))
+	s3.heartbeat("start", s3.started)
+	if hb := c3.events(t)[0]["_af"].(map[string]any); hb["ActionsMissing"] != "" || !strings.HasPrefix(hb["ActionsNeedAuditing"].(string), "LogonFailed,") {
+		t.Fatalf("without ye_audit: %v", hb)
+	}
 	// All as asked: the field is there and empty, so a query can rely on it.
 	s2, c2 := testSensor(t)
 	s2.asked, s2.modules = "process,file", "process,file"
 	s2.onHello([]byte(`{"kern":"0.4.0","abi":3,"active":"process,file","missing":{}}`))
 	s2.heartbeat("start", s2.started)
-	if hb := c2.events(t)[0]["_af"].(map[string]any); hb["ModulesMissing"] != "" || hb["ProgramsMissing"] != "" || hb["ActionsMissing"] != "" || hb["Modules"] != "process,file" {
+	if hb := c2.events(t)[0]["_af"].(map[string]any); hb["ModulesMissing"] != "" || hb["ProgramsMissing"] != "" || hb["ActionsMissing"] != "" || hb["ActionsNeedAuditing"] != nil || hb["Modules"] != "process,file" {
 		t.Fatalf("healthy heartbeat: %v", hb)
 	}
 	// A hello that is not JSON, or absurdly long, changes nothing.
@@ -506,5 +515,35 @@ func TestDiagnosticsCarryNoEventData(t *testing.T) {
 	}
 	if !strings.Contains(string(all), "private-tool") {
 		t.Fatalf("the event is not in the %d file(s) written", len(files))
+	}
+}
+
+// The loader has the module of every system call in a table of its own. Where the two do not agree,
+// a type that --check-config lists is never seen when its module is loaded alone.
+func TestLoaderKnowsTheModules(t *testing.T) {
+	src, err := os.ReadFile("../kern/ye-kern.c")
+	if err != nil {
+		t.Skip("no loader source here")
+	}
+	rows := map[string]map[string]bool{}
+	for _, m := range regexp.MustCompile(`\{ [^{},]+, (YE_SC_\w+), ([M_A-Z| ]+) \}`).FindAllStringSubmatch(string(src), -1) {
+		if rows[m[1]] == nil {
+			rows[m[1]] = map[string]bool{}
+		}
+		rows[m[1]][strings.ToLower(strings.TrimPrefix(m[2], "M_"))] = true
+	}
+	names := map[uint32]string{YE_SC_VMWRITE: "YE_SC_VMWRITE", YE_SC_DELMOD: "YE_SC_DELMOD", YE_SC_KEXEC: "YE_SC_KEXEC", YE_SC_MOUNT: "YE_SC_MOUNT", YE_SC_MOVE_MOUNT: "YE_SC_MOVE_MOUNT",
+		YE_SC_UMOUNT: "YE_SC_UMOUNT", YE_SC_SETNS: "YE_SC_SETNS", YE_SC_UNSHARE: "YE_SC_UNSHARE", YE_SC_CHROOT: "YE_SC_CHROOT", YE_SC_PIVOT: "YE_SC_PIVOT", YE_SC_RAWSOCK: "YE_SC_RAWSOCK",
+		YE_SC_URING: "YE_SC_URING", YE_SC_SETTIME: "YE_SC_SETTIME", YE_SC_SETHOSTNAME: "YE_SC_SETHOSTNAME"}
+	for i := range actionTable {
+		a := &actionTable[i]
+		for _, c := range a.classes {
+			n := names[c]
+			if n == "" {
+				t.Errorf("%s: class %d has no name in this test", a.name, c)
+			} else if len(rows[n]) != 1 || !rows[n][a.module] {
+				t.Errorf("%s is in module %s, and the loader has %s in %v", a.name, a.module, n, rows[n])
+			}
+		}
 	}
 }

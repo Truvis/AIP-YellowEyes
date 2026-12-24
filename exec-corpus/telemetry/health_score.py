@@ -452,6 +452,12 @@ def vary(change):
 h = vary(lambda a: a.update(PidNamespace="own", ProcLookups="on"))
 check(H, "the same with the host's /proc given to the sensor (--procfs)", "variation", h.get("Attention") == "" and h.get("PidNamespace") == "own" and h.get("ProcLookups") == "on",
       f"Attention '{h.get('Attention')}': names are looked up in the host's /proc, nothing to attend to")
+NEEDS = {"ProgramsMissing": "ye_audit", "ActionsMissing": "", "ActionsNeedAuditing": "LogonFailed,UserAccountCreated"}
+h = vary(lambda a: a.update(NEEDS, AuditMessages=0))
+check(H, "a kernel that cannot run ye_audit, and no message of the audit system so far", "positive",
+      h.get("Attention", "").endswith("these cannot arrive: LogonFailed,UserAccountCreated") and "degraded" not in h["Attention"] and h.get("ActionsNeedAuditing") == NEEDS["ActionsNeedAuditing"], f"Attention '{h.get('Attention')}'")
+h = vary(lambda a: a.update(NEEDS, AuditMessages=3))
+check(H, "the same with auditing on", "negative", h.get("Attention") == "", f"Attention '{h.get('Attention')}': everything arrives")
 h = vary(lambda a: a.update(LogBroken=1, LogLinesDropped=21))
 check(H, "a sensor whose own log is not being written (journald was stopped and started)", "positive",
       "its own log is not being written" in h.get("Attention", "") and h.get("LogLinesDropped") == 21,

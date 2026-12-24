@@ -128,19 +128,37 @@ type users struct {
 	ids   map[string]uint32 // and back
 	mtime time.Time         // modification time of /etc/passwd when it was read
 	check time.Time         // when the file was last looked at
+
+	was    map[uint32]string // the table before that one, and
+	groups map[uint32]string // /etc/group as it was at the start or at the last change: see changed
 }
+
+// The two files, replaced in tests.
+var passwdFile, groupFile = "/etc/passwd", "/etc/group"
 
 // load reads /etc/passwd again if its modification time has changed. The first name listed
 // for a user id wins, as it does for the C library. A file that cannot be read leaves the old
 // table in place.
 func (u *users) load() {
-	st, err := os.Stat("/etc/passwd")
+	st, err := os.Stat(passwdFile)
 	if err != nil || (u.m != nil && st.ModTime().Equal(u.mtime)) {
 		return
 	}
-	f, err := os.Open("/etc/passwd")
-	if err != nil {
+	m, ids, ok := readAccounts(passwdFile)
+	if !ok {
 		return
+	}
+	if u.was = u.m; u.groups == nil {
+		u.groups, _, _ = readAccounts(groupFile)
+	}
+	u.m, u.ids, u.mtime = m, ids, st.ModTime()
+}
+
+// readAccounts reads the names and numbers of a file in the form of /etc/passwd or /etc/group.
+func readAccounts(file string) (map[uint32]string, map[string]uint32, bool) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, nil, false
 	}
 	defer f.Close()
 	m, ids := make(map[uint32]string), make(map[string]uint32)
@@ -159,7 +177,28 @@ func (u *users) load() {
 			}
 		}
 	}
-	u.m, u.ids, u.mtime = m, ids, st.ModTime()
+	return m, ids, true
+}
+
+// changed returns the name of the account, or with group of the group, that a tool says it has
+// just created, changed or deleted, when the tool gives only its number; "" if there is none. The
+// file is read now. With old set what it said before is asked as well: that is where a deleted one
+// is, but for a new one it can have the name of somebody who had the number earlier.
+func (u *users) changed(id uint32, group, old bool) string {
+	now, before := u.m, u.was
+	if group {
+		before = u.groups
+		if m, _, ok := readAccounts(groupFile); ok {
+			u.groups = m
+		}
+		now = u.groups
+	} else if u.load(); u.m != nil {
+		now, before = u.m, u.was
+	}
+	if n, ok := now[id]; ok || !old {
+		return n
+	}
+	return before[id]
 }
 
 // name returns the account name for a user id, or the number as text. The file is looked at

@@ -71,6 +71,17 @@ func TestConfigSyntax(t *testing.T) {
 }
 
 // Every mistake stops the start with a message that names it.
+func TestSyslogTargets(t *testing.T) {
+	for target, ok := range map[string]bool{
+		"unixgram:/run/x": true, "unixgram:run/x": false, "udp:192.0.2.1:514": true, "tcp:[2001:db8::1]:6514": true, "tcp:log.example.com:601": true,
+		"tcp:192.0.2.1": false, "tcp:192.0.2.1:": false, "udp:192.0.2.1:0": false, "udp:192.0.2.1:65536": false, "udp:192.0.2.1:syslog": false, "tls:192.0.2.1:514": false,
+	} {
+		if _, err := newSyslogSink(target, 1024, "h", 64); (err == nil) != ok {
+			t.Errorf("%s: %v, want it taken: %v", target, err, ok)
+		}
+	}
+}
+
 func TestConfigMistakes(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{`{"profil": "x"}`, "line 1: unknown field \"profil\""},
@@ -677,14 +688,9 @@ func TestConfigFilesOfTheKit(t *testing.T) {
 	}
 }
 
-// The configurations in README.md are right, and it lists every event type.
-func TestReadmeMatches(t *testing.T) {
-	b, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Skip("the daemon's source without the kit around it")
-	}
-	text := string(b)
-	for _, o := range []string{"syslog"} {
+// setOptions registers the options that README.md's configurations use, as main does.
+func setOptions() {
+	for _, o := range []string{"syslog", "syslog-format"} {
 		if flag.Lookup(o) == nil {
 			flag.String(o, "", "")
 		}
@@ -694,6 +700,21 @@ func TestReadmeMatches(t *testing.T) {
 			flag.Bool(o, false, "")
 		}
 	}
+	for _, o := range []string{"keep-hours", "burst"} {
+		if flag.Lookup(o) == nil {
+			flag.Int(o, 0, "")
+		}
+	}
+}
+
+// The configurations in README.md are right, and it lists every event type.
+func TestReadmeMatches(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Skip("the daemon's source without the kit around it")
+	}
+	text := string(b)
+	setOptions()
 	n := 0
 	for _, m := range regexp.MustCompile("(?s)```jsonc\n(.*?)```").FindAllStringSubmatch(text, -1) {
 		c := m[1]
@@ -718,6 +739,62 @@ func TestReadmeMatches(t *testing.T) {
 		if !strings.Contains(text, "`"+m+"`") {
 			t.Errorf("README.md does not mention AdditionalFields.%s", m)
 		}
+	}
+}
+
+// The recipes of README.md leave out what their text says, and nothing next to it.
+func TestRecipes(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Skip("the daemon's source without the kit around it")
+	}
+	setOptions()
+	recipe := func(title string) string {
+		_, after, ok := strings.Cut(string(b), "\n**"+title)
+		_, after, ok2 := strings.Cut(after, "```jsonc\n")
+		block, _, _ := strings.Cut(after, "```")
+		if !ok || !ok2 {
+			t.Fatalf("README.md has no recipe %q", title)
+		}
+		return block
+	}
+	tcp := func(pid uint32, addr ...byte) []byte {
+		return newRec(YE_K_TCP_CONNECT, 0, 90, pid, 9, 0).sock(2, 1, 443, []byte{10, 0, 0, 1}, addr).bytes()
+	}
+	for _, c := range []struct {
+		title string
+		in    [][]byte
+		want  string // action and name of what is written
+	}{
+		{"A busy web server or proxy.", [][]byte{execRec(10, 1, 9, 9, 0, "/usr/sbin/nginx", "nginx"), tcp(10, 10, 1, 1, 1), tcp(10, 203, 0, 113, 7),
+			execRec(11, 10, 9, 9, 0, "/usr/bin/bash", "bash"), tcp(11, 10, 1, 1, 1)},
+			"ProcessCreated nginx, ConnectionSuccess 203.0.113.7, ProcessCreated bash, ConnectionSuccess 10.1.1.1"},
+		{"A build machine.", [][]byte{execRec(10, 1, 9, 9, 0, "/usr/bin/x86_64-linux-gnu-gcc-13", "gcc"), execRec(11, 1, 9, 9, 0, "/usr/libexec/gcc/x86_64-linux-gnu/13/cc1", "cc1"),
+			execRec(12, 1, 9, 9, 0, "/usr/bin/curl", "curl"), createRec(12, "/var/lib/jenkins/workspace/a/b.o"), createRec(12, "/var/lib/jenkins/workspace/a/b.sh"),
+			createRec(12, "/home/runner/_work/x/.ssh/authorized_keys"), createRec(12, "/etc/cron.d/b.o")},
+			"ProcessCreated curl, FileCreated b.sh, FileCreated authorized_keys, FileCreated b.o"},
+		{"A container host.", [][]byte{execRec(10, 1, 9, 9, 0, "/usr/bin/dockerd", "dockerd"), createRec(10, "/var/lib/docker/overlay2/x/lower"), createRec(10, "/etc/passwd2"),
+			execRec(11, 1, 9, 9, 0, "/usr/bin/bash", "bash"), createRec(11, "/var/lib/docker/overlay2/x/diff/root/.profile"),
+			execRec(12, 1, 9, 9, 0, "/usr/bin/runc", "runc"), execRec(13, 12, 9, 9, 0, "/bin/sh", "sh", "-c", "wget -q http://localhost/healthz"), execRec(14, 12, 9, 9, 0, "/bin/sh", "sh", "-c", "id")},
+			"ProcessCreated dockerd, FileCreated passwd2, ProcessCreated bash, FileCreated .profile, ProcessCreated runc, ProcessCreated sh"},
+		{"As little as possible:", [][]byte{execRec(10, 1, 9, 9, 0, "/usr/bin/id", "id")}, "ProcessCreated id"},
+	} {
+		s, got := configured(t, recipe(c.title))
+		feed(t, s, c.in...)
+		var is []string
+		for _, e := range got.events(t) {
+			n, _ := e["FileName"].(string)
+			if n == "" {
+				n, _ = e["RemoteIP"].(string)
+			}
+			is = append(is, e["ActionType"].(string)+" "+n)
+		}
+		if strings.Join(is, ", ") != c.want {
+			t.Errorf("%s\n got %s\nwant %s", c.title, strings.Join(is, ", "), c.want)
+		}
+	}
+	if st := mustBuild(t, recipe("A domain controller,")); !st.watch.reads("/root/.vault-token") || !st.watch.reads("/etc/shadow") {
+		t.Error("the watch list of the recipe for a domain controller")
 	}
 }
 
@@ -751,14 +828,14 @@ func TestMemberNames(t *testing.T) {
 
 // --check-config finds in the options what would stop a start.
 func TestCheckNumbers(t *testing.T) {
-	if err := checkNumbers("process, network", 8, 0, 200, 0, 0, 25); err != nil {
+	if err := checkNumbers("process, network", 8, 0, 200, 0, 0, 25, 0, 0, time.Minute); err != nil {
 		t.Error(err)
 	}
 	for _, c := range []struct {
 		m                                string
 		ring, wake, rate, burst, seen, r int
 	}{{"proces", 8, 0, 0, 0, 0, 0}, {"", 3, 0, 0, 0, 0, 0}, {"", 2048, 0, 0, 0, 0, 0}, {"", 8, -1, 0, 0, 0, 0}, {"", 8, 0, 1 << 30, 0, 0, 0}, {"", 8, 0, 0, 0, 86401, 0}, {"", 8, 0, 0, 0, 0, 91}} {
-		if checkNumbers(c.m, c.ring, c.wake, c.rate, c.burst, c.seen, c.r) == nil {
+		if checkNumbers(c.m, c.ring, c.wake, c.rate, c.burst, c.seen, c.r, 0, 0, time.Minute) == nil {
 			t.Errorf("%+v was accepted", c)
 		}
 	}

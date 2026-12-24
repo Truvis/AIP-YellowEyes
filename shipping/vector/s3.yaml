@@ -1,0 +1,36 @@
+#: title    Amazon S3, and stores that speak its protocol: MinIO, Cloudflare R2, Wasabi, Ceph
+#: setting  S3_BUCKET                 name of the bucket
+#: setting  S3_REGION=us-east-1       its region
+#: setting  S3_PREFIX=yelloweye       objects are PREFIX/dt=2026-12-24/hour=18/HOST-<time>-<id>.json.gz
+#: setting  S3_ENDPOINT?              for a store that is not Amazon's: https://minio.example.com:9000
+#: setting  S3_KMS_KEY_ID?            encrypt with this KMS key instead of the bucket's default
+#: setting  S3_BATCH_SECONDS=300      an object is written when it holds this many seconds
+#: setting  S3_BATCH_BYTES=10000000   or this many bytes, before compression
+#: secret   AWS_ACCESS_KEY_ID?        leave both out on AWS: the role of the instance is used
+#: secret   AWS_SECRET_ACCESS_KEY?
+#: file     TLS_CA_FILE?              certificate authority, for a store with a certificate of your own
+#: first    after S3_BATCH_SECONDS
+sinks:
+  s3:
+    type: aws_s3
+    inputs: [lines]
+    bucket: "@S3_BUCKET@"
+    region: "@S3_REGION@"
+    endpoint: "@S3_ENDPOINT@"
+    auth: {access_key_id: "@AWS_ACCESS_KEY_ID@", secret_access_key: "@AWS_SECRET_ACCESS_KEY@"}
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    # The date and the hour are the event's own, so that a query for one hour reads one directory.
+    key_prefix: "@S3_PREFIX@/dt=%Y-%m-%d/hour=%H/{{ host }}-"
+    filename_time_format: "%Y%m%dT%H%M%SZ"
+    filename_append_uuid: true
+    filename_extension: json.gz
+    compression: gzip
+    content_type: application/x-ndjson
+    server_side_encryption: "@S3_KMS_KEY_ID:+aws:kms@"
+    ssekms_key_id: "@S3_KMS_KEY_ID@"
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    batch: {timeout_secs: @S3_BATCH_SECONDS@, max_bytes: @S3_BATCH_BYTES@}
+    # Whatever S3 objects to is about the bucket or the keys, never about an event: try again until it is put right.
+    retry_strategy: {type: all}
+    acknowledgements: {enabled: true}

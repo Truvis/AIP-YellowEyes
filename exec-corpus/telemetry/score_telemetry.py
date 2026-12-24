@@ -230,7 +230,7 @@ def near_miss(events, x):
 # those, silence is MODULE OFF and any event is a FAIL: the sensor said it could not see them.
 # The second return value, explained, holds the SensorDropped notices some expectation asked
 # for, so that main() can tell them from notices nobody provoked.
-def score_expectations(expect, events, off=frozenset(), proc_rung=False, no_audit=False):
+def score_expectations(expect, events, off=frozenset(), proc_rung=False, no_audit=False, hooked=False):
     rows = []
     index = collections.defaultdict(list)       # (ActionType, acting pid) -> events
     for e in events:
@@ -242,6 +242,8 @@ def score_expectations(expect, events, off=frozenset(), proc_rung=False, no_audi
         if x["ActionType"] == "SensorDropped":
             explained.update(id(e) for e in hits)
         kind, count, is_off = x["kind"], x.get("count", 1), kind_of(x["ActionType"], x["match"].get("Protocol")) in off or no_audit and x["act"] == "logon_audit" and MODULE_OF.get(x["ActionType"]) == "logon"
+        if kind == "hooked":        # auditing is off on this host: expected from a sensor whose program reads the messages, and from no other
+            kind, is_off = "expect", is_off or not hooked
         if kind == "skip":
             res = "SKIPPED"
         elif is_off and kind != "forbid":
@@ -390,7 +392,7 @@ def main():
     for x in expect:
         if no_audit and x["act"] == "logon_session" and x["ActionType"] == "LogonSuccess":
             x["ActionType"] = "LoginUidSet"     # and a number does not tell that it was root who opened the session
-    rows, explained = score_expectations(expect, events, off, proc_rung, no_audit)
+    rows, explained = score_expectations(expect, events, off, proc_rung, no_audit, hello.get("audit") == "program")
     tally = collections.Counter(r["result"] for r in rows)
     checks = []   # (name, status, detail)
 
@@ -478,9 +480,13 @@ def main():
     # types have no such program. ProcessExited is left out as well: it is about the process
     # itself, and an exit of a process the sensor never saw start is written with ids only.
     acting = [e for e in events if e.get("ActionType") not in ("SensorHeartbeat", "SensorDropped", "ProcessExited")]
-    no_actor = [e for e in acting if not e.get("InitiatingProcessFileName")]
+    # The fallback for kernels without BPF looks a process up in /proc after it was told of it. One that was gone by
+    # then has no program and no parent, and its event says so.
+    late = [e for e in acting if not e.get("InitiatingProcessFileName") and e["_af"].get("Source") == "procfs" and e["_af"].get("ImageUnavailable")]
+    no_actor = [e for e in acting if not e.get("InitiatingProcessFileName") and e not in late]
     check("every event names the acting process", not no_actor,
-          f"{len(acting) - len(no_actor)} of {len(acting)} carry InitiatingProcessFileName"
+          f"{len(acting) - len(no_actor) - len(late)} of {len(acting)} carry InitiatingProcessFileName"
+          + (f"; {len(late)} of the fallback say that the process was gone before it could be looked up" if late else "")
           + (f"; first without: {no_actor[0].get('ActionType')} pid {actor(no_actor[0])}" if no_actor else ""))
     # A path has to be absolute, unless the sensor says itself that it could not complete it:
     # PathTruncated (longer than a record holds) or PathUnresolved (a relative path and nothing to

@@ -39,13 +39,13 @@ struct vfsmount { struct dentry *mnt_root; struct super_block *mnt_sb; };
 struct file_system_type { const char *name; };
 /* A struct mount contains its struct vfsmount (the member mnt). The program gets from the one
  * to the other with the offset of that member. */
-struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; };
+struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; const char *mnt_devname; };
 struct path { struct vfsmount *mnt; struct dentry *dentry; };
 /* An open file: where it is (f_path), what it is (f_inode), how it was opened (f_flags), whether
  * this open created it (FMODE_CREATED in f_mode), and private_data, which is the struct socket
- * of a socket and the struct bpf_prog of a loaded program. */
+ * of a socket and the struct bpf_prog of a loaded program. f_cred: who opened it. */
 struct file { struct path f_path; struct inode *f_inode; unsigned int f_mode; unsigned int f_flags;
-              void *private_data; };
+              void *private_data; const struct cred *f_cred; };
 /* A process's table of open files: fd[n] is the file at descriptor n, for n below max_fds. */
 struct fdtable { unsigned int max_fds; struct file **fd; };
 struct files_struct { struct fdtable *fdt; };
@@ -53,9 +53,11 @@ struct files_struct { struct fdtable *fdt; };
 struct fs_struct { struct path root; struct path pwd; };
 /* An address space: where the argument strings are, and the executable it was made from. */
 struct mm_struct { unsigned long arg_start; unsigned long arg_end; struct file *exe_file; };
-/* The user and group ids of a task. */
+/* The user and group ids of a task, and what it may do: one bit for each capability. The type has
+ * had 64 bits in two shapes (two halves until Linux 6.2), which are the same bytes. */
+typedef struct { __u64 val; } ye_caps_t;
 struct cred { kuid_t uid; kgid_t gid; kuid_t suid; kgid_t sgid; kuid_t euid; kgid_t egid;
-              kuid_t fsuid; kgid_t fsgid; struct user_namespace *user_ns; };
+              kuid_t fsuid; kgid_t fsgid; ye_caps_t cap_effective; struct user_namespace *user_ns; };
 /* level is 0 for the user namespace the host was started with, and for a process id that exists
  * in the first PID namespace only. */
 struct user_namespace { int level; };
@@ -104,8 +106,13 @@ struct linux_binprm { struct file *file; const char *filename; const char *inter
 struct sock_common { __be32 skc_daddr; __be32 skc_rcv_saddr; __be16 skc_dport; __u16 skc_num;
                      unsigned short skc_family; volatile unsigned char skc_state;
                      struct in6_addr skc_v6_daddr; struct in6_addr skc_v6_rcv_saddr; };
-struct sock { struct sock_common __sk_common; __u16 sk_protocol; __u16 sk_type; int sk_err; unsigned char sk_userlocks : 4; };
-struct socket { struct sock *sk; };
+struct socket;
+struct sock { struct sock_common __sk_common; __u16 sk_protocol; __u16 sk_type; int sk_err; unsigned char sk_userlocks : 4; struct socket *sk_socket; };
+struct socket { struct sock *sk; struct file *file; };
+/* A netlink message on its way: data points to its struct nlmsghdr, cb holds a struct
+ * netlink_skb_parms, whose sk is the socket it was sent from. */
+struct sk_buff { unsigned int len; unsigned char *data; char cb[48]; };
+struct netlink_skb_parms { struct sock *sk; };
 /* What udp_sendmsg is asked to send. msg_name: the destination, copied into kernel memory, or
  * NULL on a connected socket. msg_iter: where the data is. An iterator is a list of buffers
  * (iov, called __iov since Linux 6.4) or, since 6.0, one buffer (ubuf); iter_type says which. The

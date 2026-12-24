@@ -1,0 +1,7 @@
+# Where the events come from: sensors that send syslog to this host (yelloweyed --syslog tcp:HOST:PORT).
+sources:
+  yelloweye:
+    type: syslog
+    mode: @RECEIVE_MODE@
+    address: "@RECEIVE_ADDRESS@"
+    max_length: 1048576

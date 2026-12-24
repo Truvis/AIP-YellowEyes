@@ -1,0 +1,13 @@
+#: title    A directory: an NFS or SMB share, or a staging place another tool collects from
+#: setting  FILE_DIR                 the directory; the account yelloweye-ship has to be able to write there
+#: first    at once
+sinks:
+  file:
+    type: file
+    inputs: [lines]
+    path: "@FILE_DIR@/dt=%Y-%m-%d/hour=%H/{{ host }}.json"
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    # A file is closed when it has been quiet for ten minutes.
+    idle_timeout_secs: 600
+    acknowledgements: {enabled: true}

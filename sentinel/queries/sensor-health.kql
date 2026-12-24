@@ -7,6 +7,9 @@
 // the hosts a detection on one event type is blind on:
 //   | where ActionsMissing has "FileCreated"
 // Sensors older than ref-0.4.0 do not send these fields; for them the columns are empty.
+// ActionsNeedAuditing (ref-0.7.0) names what arrives only while auditing is switched on on the
+// host, because its kernel cannot run the program that does without. The sensor cannot ask whether
+// it is on, so Attention mentions it until the first message has come.
 LinuxSensorEvents_CL
 | where TimeGenerated > ago(1h)
 | where ActionType == "SensorHeartbeat"
@@ -25,14 +28,15 @@ LinuxSensorEvents_CL
          SelfChecksFailed = tolong(h.SelfChecksFailed),
          RingUsedPct = round(100.0 * tolong(h.RingHighWater) / tolong(h.RingBytes), 1),
          ModulesMissing = tostring(h.ModulesMissing), ProgramsMissing = tostring(h.ProgramsMissing),
-         ActionsMissing = tostring(h.ActionsMissing),
+         ActionsMissing = tostring(h.ActionsMissing), ActionsNeedAuditing = tostring(h.ActionsNeedAuditing),
          Snapshot = iff(isnotempty(tostring(h.Snapshot)), tostring(h.Snapshot), tostring(h.Kern.snapshot)),
          PidNamespace = tostring(h.PidNamespace), ProcLookups = tostring(h.ProcLookups),
          LogBroken = tolong(h.LogBroken), LogLinesDropped = tolong(h.LogLinesDropped)
 // Attention: one phrase for every condition that holds, joined with semicolons.
 | extend Attention = strcat_array(array_concat(
         iff(Unaccounted > 0, dynamic(["ring buffer read by another process"]), dynamic([])),
-        iff(isnotempty(ProgramsMissing), pack_array(strcat("runs degraded, cannot send: ", iff(isempty(ActionsMissing), "(all event types still arrive)", ActionsMissing))), dynamic([])),
+        iff(isnotempty(ProgramsMissing) and (isnotempty(ActionsMissing) or isempty(ActionsNeedAuditing)), pack_array(strcat("runs degraded, cannot send: ", iff(isempty(ActionsMissing), "(all event types still arrive)", ActionsMissing))), dynamic([])),
+        iff(isnotempty(ActionsNeedAuditing) and tolong(h.AuditMessages) == 0, pack_array(strcat("nothing from the audit system yet; if auditing is off on the host, these cannot arrive: ", ActionsNeedAuditing)), dynamic([])),
         iff(Snapshot == "unavailable", dynamic(["no startup snapshot: older processes are unknown"]), dynamic([])),
         iff(PidNamespace == "own" and ProcLookups == "off", dynamic(["runs in a PID namespace of its own: programs of the host that were already running have no name or history"]), dynamic([])),
         iff(LogBroken > 0, dynamic(["its own log is not being written: restart the service to reconnect it"]), dynamic([])),
@@ -44,7 +48,7 @@ LinuxSensorEvents_CL
         iff(RingUsedPct >= 50, dynamic(["ring buffer over half full at peak"]), dynamic([]))), "; ")
 | project DeviceName, LastHeartbeat = TimeGenerated, SensorVersion, UptimeSec = tolong(h.UptimeSec),
           Modules = tostring(h.Modules), Written = tolong(h.Written), Attention,
-          ModulesMissing, ProgramsMissing, ActionsMissing,
+          ModulesMissing, ProgramsMissing, ActionsMissing, ActionsNeedAuditing,
           KernelDropped, RateLimited, Unaccounted, DecodeErrors, OutputErrors, RecursionMisses,
           SyscallsSkipped, ObjectMismatches, RingUsedPct, SelfCheck, SelfChecksFailed,
           Uid = tolong(h.Uid), Snapshot, PidNamespace, ProcLookups, LogBroken, LogLinesDropped,

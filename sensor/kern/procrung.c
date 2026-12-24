@@ -493,8 +493,20 @@ static void on_event(const struct proc_event *e, __u64 shift)
     case PROC_EVENT_UID:
     case PROC_EVENT_GID: {
         int pid = e->event_data.id.process_tgid;
-        if (read_ids(pid, &ids))
+        int gone = read_ids(pid, &ids);
+        /* The message has the real and the effective id, /proc has all of them, but as they are now: the
+         * process may have changed them again, or be gone. Then what is not known is -1, and yelloweyed
+         * goes by what it knew. A thread can have ids of its own, and /proc/PID has the first one's. */
+        if (e->event_data.id.process_pid == pid) {
+            __u32 *own = e->what == PROC_EVENT_GID ? &ids.c.gid : &ids.c.uid;        /* [0] real, [4] effective, [6] file system */
+            if (gone)
+                memset(&ids.c, 0xff, sizeof(ids.c));
+            own[0] = e->event_data.id.r.ruid;
+            if (own[4] != e->event_data.id.e.euid)
+                own[4] = own[6] = e->event_data.id.e.euid;
+        } else if (gone) {
             return;
+        }
         begin(YE_K_CRED, 0, ts, pid, e->event_data.id.process_pid, start_of(pid), ids.c.uid);
         put(YE_F_CREDS, &ids.c, sizeof(ids.c));
         finish(YE_K_CRED);
@@ -598,10 +610,10 @@ int proc_run(const struct proc_opts *o)
     plain(mach, sizeof(mach), un.machine);
     plain(reason, sizeof(reason), o->reason);
     int n = snprintf(hello, sizeof(hello),
-                     "{\"kern\":\"%s\",\"abi\":%d,\"release\":\"%s\",\"machine\":\"%s\",\"rung\":\"proc\",\"variant\":\"none\",\"kinds\":%llu,\"modules\":%d,\"active\":\"process%s%s\","
+                     "{\"kern\":\"%s\",\"abi\":%d,\"release\":\"%s\",\"machine\":\"%s\",\"rung\":\"proc\",\"variant\":\"none\",\"kinds\":%llu,\"modules\":%d,\"active\":\"process%s%s\",\"audit\":\"%s\","
                      "\"programs\":[],\"skipped\":{},\"missing\":{\"bpf\":\"%.200s\"%s%.120s%s},\"snapshot\":\"%s\",\"ring_bytes\":%u,\"uid\":%u}",
                      o->version, YE_ABI_VERSION, rel, mach, 1ULL << YE_K_EXEC | 1ULL << YE_K_FORK | 1ULL << YE_K_EXIT | 1ULL << YE_K_CRED, o->mods,
-                     o->mods & M_KERNEL ? ",kernel" : "", o->mods & M_LOGON ? ",logon" : "", reason,
+                     o->mods & M_KERNEL ? ",kernel" : "", o->mods & M_LOGON ? ",logon" : "", (o->mods & M_LOGON) && o->audit_fd >= 0 ? "messages" : "none", reason,
                      (o->mods & M_LOGON) && o->audit_fd < 0 ? ",\"audit\":\"" : "", (o->mods & M_LOGON) && o->audit_fd < 0 ? o->logon : "",
                      (o->mods & M_LOGON) && o->audit_fd < 0 ? "\"" : "", o->snapshot ? "full" : "none", 16U << 20, (unsigned)geteuid());
     if (n < 0 || (size_t)n >= sizeof(hello))

@@ -82,7 +82,7 @@
 /* The version of this binary: --version prints it and the hello message carries it ("kern").
  * It is the loader's own number. The number the two sides have to agree on is another one,
  * YE_ABI_VERSION in ye_abi.h, which every record carries and the daemon checks per record. */
-#define YE_KERN_VERSION "0.4.0"
+#define YE_KERN_VERSION "0.5.0"
 
 /* State of the process. stop is set by the signal handler and read by the main loop, hence its
  * type. obuf collects frames between writes, so that a batch of records costs one write(2).
@@ -257,9 +257,33 @@ void out_frame(__u32 type, const void *data, size_t len)
     olen += sizeof(h) + len;
 }
 
+/* An audit message that ye_audit read on its way into the kernel, as the kernel would have passed it
+ * on: "audit(time:serial): pid= uid= auid= ses= msg='...'", with 0 for the serial number it never
+ * got. The text is the sender's; it is not looked at here, only freed of what is behind its end. */
+static void on_audit(const struct ye_rec_audit *r, size_t len)
+{
+    static char out[4 + 160 + YE_AUDIT_TEXT];
+    size_t n = r->len, head = offsetof(struct ye_rec_audit, text);
+    struct timespec real, boot;
+
+    if (len < head || n > YE_AUDIT_TEXT || n > len - head || clock_gettime(CLOCK_REALTIME, &real) || clock_gettime(CLOCK_BOOTTIME, &boot))
+        return;
+    while (n && (!r->text[n - 1] || r->text[n - 1] == '\n'))
+        n--;
+    long long ms = (real.tv_sec - boot.tv_sec) * 1000LL + (real.tv_nsec - boot.tv_nsec) / 1000000 + (long long)(r->h.ts / 1000000);
+    memcpy(out, &r->type, 4);
+    int l = snprintf(out + 4, 158, "audit(%lld.%03lld:0): pid=%u uid=%u auid=%u ses=%u msg='", ms / 1000, ms % 1000, r->h.tgid, r->h.uid, r->loginuid, r->sessionid);
+    if (l <= 0 || l >= 158)
+        return;
+    memcpy(out + 4 + l, r->text, n);
+    out[4 + l + n] = '\'';
+    out_frame(YE_FR_AUDIT, out, 4 + (size_t)l + n + 1);
+}
+
 /* libbpf calls this for every record it takes out of the ring (ring_buffer__consume). The record
  * is counted by kind, for the comparison in emit_stats(), and framed as it is. The kind is the
- * only byte of a record this process ever looks at. Returning 0 tells libbpf to go on. */
+ * only byte of a record this process ever looks at, except for the audit messages (on_audit).
+ * Returning 0 tells libbpf to go on. */
 static int on_record(void *ctx, void *data, size_t len)
 {
     (void)ctx;
@@ -267,6 +291,10 @@ static int on_record(void *ctx, void *data, size_t len)
         __u8 kind = ((const struct ye_hdr *)data)->kind;
         if (kind < YE_K_MAX)
             received[kind]++;
+        if (kind == YE_K_AUDIT) {
+            on_audit(data, len);
+            return 0;
+        }
     }
     out_frame(YE_FR_EVENT, data, len);
     return 0;
@@ -408,7 +436,7 @@ static const struct sc NATIVE[] = {
 #endif
     { SYS_accept4, YE_SC_ACCEPT, M_NETWORK },
     { SYS_bind, YE_SC_BIND, M_NETWORK },
-    { SYS_socket, YE_SC_RAWSOCK, M_NETWORK },
+    { SYS_socket, YE_SC_RAWSOCK, M_KERNEL },
     { SYS_mount, YE_SC_MOUNT, M_KERNEL },
     { 429 /* move_mount */, YE_SC_MOVE_MOUNT, M_KERNEL },
     { SYS_umount2, YE_SC_UMOUNT, M_KERNEL },
@@ -449,7 +477,7 @@ static const struct sc COMPAT[] = {
     { 213, YE_SC_SETID, M_KERNEL }, { 214, YE_SC_SETID, M_KERNEL }, { 203, YE_SC_SETID, M_KERNEL }, { 204, YE_SC_SETID, M_KERNEL },
     { 208, YE_SC_SETID, M_KERNEL }, { 210, YE_SC_SETID, M_KERNEL }, { 138, YE_SC_SETFSID, M_KERNEL }, { 139, YE_SC_SETFSID, M_KERNEL },
     { 215, YE_SC_SETFSID, M_KERNEL }, { 216, YE_SC_SETFSID, M_KERNEL }, { 364, YE_SC_ACCEPT, M_NETWORK }, { 361, YE_SC_BIND, M_NETWORK },
-    { 102, YE_SC_SOCKETCALL, M_NETWORK }, { 359, YE_SC_RAWSOCK, M_NETWORK }, { 21, YE_SC_MOUNT, M_KERNEL }, { 429, YE_SC_MOVE_MOUNT, M_KERNEL },
+    { 102, YE_SC_SOCKETCALL, M_NETWORK | M_KERNEL }, { 359, YE_SC_RAWSOCK, M_KERNEL }, { 21, YE_SC_MOUNT, M_KERNEL }, { 429, YE_SC_MOVE_MOUNT, M_KERNEL },
     { 22, YE_SC_UMOUNT, M_KERNEL }, { 52, YE_SC_UMOUNT, M_KERNEL }, { 346, YE_SC_SETNS, M_KERNEL }, { 310, YE_SC_UNSHARE, M_KERNEL },
     { 25, YE_SC_SETTIME, M_KERNEL }, { 79, YE_SC_SETTIME, M_KERNEL }, { 264, YE_SC_SETTIME, M_KERNEL }, { 404, YE_SC_SETTIME, M_KERNEL },
     { 74, YE_SC_SETHOSTNAME, M_KERNEL }, { 283, YE_SC_KEXEC, M_KERNEL }, { 425, YE_SC_URING, M_KERNEL }, { 129, YE_SC_DELMOD, M_KERNEL },
@@ -471,7 +499,7 @@ static const struct sc COMPAT[] = {
     { 213, YE_SC_SETID, M_KERNEL }, { 214, YE_SC_SETID, M_KERNEL }, { 203, YE_SC_SETID, M_KERNEL }, { 204, YE_SC_SETID, M_KERNEL },
     { 208, YE_SC_SETID, M_KERNEL }, { 210, YE_SC_SETID, M_KERNEL }, { 138, YE_SC_SETFSID, M_KERNEL }, { 139, YE_SC_SETFSID, M_KERNEL },
     { 215, YE_SC_SETFSID, M_KERNEL }, { 216, YE_SC_SETFSID, M_KERNEL }, { 285, YE_SC_ACCEPT, M_NETWORK }, { 366, YE_SC_ACCEPT, M_NETWORK },
-    { 282, YE_SC_BIND, M_NETWORK }, { 281, YE_SC_RAWSOCK, M_NETWORK }, { 21, YE_SC_MOUNT, M_KERNEL }, { 429, YE_SC_MOVE_MOUNT, M_KERNEL },
+    { 282, YE_SC_BIND, M_NETWORK }, { 281, YE_SC_RAWSOCK, M_KERNEL }, { 21, YE_SC_MOUNT, M_KERNEL }, { 429, YE_SC_MOVE_MOUNT, M_KERNEL },
     { 52, YE_SC_UMOUNT, M_KERNEL }, { 375, YE_SC_SETNS, M_KERNEL }, { 337, YE_SC_UNSHARE, M_KERNEL }, { 79, YE_SC_SETTIME, M_KERNEL },
     { 262, YE_SC_SETTIME, M_KERNEL }, { 404, YE_SC_SETTIME, M_KERNEL }, { 74, YE_SC_SETHOSTNAME, M_KERNEL }, { 347, YE_SC_KEXEC, M_KERNEL },
     { 401, YE_SC_KEXEC, M_KERNEL }, { 425, YE_SC_URING, M_KERNEL }, { 129, YE_SC_DELMOD, M_KERNEL }, { 377, YE_SC_VMWRITE, M_KERNEL },
@@ -694,12 +722,12 @@ int faccessat(int dirfd, const char *path, int mode, int flags)
  * PROGS ties each bit to the program's name in the object and to what a person loses without
  * it. Its order is the order of every report and the index into the reasons in struct plan. */
 enum { P_EXEC = 1, P_FORK = 2, P_EXIT = 4, P_SYS_EXIT = 8, P_SYS_ENTER = 16, P_TCP = 32, P_KMOD = 64, P_SNAP = 128, P_SNAP_LITE = 256,
-       P_UDP4 = 512, P_UDP6 = 1024, P_CREATE = 2048, P_CREATE_N = 4096 };
+       P_UDP4 = 512, P_UDP6 = 1024, P_CREATE = 2048, P_CREATE_N = 4096, P_AUDIT = 8192 };
 #define P_CORE (P_EXEC | P_FORK | P_EXIT)
 /* old: the name of the variant for kernels that cannot run the first, for the programs that have
  * one, and when: the switch that selects it. compat_sys is for kernels before 5.11, udp_kprobe for
  * kernels that cannot attach to the entry of a function. Reports use the first name for both. */
-static int udp_kprobe, force_kprobe = -1;     /* force_kprobe: the test switch --udp-variant */
+static int udp_kprobe, audit_kprobe, force_kprobe = -1;     /* force_kprobe: the test switch --udp-variant */
 static const struct { const char *name; const char *old; const int *when; unsigned bit; const char *what; } PROGS[] = {
     { "ye_exec", NULL, NULL, P_EXEC, "process start" },
     { "ye_fork", NULL, NULL, P_FORK, "fork" },
@@ -712,6 +740,7 @@ static const struct { const char *name; const char *old; const int *when; unsign
     { "ye_udp4", "ye_udp4_k", &udp_kprobe, P_UDP4, "UDP flows and DNS queries over IPv4" },
     { "ye_udp6", "ye_udp6_k", &udp_kprobe, P_UDP6, "UDP flows and DNS queries over IPv6" },
     { "ye_kmod", NULL, NULL, P_KMOD, "kernel module loads" },
+    { "ye_audit", "ye_audit_k", &audit_kprobe, P_AUDIT, "logons and changes of accounts, whether auditing is switched on or not" },
     { "ye_snap", NULL, NULL, P_SNAP, "startup snapshot with command lines" },
     { "ye_snap_lite", NULL, NULL, P_SNAP_LITE, "startup snapshot without command lines" },
 };
@@ -795,11 +824,12 @@ static int prog_index(unsigned bit)
  *                 with other arguments (see tp_args)
  *   regs          the saved registers are laid out as the syscall programs of this build read them
  *   udp4, udp6    the kernel functions the UDP programs sit on (udp4: its id in the type information)
+ *   audit         the one ye_audit sits on, also as an id; 0: not listed, which leaves the kprobe
  *   no_preempt    the functions with which a program can switch preemption off (Linux 6.10) */
 struct feat {
     int btf, funcs;
     int ringbuf, boot_ns, task_btf, task_storage, copy_user_task, iter_task;
-    int tp_exec, tp_fork, tp_exit, tp_sys_enter, tp_sys_exit, tp_inet, tp_kmod, regs, udp4, udp6, no_preempt;
+    int tp_exec, tp_fork, tp_exit, tp_sys_enter, tp_sys_exit, tp_inet, tp_kmod, regs, udp4, udp6, audit, no_preempt;
 };
 
 /* Whether the type information has an entry of this name and kind. Id 0 is "void" and a negative
@@ -903,6 +933,8 @@ static void features(const struct btf *b, struct feat *f)
     f->tp_kmod = TP("module_load", "module");
     f->udp4 = btf__find_by_name_kind(b, "udp_sendmsg", BTF_KIND_FUNC);
     f->udp4 = f->udp4 > 0 ? f->udp4 : 0;
+    f->audit = btf__find_by_name_kind(b, "audit_receive", BTF_KIND_FUNC);
+    f->audit = f->audit > 0 ? f->audit : 0;
     f->udp6 = has(b, "udpv6_sendmsg", BTF_KIND_FUNC);
     f->no_preempt = has(b, "bpf_preempt_disable", BTF_KIND_FUNC) && has(b, "bpf_preempt_enable", BTF_KIND_FUNC);
     /* The syscall programs take the syscall number and the arguments from the saved registers and
@@ -1425,6 +1457,7 @@ static unsigned wanted(int mods, int verify_entry)
     if (mods & M_NETWORK) w |= P_TCP;
     if ((mods & M_NETWORK) && (cfg.kinds & (1ULL << YE_K_UDP | 1ULL << YE_K_DNS))) w |= P_UDP4 | P_UDP6;
     if (mods & M_KERNEL) w |= P_KMOD;
+    if (mods & M_LOGON) w |= P_AUDIT;
     return w;
 }
 
@@ -1446,6 +1479,23 @@ static int fentry_attaches(int btf_id)
         close(link);
     close(prog);
     return !(e == 524 /* ENOTSUPP, which user space has no name for */ || e == EOPNOTSUPP);
+}
+
+/* Which kind of program sits on the kernel's functions: function entries where this kernel takes
+ * them, kprobes elsewhere. The test switch --udp-variant decides instead when it was given. */
+static void pick_hooks(const struct feat *f, int mods)
+{
+    if (force_kprobe >= 0)
+        return;
+    udp_kprobe = f->udp4 && (mods & M_NETWORK) && !fentry_attaches(f->udp4);
+    audit_kprobe = !f->audit || ((mods & M_LOGON) && !fentry_attaches(f->audit));
+}
+
+/* Whether a set of programs has a kprobe among them. An account other than root needs more than the
+ * sensor's capabilities for one on Debian and Ubuntu (kernel.perf_event_paranoid above 2). */
+static int has_kprobe(unsigned set)
+{
+    return (set & (P_CREATE | P_CREATE_N)) || (udp_kprobe && (set & (P_UDP4 | P_UDP6))) || (audit_kprobe && (set & P_AUDIT));
 }
 
 /* What has to be chosen before the first load: which variant of the syscall programs (compat_sys),
@@ -1589,8 +1639,8 @@ static int check(int mods, int verify_entry, int json, const char *btf_file, uns
     btf__free(b);
     memset(&pl, 0, sizeof(pl));
     pick_variants(&f, btf_file ? "" : un.release, btf_file ? "" : un.version);
-    if (!btf_file && force_kprobe < 0 && f.udp4)
-        udp_kprobe = !fentry_attaches(f.udp4);
+    if (!btf_file)
+        pick_hooks(&f, mods);
     /* --check reports on both snapshot programs, whichever of them a run would pick. */
     pl.want = wanted(mods, verify_entry) | P_SNAP | P_SNAP_LITE;
     unsigned every = 0;
@@ -1703,8 +1753,8 @@ static int check(int mods, int verify_entry, int json, const char *btf_file, uns
                 printf("%s\"%s\"", n++ ? "," : "", PROGS[i].name);
         if (logon && audit_fd < 0)
             printf("%s\"audit\"", n++ ? "," : "");
-        printf("],\"syscall_variant\":\"%s\",\"snapshot\":\"%s\",\"modules_asked\":%d,\"modules_active\":\"%s\",\"relocations\":%d,\"relocations_unresolved\":[%s],"
-               "\"result\":\"%s\",\"hint\":\"%s\",\"exit\":%d}\n", compat_sys ? "older" : "current", snap, mods, act, relo.total, relo.list, result, hint, code);
+        printf("],\"kprobes\":%s,\"syscall_variant\":\"%s\",\"snapshot\":\"%s\",\"modules_asked\":%d,\"modules_active\":\"%s\",\"relocations\":%d,\"relocations_unresolved\":[%s],"
+               "\"result\":\"%s\",\"hint\":\"%s\",\"exit\":%d}\n", has_kprobe(run & pl.want) ? "true" : "false", compat_sys ? "older" : "current", snap, mods, act, relo.total, relo.list, result, hint, code);
         return code;
     }
     /* The same as a table for a person. The second column is the verdict for the line: ok; MISSING
@@ -1913,6 +1963,7 @@ static int self_test(void)
     EXPECT(cfg.flags == YE_CFG_TWICE_UDP && twice() == UDP && obj_bit("ye_udp6_t") == P_UDP6 && !obj_bit("ye_exec_t"), "a preemptible kernel before 7.0: second copies of the UDP programs alone");
     udp_kprobe = 1;
     EXPECT(!twice() && !obj_bit("ye_udp4_t") && obj_bit("ye_udp4_k") == P_UDP4 && !obj_bit("ye_udp4"), "kprobes instead of function entries: no second copies, and the other variant");
+    EXPECT(has_kprobe(P_UDP4 | P_EXEC) && !has_kprobe(P_AUDIT | P_EXEC) && has_kprobe(P_CREATE), "which programs are kprobes");
     udp_kprobe = 0;
     cfg.flags = 0;
     pick_variants(&cur, "6.12.4", "#1 SMP");
@@ -1997,7 +2048,7 @@ static int self_test(void)
     EXPECT(wanted(ALL, 0) == (P_CORE | P_SYS_EXIT | P_TCP | UDP | P_KMOD), "all modules: every program but entry verification");
     EXPECT(wanted(ALL, 1) == (P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP | UDP | P_KMOD), "--verify-entry adds its program");
     EXPECT(wanted(M_PROCESS, 1) == P_CORE, "the process module alone needs the three process programs");
-    EXPECT(wanted(M_PROCESS | M_LOGON, 1) == P_CORE, "the logon module needs no program");
+    EXPECT(wanted(M_PROCESS | M_LOGON, 1) == (P_CORE | P_AUDIT), "the logon module needs the program that reads what is sent to the audit system");
     cfg.kinds = ~(1ULL << YE_K_UDP | 1ULL << YE_K_DNS);
     EXPECT(wanted(M_PROCESS | M_NETWORK, 0) == (P_CORE | P_SYS_EXIT | P_TCP), "no UDP event wanted: the UDP programs are not loaded");
     cfg.kinds = ~0ULL;
@@ -2172,7 +2223,7 @@ int main(int argc, char **argv)
         }
         case 'f': fallback = 1; break;
         case 'Y': force_old = !strcmp(optarg, "older"); break;  /* tests: the variant for kernels before 5.11 */
-        case 'U': udp_kprobe = force_kprobe = !strcmp(optarg, "kprobe"); break;  /* tests: which kind of program sits on the UDP functions */
+        case 'U': udp_kprobe = audit_kprobe = force_kprobe = !strcmp(optarg, "kprobe"); break;  /* tests: which kind of program sits on the UDP functions */
         case 'G': force_guard = !strcmp(optarg, "on"); break;   /* tests: preemption off while a program works, or not */
         case 'T': { /* tests: behave as if these programs could not be loaded */
             char *copy = strdup(optarg), *save = NULL;
@@ -2213,6 +2264,12 @@ int main(int argc, char **argv)
     /* With 0 the wait below would return at once, in a loop. */
     if (poll_ms < 1)
         poll_ms = 1;
+
+    /* Of socketcall(2) the kernel module wants one half and the network module the other. */
+    if (!(mods & M_NETWORK))
+        cfg.kinds &= ~(1ULL << YE_K_TCP_ACCEPT | 1ULL << YE_K_UDP_BIND);
+    if (!(mods & M_KERNEL))
+        cfg.kinds &= ~(1ULL << YE_K_SYSOP);
 
     /* From here on libbpf's messages go through print_fn(): kept for summarize(), printed with -v. */
     libbpf_set_print(print_fn);
@@ -2258,11 +2315,11 @@ int main(int argc, char **argv)
     struct utsname un;
     uname(&un);
     pick_variants(&f, un.release, un.version);
-    if (force_kprobe < 0 && f.udp4 && (mods & M_NETWORK))
-        udp_kprobe = !fentry_attaches(f.udp4);
+    pick_hooks(&f, mods);
 
-    /* The audit messages do not come from a program, and they are there on every kernel. Not being
-     * able to read them is a gap like a missing program: it is reported as "audit" among them. */
+    /* The kernel's own copies of the audit messages need no program and are there on every kernel, but
+     * only while auditing is switched on; ye_audit reads the messages before that question is asked.
+     * Having neither is a gap like a missing program: it is reported as "audit" among them. */
     char audit_why[160] = "";
     int audit_fd = -1;
     if (mods & M_LOGON)
@@ -2365,7 +2422,9 @@ int main(int argc, char **argv)
             char why[200];
             if ((bit & P_CORE) || resource_hint(e))
                 fatal(EX_FAIL, resource_hint(e), "cannot attach %s: %s", bpf_program__name(p), strerror(e));
-            snprintf(why, sizeof(why), "cannot be attached: %s", e == 524 || e == EOPNOTSUPP ? "this kernel does not support it" : strerror(e));
+            snprintf(why, sizeof(why), "cannot be attached: %s", e == 524 || e == EOPNOTSUPP ? "this kernel does not support it" :
+                     e == EACCES && has_kprobe(bit) ? "this kernel lets nobody but root use kprobes (kernel.perf_event_paranoid above 2, or a kernel before 5.8)" :
+                     e == ENOENT && has_kprobe(bit) ? "this kernel has no such function, or no kprobes" : strerror(e));
             note(&pl, bit, why);
             pl.set &= ~bit;
             continue;
@@ -2377,6 +2436,16 @@ int main(int argc, char **argv)
         if (is_second(bpf_program__name(p)))
             continue;
         snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s\"%s\"", names[0] ? "," : "", PROGS[prog_index(bit)].name);
+    }
+
+    /* With ye_audit in place the messages of user space are taken from it, and the kernel's copies of
+     * the same ones are passed over: those with a time after this one. What was sent while the
+     * programs were being loaded is only in the socket, which has been open for longer. */
+    audit_from_program = (pl.set & P_AUDIT) != 0;
+    if (audit_from_program) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        audit_program_since = (unsigned long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
     }
 
     /* What was asked for and is not running, as members for the hello message ("missing": program
@@ -2406,7 +2475,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "ye-kern: the programs run without a guard against preemption: events can be lost while one is preempted\n");
         nmissing++;
     }
-    if ((mods & M_LOGON) && audit_fd < 0) {
+    if ((mods & M_LOGON) && audit_fd < 0 && !audit_from_program) {
         size_t l = strlen(missing);
         snprintf(missing + l, sizeof(missing) - l, "%s\"audit\":\"%.150s\"", l ? "," : "", audit_why);
         fprintf(stderr, "ye-kern: audit messages are not read (logons and accounts): %s\n", audit_why);
@@ -2488,9 +2557,9 @@ int main(int argc, char **argv)
     char hello[4096], lock[128];
     int hl = snprintf(hello, sizeof(hello),
                       "{\"kern\":\"" YE_KERN_VERSION "\",\"abi\":%d,\"release\":\"%s\",\"machine\":\"%s\",\"rung\":\"tracepoint\","
-                      "\"variant\":\"%s\",\"udp_hook\":\"%s\",\"preempt_guard\":%s,\"kinds\":%llu,\"seen_s\":%u,\"watch\":%d,\"modules\":%d,\"active\":\"%s\",\"programs\":[%s],\"skipped\":{%s},\"missing\":{%s},\"snapshot\":\"%s\",\"ring_bytes\":%u,\"wake_bytes\":%u,"
+                      "\"variant\":\"%s\",\"udp_hook\":\"%s\",\"audit\":\"%s\",\"preempt_guard\":%s,\"kinds\":%llu,\"seen_s\":%u,\"watch\":%d,\"modules\":%d,\"active\":\"%s\",\"programs\":[%s],\"skipped\":{%s},\"missing\":{%s},\"snapshot\":\"%s\",\"ring_bytes\":%u,\"wake_bytes\":%u,"
                       "\"rate\":%u,\"burst\":%u,\"file_limit\":%u,\"verify_entry\":%s,\"uid\":%u,\"lockdown\":\"%s\"}",
-                      YE_ABI_VERSION, rel, mach, compat_sys ? "older" : "current", udp_kprobe ? "kprobe" : "fentry", cfg.flags & YE_CFG_NOPREEMPT ? "true" : "false",
+                      YE_ABI_VERSION, rel, mach, compat_sys ? "older" : "current", udp_kprobe ? "kprobe" : "fentry", audit_from_program ? "program" : audit_fd >= 0 ? "messages" : "none", cfg.flags & YE_CFG_NOPREEMPT ? "true" : "false",
                       (unsigned long long)cfg.kinds, cfg.seen_s, nwatch, mods, act, names, skipped, missing,
                       snap_mode, ring_bytes, wake_bytes, rate, burst, cfg.file_limit,
                       verify_entry ? "true" : "false", (unsigned)geteuid(), read_lockdown(lock, sizeof(lock)));

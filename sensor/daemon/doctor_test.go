@@ -52,6 +52,9 @@ func fakeHost(t *testing.T, files map[string]string) doctorOpts {
 	}
 	for k, v := range files {
 		base[k] = v
+		if cmd := strings.Replace(k, "/comm", "/cmdline", 1); cmd != k && files[cmd] == "" {
+			base[cmd] = "/usr/local/libexec/yelloweye/" + v + "\x00--config\x00/etc/yelloweye/yelloweyed.json\x00"
+		}
 	}
 	for name, content := range base {
 		if content == "-" { // absent on this host
@@ -81,7 +84,8 @@ func fakeHost(t *testing.T, files map[string]string) doctorOpts {
 	}
 	return doctorOpts{root: root, release: "6.8.0-31-generic", euid: 0, capEff: 1<<capBPF | 1<<capPerfmon, kern: kern, outDir: out, nofile: 1024,
 		modules: "process,file,network,kernel", self: "/x/yelloweyed", json: true, live: false,
-		runKern: func(...string) ([]byte, int, error) { return []byte(kernReady), 0, nil }}
+		runKern:  func(...string) ([]byte, int, error) { return []byte(kernReady), 0, nil },
+		auditing: func() (bool, error) { t.Error("nobody asked for logons"); return false, nil }}
 }
 
 const kernReady = `{"kern":"0.4.0","abi":3,"release":"6.8.0","machine":"x86_64","lockdown":"integrity","btf":true,"loaded":true,"snapshot":"full",
@@ -242,7 +246,12 @@ func TestDoctorFindings(t *testing.T) {
 		{"container", nil, map[string]string{"/proc/1/cgroup": "0::/kubepods/besteffort/pod1"}, want{"container", "warn", "host", 3}},
 		{"bad syslog target", func(o *doctorOpts) { o.syslog = "pipe:/x" }, nil, want{"syslog target", "fail", "", 1}},
 		{"syslog target absent", func(o *doctorOpts) { o.syslog = "unixgram:/nonexistent/log" }, nil, want{"syslog target", "warn", "starts anyway", 3}},
-		{"sensor already running", nil, map[string]string{"/proc/4242/comm": "ye-kern"}, want{"running sensor", "info", "", 0}},
+		{"sensor already running", nil, map[string]string{"/proc/4242/comm": "ye-kern", "/proc/4242/status": "Name:\tye-kern\nPPid:\t1540\n"}, want{"running sensor", "info", "", 0}},
+		{"a sensor that is ending", nil, map[string]string{"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "\n"}, want{"running sensor", "", "", 0}},
+		{"a loader whose sensor has ended", nil, map[string]string{"/proc/4242/comm": "ye-kern", "/proc/4242/status": "Name:\tye-kern\nPPid:\t1\nPPid:\t0\n"}, want{"running sensor", "", "", 0}},
+		{"a loader whose parent's number begins with 1", nil, map[string]string{"/proc/4242/comm": "ye-kern", "/proc/4242/status": "PPid:\t15\n"}, want{"running sensor", "info", "", 0}},
+		{"another doctor", nil, map[string]string{"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "yelloweyed\x00--json\x00-doctor=true\x00"}, want{"running sensor", "", "", 0}},
+		{"a sensor with its events in a directory called check", nil, map[string]string{"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "yelloweyed\x00--out-dir\x00check\x00"}, want{"running sensor", "info", "", 0}},
 		{"descriptor limit too low", func(o *doctorOpts) { o.nofile = 20 }, nil, want{"open file limit", "warn", "ulimit -n", 3}},
 		{"descriptor limit as usual", func(o *doctorOpts) { o.nofile = 1024 }, nil, want{"open file limit", "", "", 0}},
 		{"no startup snapshot", func(o *doctorOpts) {
@@ -446,6 +455,104 @@ func TestDoctorTestsTheRunningSensor(t *testing.T) {
 }
 
 // The text form names every finding and its fix on lines a person can read.
+// A kernel without BPF where install.sh has set the service up with --fallback: the doctor has to
+// find that out by itself, from the running sensor or from the unit, and to judge the sensor by
+// what it can do there.
+func TestDoctorKnowsTheFallback(t *testing.T) {
+	const cannot = `{"kern":"0.5.0","abi":3,"release":"5.4.0","machine":"x86_64","btf":false,"loaded":false,"snapshot":"full","missing":["bpf"],"modules_active":"process,kernel,logon","result":"proc_only","hint":"","programs":{"ye_exec":{"ok":false,"reason":"the kernel has no BTF"}}}`
+	const dropIn = "/etc/systemd/system/yelloweyed.service.d/20-fallback.conf"
+	host := func(files map[string]string) doctorOpts {
+		files["/sys/kernel/btf/vmlinux"] = "-"
+		o := fakeHost(t, files)
+		o.modules, o.release = "process,file,network,kernel,logon", "5.4.0-216-generic"
+		o.runKern = func(...string) ([]byte, int, error) { return []byte(cannot), 12, nil }
+		o.auditing = func() (bool, error) { return false, nil }
+		return o
+	}
+	if by, code := diagnose(t, host(map[string]string{})); code != 1 || by["kernel BTF"].Status != "fail" || by["kernel programs"].Status != "fail" {
+		t.Errorf("nothing says --fallback: exit %d, %+v, %+v", code, by["kernel BTF"], by["kernel programs"])
+	}
+	for name, files := range map[string]map[string]string{
+		"the running sensor": {"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "/usr/local/libexec/yelloweye/yelloweyed\x00--config\x00x\x00--fallback\x00"},
+		"the unit":           {dropIn: "[Service]\nExecStart=\nExecStart=/x/yelloweyed --fallback\n"},
+	} {
+		by, code := diagnose(t, host(files))
+		if code != 3 || by["kernel BTF"].Status != "info" || by["kernel programs"].Status != "warn" {
+			t.Errorf("%s says --fallback: exit %d, %+v, %+v", name, code, by["kernel BTF"], by["kernel programs"])
+		}
+		if f := by["auditing"]; f.Status != "warn" || !strings.Contains(f.Fix, "audit=1") {
+			t.Errorf("auditing off, and no program that reads the messages: %+v", f)
+		}
+	}
+	// A sensor that runs with BPF is not judged by a drop-in that is left over.
+	if by, _ := diagnose(t, host(map[string]string{dropIn: "--fallback", "/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "yelloweyed\x00--config\x00x"})); by["kernel programs"].Status != "fail" {
+		t.Errorf("the running sensor has no --fallback: %+v", by["kernel programs"])
+	}
+	// What the running one says it lacks is not tested: with "bpf" that is all but the processes.
+	_, _, _, missing, ok := heartbeatFinding(map[string]any{"AdditionalFields": `{"ProgramsMissing":"audit,bpf"}`}, time.Now())
+	if !ok || missing("ye_exec") || !missing("ye_sys_exit") || !missing("ye_tcp_state") {
+		t.Error("without BPF only the process events are there")
+	}
+}
+
+func TestDoctorAuditing(t *testing.T) {
+	noGroup := strings.Replace(kernReady, `"result":"ready"`, `"missing":["audit"],"result":"degraded"`, 1)
+	if noGroup == kernReady {
+		t.Fatal("kernReady has another form")
+	}
+	ready := strings.Replace(kernReady, `"ye_exec":`, `"ye_audit":{"ok":true,"reason":""},"ye_exec":`, 1)
+	for _, c := range []struct {
+		modules, kern string
+		on            bool
+		err           error
+		want          string
+	}{
+		{"process,logon", ready, false, nil, ""},      // the program reads the messages, on or off
+		{"process", kernReady, false, nil, ""},        // no logons asked for
+		{"process,logon", kernReady, true, nil, "ok"}, // no such program: it depends on the host
+		{"process,logon", kernReady, false, nil, "warn"},
+		{"process,logon", kernReady, false, syscall.EPERM, "skip"},
+		{"process,logon", noGroup, true, nil, "warn"}, // Linux 3.10: auditing is on, and nobody but auditd hears of it
+	} {
+		o := fakeHost(t, nil)
+		o.modules = c.modules
+		o.runKern = func(...string) ([]byte, int, error) { return []byte(c.kern), 0, nil }
+		o.auditing = func() (bool, error) { return c.on, c.err }
+		if by, _ := diagnose(t, o); by["auditing"].Status != c.want {
+			t.Errorf("%+v: %+v", c, by["auditing"])
+		}
+	}
+}
+
+// The directory belongs to the service's account, and it is mostly root who runs the doctor.
+func TestDoctorKnowsTheAccount(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to give a directory away")
+	}
+	for _, c := range []struct {
+		files map[string]string
+		want  string
+	}{
+		{map[string]string{"/etc/passwd": "root:x:0:0::/root:/bin/sh\nyelloweye:x:999:998::/nonexistent:/bin/false"}, "ok"},
+		{map[string]string{"/etc/passwd": "somebody:x:999:998::/home/somebody:/bin/sh"}, "warn"},
+		{nil, "warn"},
+	} {
+		o := fakeHost(t, c.files)
+		if err := os.Chown(o.outDir, 999, 998); err != nil {
+			t.Fatal(err)
+		}
+		if by, _ := diagnose(t, o); by["output directory"].Status != c.want {
+			t.Errorf("%v: %+v", c.files, by["output directory"])
+		}
+	}
+	o := fakeHost(t, map[string]string{"/proc/4242/comm": "yelloweyed"}) // whatever a running sensor runs as
+	os.Chown(o.outDir, 999, 998)
+	os.Chown(filepath.Join(o.root, "/proc/4242"), 999, 998)
+	if by, _ := diagnose(t, o); by["output directory"].Status != "ok" {
+		t.Errorf("the running sensor's account: %+v", by["output directory"])
+	}
+}
+
 func TestDoctorText(t *testing.T) {
 	o := fakeHost(t, map[string]string{"/sys/kernel/btf/vmlinux": "-"})
 	o.json = false

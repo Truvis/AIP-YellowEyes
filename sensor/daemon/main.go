@@ -192,7 +192,7 @@ func groupID(name string) (int, error) {
 }
 
 // checkNumbers checks the options that go to ye-kern, with the limits it has for them.
-func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve int) error {
+func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve, cacheMax, keepHours int, beat time.Duration) error {
 	for _, m := range strings.Split(modules, ",") {
 		if m = strings.TrimSpace(m); m != "" {
 			if err := checkModule(m); err != nil {
@@ -206,10 +206,13 @@ func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve int) 
 	for _, x := range []struct {
 		name   string
 		v, max int
-	}{{"wake-bytes", wake, 1 << 30}, {"rate", rate, 10000000}, {"burst", burst, 100000000}, {"seen", seen, 86400}, {"reserve-pct", reserve, 90}} {
+	}{{"wake-bytes", wake, 1 << 30}, {"rate", rate, 10000000}, {"burst", burst, 100000000}, {"seen", seen, 86400}, {"reserve-pct", reserve, 90}, {"cache-max", cacheMax, 1 << 26}, {"keep-hours", keepHours, 10 * 366 * 24}} {
 		if x.v < 0 || x.v > x.max {
 			return fmt.Errorf("--%s must be between 0 and %d", x.name, x.max)
 		}
+	}
+	if beat < time.Second || beat > 24*time.Hour {
+		return fmt.Errorf("--heartbeat must be between 1s and 24h")
 	}
 	return nil
 }
@@ -336,7 +339,7 @@ func main() {
 			fmt.Println("no --config given: these are the built-in settings")
 		}
 		// What a start would trip over behind the file: the options it sets.
-		err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve)
+		err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve, *cacheMax, *keepHours, *beat)
 		if err == nil {
 			_, err = parseLevel(*logLevel)
 		}
@@ -374,7 +377,7 @@ func main() {
 	}
 	// Checked here as well as in ye-kern, so that a typing error is a usage error of this program
 	// (64) and not a child that fails and is started again.
-	if err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve); err != nil {
+	if err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve, *cacheMax, *keepHours, *beat); err != nil {
 		usage("%v", err)
 	}
 	// The log level is known from here on. What was noticed before that (dumpErr) is said now.

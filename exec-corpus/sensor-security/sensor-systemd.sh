@@ -58,38 +58,8 @@ KIT=$(cd "$HERE/../.." && pwd)
 SENSOR=$KIT/sensor
 [[ -x $SENSOR/bin/yelloweyed && -x $SENSOR/bin/ye-kern && -f $SENSOR/install.sh ]] || xc_die "$SENSOR is not a built sensor: run sensor/build.sh"
 { command -v unshare && command -v nsenter && command -v python3; } >/dev/null || xc_die "unshare, nsenter (util-linux) and python3 are required"
-# FAILS and SKIPS count rows. INIT is the guest's PID 1 as the host numbers it, UNSHARE the
-# unshare process that is its parent, CG the cgroup the guest lives in.
-FAILS=0; SKIPS=0; INIT=""; UNSHARE=""; CG=""
-log() { printf 'systemd: %s\n' "$*" >&2; }
-# row <PASS|FAIL|SKIPPED> <check> <detail>: one line of the result table. A vertical bar in
-# the detail would break the table and is replaced by a slash.
-row() {
-  local s=$1; shift
-  printf '| %s | %s | %s |\n' "$1" "$s" "${2//|//}"
-  [[ $s == FAIL ]] && FAILS=$((FAILS + 1)); [[ $s == SKIPPED ]] && SKIPS=$((SKIPS + 1)); return 0
-}
-# gin <command...>: run a command inside the guest
-# nsenter joins every namespace of the guest's PID 1 and takes its root and its working
-# directory. env -i gives the command a clean environment: a fixed PATH, no pager and no
-# colours, so that what the tools print can be compared as text.
-gin() {
-  nsenter --target "$INIT" --mount --pid --cgroup --uts --ipc --net --root --wd \
-    env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb container=yensd SYSTEMD_PAGER='' SYSTEMD_COLORS=0 "$@"
-}
-# guest_down kills the guest's PID 1. The kernel then ends every process of that PID
-# namespace. The function waits up to 5 s for the unshare process and removes the guest's
-# cgroup directories, innermost first.
-guest_down() {
-  [[ -n $INIT ]] && kill -KILL "$INIT" 2>/dev/null
-  for _ in $(seq 1 50); do [[ -n $UNSHARE ]] && kill -0 "$UNSHARE" 2>/dev/null || break; sleep 0.1; done
-  [[ -n $UNSHARE ]] && kill -KILL "$UNSHARE" 2>/dev/null
-  INIT=""; UNSHARE=""
-  if [[ -n $CG && -d $CG ]]; then sleep 0.3; find "$CG" -depth -type d -exec rmdir {} \; 2>/dev/null; fi
-}
-cleanup() { [[ -z ${KEEP:-} ]] && guest_down; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
+# shellcheck source=../lib/sdguest.sh
+. "$HERE/../lib/sdguest.sh"
 
 # U is the unit under test. show <property> prints one property of it as the guest's systemd
 # has it. mainpid is the unit's main process, numbered as the guest sees it.
@@ -138,102 +108,6 @@ journal_all() { gin systemctl "$1" systemd-journald.socket systemd-journald-dev-
 dropin() { gin sh -c "mkdir -p /etc/systemd/system/$U.service.d && printf '%b' '$1' > /etc/systemd/system/$U.service.d/test.conf && systemctl daemon-reload"; }
 no_dropin() { gin sh -c "rm -f /etc/systemd/system/$U.service.d/test.conf; systemctl daemon-reload; systemctl reset-failed $U 2>/dev/null; true"; }
 
-# ---- the guest ---------------------------------------------------------------------------
-# inside.sh is the first program of the new namespaces. Its text is a here document: the
-# comments in it belong to that script.
-cat > "$T/inside.sh" <<'INSIDE'
-#!/usr/bin/env bash
-# PID 1 of the new namespaces: build the root, then become systemd. $1: a directory to mount on.
-set -eu
-umask 022          # the guest's root takes its mode from the directory made here
-M=$1
-mount -t tmpfs -o size=2g,mode=0755 tmpfs "$M"
-mkdir "$M/upper" "$M/work" "$M/root"
-mount -t overlay overlay -o "lowerdir=/,upperdir=$M/upper,workdir=$M/work" "$M/root"
-R=$M/root
-mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$R/run"
-mkdir "$R/run/hostproc"; mount --bind /proc "$R/run/hostproc"            # the host's /proc, for --procfs
-mount -t proc proc "$R/proc"
-# net.unix.max_dgram_qlen is how many datagrams a unix socket holds for a reader that is behind.
-# The kernel's value is 10; systemd as PID 1 of a real host raises it to 512 at boot. The value
-# belongs to the network namespace, this one is new, and the guest's systemd cannot write it once
-# /proc/sys is read-only: so it is set here, to what the hosts this test stands for have. Every
-# socket made from now on has it, the one between journald and rsyslog included.
-echo 512 > "$R/proc/sys/net/unix/max_dgram_qlen"
-mount --bind "$R/proc/sys" "$R/proc/sys" && mount -o remount,ro,bind "$R/proc/sys"   # no other sysctl of the guest can be written, none reaches the host
-mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$R/sys"
-mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 "$R/sys/fs/cgroup"
-mount -t bpf bpf "$R/sys/fs/bpf" 2>/dev/null || true
-mount -t tmpfs -o mode=0755,nosuid tmpfs "$R/dev"
-for n in null zero full random urandom tty; do : > "$R/dev/$n"; mount --bind "/dev/$n" "$R/dev/$n"; done
-: > "$R/dev/console"; mount --bind /dev/null "$R/dev/console"
-mkdir "$R/dev/pts" "$R/dev/shm" "$R/dev/mqueue"
-mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 devpts "$R/dev/pts"; ln -s pts/ptmx "$R/dev/ptmx"
-mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$R/dev/shm"
-ln -s /proc/self/fd "$R/dev/fd"; ln -s /proc/self/fd/0 "$R/dev/stdin"; ln -s /proc/self/fd/1 "$R/dev/stdout"; ln -s /proc/self/fd/2 "$R/dev/stderr"
-mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$R/tmp"
-: > "$R/etc/fstab"; [[ -e $R/etc/crypttab ]] && : > "$R/etc/crypttab"
-# A target of the test's own, so that nothing the host image has enabled is started; and what
-# would reach the one kernel both share is masked by name on top of that.
-cat > "$R/etc/systemd/system/yetest.target" <<'UNIT'
-[Unit]
-Description=yelloweye unit test target
-Wants=systemd-journald.service
-After=systemd-journald.service
-AllowIsolate=yes
-UNIT
-for u in auditd.service apparmor.service systemd-sysctl.service systemd-modules-load.service systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket \
-         systemd-udev-trigger.service kmod-static-nodes.service systemd-binfmt.service systemd-random-seed.service systemd-timesyncd.service systemd-networkd.service \
-         systemd-resolved.service systemd-logind.service systemd-journald-audit.socket systemd-pstore.service ufw.service firewalld.service snapd.service snapd.socket \
-         cloud-init.service cloud-init-local.service cloud-config.service cloud-final.service lvm2-monitor.service multipathd.service mdmonitor.service iscsid.service \
-         open-iscsi.service plymouth-start.service plymouth-read-write.service selinux-autorelabel-mark.service docker.service docker.socket containerd.service \
-         getty@tty1.service console-getty.service systemd-remount-fs.service systemd-machine-id-commit.service; do
-  ln -sf /dev/null "$R/etc/systemd/system/$u"
-done
-hostname yensd 2>/dev/null || true
-cd "$R"; mkdir -p .old; pivot_root . .old; cd /; umount -l /.old; rmdir /.old 2>/dev/null || true
-export container=yensd
-exec /usr/lib/systemd/systemd --system --unit=yetest.target --log-level=info --log-target=journal --show-status=false
-INSIDE
-# guest_boot: start the guest; on failure WHY says why. Not to be called in a subshell: it sets INIT, UNSHARE and CG.
-# The order: check what the guest needs (systemd, overlay, cgroup2, permission to create
-# namespaces); make a cgroup for it; start unshare with inside.sh from a subshell that has
-# moved itself into that cgroup; find the child of unshare that has become systemd; wait until
-# that systemd says it is running. "degraded", which means that some unit failed, counts as
-# started too.
-WHY=""
-guest_boot() {
-  WHY=""
-  [[ -x /usr/lib/systemd/systemd ]] || WHY="systemd is not installed (/usr/lib/systemd/systemd)"
-  grep -qw overlay /proc/filesystems || WHY="this kernel has no overlay filesystem"
-  local cgroot; cgroot=$(awk '$3 == "cgroup2" {print $2; exit}' /proc/mounts)
-  [[ -n $cgroot ]] || WHY="no cgroup2 filesystem is mounted"
-  unshare --mount --pid --fork --cgroup --uts --ipc --net true 2>/dev/null || WHY="this host does not let the test create namespaces"
-  [[ -n $WHY ]] && return 1
-  CG=$cgroot/yensd.$$; mkdir "$CG" || { WHY="cannot create $CG"; return 1; }
-  mkdir "$T/mnt"
-  # The subshell enters the new cgroup before it becomes unshare, so the guest's cgroup
-  # namespace has that cgroup as its root. --kill-child: if unshare dies, its child, the guest's
-  # PID 1, is killed with it. setsid takes the guest out of this script's session.
-  ( echo "$BASHPID" > "$CG/cgroup.procs"
-    exec setsid unshare --mount --pid --fork --cgroup --uts --ipc --net --propagation private --kill-child /bin/bash "$T/inside.sh" "$T/mnt" ) > "$T/console.log" 2>&1 &
-  UNSHARE=$!
-  for _ in $(seq 1 100); do
-    kill -0 "$UNSHARE" 2>/dev/null || { WHY="the guest ended while starting: $(tail -n 3 "$T/console.log" | tr '\n' ' ')"; return 1; }
-    local c; c=$(awk '{print $1}' "/proc/$UNSHARE/task/$UNSHARE/children" 2>/dev/null)
-    if [[ -n $c && $(cat "/proc/$c/comm" 2>/dev/null) == systemd ]]; then INIT=$c; break; fi
-    sleep 0.2
-  done
-  [[ -n $INIT ]] || { WHY="no systemd after 20 s: $(tail -n 3 "$T/console.log" | tr '\n' ' ')"; return 1; }
-  local s=""
-  for _ in $(seq 1 100); do
-    s=$(gin systemctl is-system-running 2>/dev/null || true)
-    case $s in running|degraded) return 0;; esac
-    sleep 0.3
-  done
-  WHY="systemd did not finish starting: '$s'"; return 1
-}
-
 echo "# The unit and the installer under a real systemd"
 echo
 echo "Host: $(uname -r), $(/usr/lib/systemd/systemd --version 2>/dev/null | head -n 1). Sensor: $("$SENSOR/bin/yelloweyed" --version 2>/dev/null)."
@@ -253,7 +127,7 @@ row "$([[ $(gin cat /proc/1/comm) == systemd && -z $(xc_other_sensor) && ! -e /e
 
 log "1 install"
 gin sh -c "cd '$SENSOR' && ./install.sh --dry-run" > "$T/dry.txt" 2>&1; rc=$?
-row "$([[ $rc -eq 0 ]] && grep -q 'dry run, nothing was changed' "$T/dry.txt" && grep -q 'live test: network .*the event arrived' "$T/dry.txt" && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/lib/yelloweye && echo PASS || echo FAIL)" \
+row "$([[ $rc -eq 0 ]] && grep -q 'dry run, nothing was changed' "$T/dry.txt" && grep -q 'live test: network .*the event arrived' "$T/dry.txt" && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/libexec/yelloweye && echo PASS || echo FAIL)" \
   "install.sh --dry-run: the doctor runs with its live test, nothing is installed" "exit $rc; $(grep -m1 'result:' "$T/dry.txt" | sed 's/^install: *//'); $(tail -n 1 "$T/dry.txt" | cut -c1-90)"
 gin sh -c "cd '$SENSOR' && ./install.sh --enable" > "$T/install.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 0 ]] && active && [[ $(gin systemctl is-enabled $U 2>/dev/null) == enabled ]] && grep -q 'yelloweyed is running' "$T/install.txt" && ! grep -q -- '--force' "$T/install.txt" && echo PASS || echo FAIL)" \
@@ -309,14 +183,14 @@ row "$([[ $(gin stat -c '%a %U %G' /var/log/yelloweye) == "750 yelloweye yellowe
 exp=$(gin systemd-analyze security $U.service --no-pager 2>/dev/null | tail -n 1)
 lvl=$(sed -n 's/.*: \([0-9.]*\) .*/\1/p' <<<"$exp")
 row "$(python3 -I -c 'import sys; sys.exit(0 if sys.argv[1] and float(sys.argv[1]) <= 1.6 else 1)' "$lvl" 2>/dev/null && echo PASS || echo FAIL)" "systemd-analyze security: exposure at most 1.6 of 10" "$(sed 's/^[^A-Za-z]*//' <<<"$exp" | cut -c1-90)"
-gin /usr/local/lib/yelloweye/yelloweyed --doctor > "$T/doctor.txt" 2>&1; rc=$?
+gin /usr/local/libexec/yelloweye/yelloweyed --doctor > "$T/doctor.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 3 ]] && ! grep -q '^  FAIL' "$T/doctor.txt" && [[ $(grep -c '^  ok    live test: .*through the running sensor' "$T/doctor.txt") -eq 4 ]] && grep -q '^  ok    service manager .*systemd' "$T/doctor.txt" && echo PASS || echo FAIL)" \
   "the doctor against the running service: four live tests through it; the one warning is the PID namespace" "exit $rc; live tests ok: $(grep -c '^  ok    live test: ' "$T/doctor.txt"); warnings: $(grep -c '^  WARN' "$T/doctor.txt") ($(grep -m1 '^  WARN' "$T/doctor.txt" | awk '{print $2, $3}')); $(tail -n 1 "$T/doctor.txt")"
 
 log "3 signals"
 # From here to the end of part 4 the service writes a heartbeat every 2 s, so that what the
 # sensor says about itself can be read without waiting a minute.
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
 gin systemctl restart $U; waitfor 15 active; sleep 1
 gin systemctl kill -s USR1 $U; sleep 1.5
 row "$([[ $(procs) -eq 2 && $(jsince 3 | grep -c 'state: ') -ge 5 && $(show NRestarts) == 0 ]] && echo PASS || echo FAIL)" "systemctl kill -s USR1, to every process of the unit as is the default: the state is in the journal, both programs live" \
@@ -359,7 +233,7 @@ row "$([[ $alive -eq 2 && $nr == 0 && $((b - a)) -ge 100 && $(beat LogLinesDropp
 
 log "5 restart rules"
 gin systemctl stop $U; no_dropin
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --strict --kern-args --test-fail=ye_tcp_state\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --strict --kern-args --test-fail=ye_tcp_state\n"
 gin systemctl start $U >/dev/null 2>&1; sleep 8
 row "$([[ $(show ActiveState) == failed && $(show ExecMainStatus) == 12 && $(show NRestarts) == 0 ]] && jhas 12 '--strict: [1-9] program' && echo PASS || echo FAIL)" \
   "a start that cannot succeed (exit 12): eight seconds later the unit has failed and was not started again, with the reason in the journal" "$(show ActiveState), exit status $(show ExecMainStatus), restarts $(show NRestarts); $(jsince 12 | grep -m1 -- '--strict' | cut -c1-90)"
@@ -398,7 +272,7 @@ log "6 older systemd"
 # selfcheck_ok: the last heartbeat reports at least one self-check passed and none failed.
 selfcheck_ok() { [[ $(beat SelfChecksPassed) -ge 1 && $(beat SelfChecksFailed) == 0 ]]; }
 fresh() { gin sh -c 'rm -f /var/log/yelloweye/events-*.json'; }      # the next "last heartbeat" is one of the next start
-HB="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
+HB="ExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
 # A call outside the filter gets the error the unit names: ENOSYS since kit v7, so that the C
 # library and the Go runtime take their older ways. The third round puts EPERM back, which the
 # unit had until kit v6 and with which ye-kern could not find the kernel's BTF under such a
@@ -601,7 +475,7 @@ PY
     "guest $GQ; host $HOSTQ before the test and $(cat /proc/sys/net/unix/max_dgram_qlen) now; rsyslog's socket: $(gin systemctl show syslog.socket -p Listen --value 2>/dev/null | tr '\n' ' ')"
   # SY: the beginning of a drop-in that starts the sensor with a heartbeat every 2 s and a
   # syslog target. Each run adds the target.
-  SY="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s --syslog"
+  SY="ExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s --syslog"
   # srun <drop-in body> <rsyslog configuration of the test, or ""> <processes of the burst, 0 for none> [seconds to wait for journald's note, or ""] [events to send while rsyslog is stopped]
   # journald writes its note about forwards it missed at most every 30 s, and a note counts what was missed since the one before:
   # a run that reads SM waits those seconds, and so must the run before it if it lost anything
@@ -633,8 +507,8 @@ PY
     "events in the file $SF; in the journal $SJ ($SO not filed as expected); in /var/log/syslog $SS ($S1 at the first look)$([[ $SS == "$SF" ]] || sed -n '2,4p' "$T/syslog-run$SRUN.txt" | tr '\n' ';'); journald's setting: $(gin sh -c 'systemd-analyze cat-config systemd/journald.conf 2>/dev/null | grep -i "^ForwardToSyslog" | tail -n 1') from $(gin sh -c 'grep -l ForwardToSyslog /usr/lib/systemd/journald.conf.d/* /etc/systemd/journald.conf.d/* 2>/dev/null | head -n 1')"
   # The doctor's view of the same target: here, and in a new network namespace, where
   # net.unix.max_dgram_qlen is the kernel's own 10 again.
-  gin /usr/local/lib/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog.txt" 2>&1
-  gin unshare --net /usr/local/lib/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog-newnet.txt" 2>&1
+  gin /usr/local/libexec/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog.txt" 2>&1
+  gin unshare --net /usr/local/libexec/yelloweye/yelloweyed --doctor --no-live --syslog unixgram:/dev/log > "$T/doctor-syslog-newnet.txt" 2>&1
   row "$(grep -q "^  ok    syslog target .*journald's socket" "$T/doctor-syslog.txt" && ! grep -q 'syslog queue' "$T/doctor-syslog.txt" && grep -q '^  WARN  syslog queue .*is 10 here' "$T/doctor-syslog-newnet.txt" && echo PASS || echo FAIL)" \
     "the doctor with --syslog unixgram:/dev/log: it says the socket is journald's and has nothing to say about the queue; started in a new network namespace, where the queue length is the kernel's 10 again, it warns" \
     "here: $(grep -m1 'syslog target' "$T/doctor-syslog.txt" | cut -c1-95)...; queue lines: $(grep -c 'syslog queue' "$T/doctor-syslog.txt"). New network namespace: $(grep -m1 'syslog queue' "$T/doctor-syslog-newnet.txt" | cut -c1-110)..."
@@ -722,7 +596,7 @@ row "$([[ $rc -eq 0 ]] && active && [[ $(mainpid) != "$p" && $(procs) -eq 2 ]] &
 # /run/hostproc is the host's /proc, which inside.sh mounted there. With --procfs the sensor
 # looks process ids up in it; its first self-check tells it whether the mount really shows the
 # kernel's numbers.
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --procfs /run/hostproc\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/libexec/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --procfs /run/hostproc\n"
 gin systemctl restart $U; waitfor 15 active; sleep 6.5
 row "$([[ $(beat PidNamespace) == own && $(beat ProcLookups) == on && $(beat SelfChecksFailed) == 0 ]] && ! jhas 10 'does not show the kernel' && echo PASS || echo FAIL)" \
   "the unit with --procfs on the host's /proc: lookups are on, and the first self-check found the mount to be the host's" "heartbeat: PidNamespace $(beat PidNamespace), ProcLookups $(beat ProcLookups), self-checks passed $(beat SelfChecksPassed) failed $(beat SelfChecksFailed)"
@@ -733,8 +607,8 @@ row "$([[ $rc -eq 0 && $(show ActiveState) == inactive && $(show Result) == succ
 gin systemctl start $U; waitfor 15 active
 n=$(nevents)
 gin sh -c "cd '$SENSOR' && ./install.sh --uninstall" > "$T/uninstall.txt" 2>&1; rc=$?
-row "$([[ $rc -eq 0 && $(procs) -eq 0 ]] && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/lib/yelloweye/yelloweyed && [[ $(gin systemctl is-enabled $U 2>&1) != enabled && $(nevents) -ge $n ]] && echo PASS || echo FAIL)" \
-  "install.sh --uninstall with the service running: stopped, disabled, unit and programs removed, the events kept" "exit $rc; processes $(procs); unit file: $(gin test -e /etc/systemd/system/$U.service && echo there || echo gone); programs: $(gin test -e /usr/local/lib/yelloweye/yelloweyed && echo there || echo gone); event lines kept: $(nevents)"
+row "$([[ $rc -eq 0 && $(procs) -eq 0 ]] && ! gin test -e /etc/systemd/system/$U.service && ! gin test -e /usr/local/libexec/yelloweye/yelloweyed && [[ $(gin systemctl is-enabled $U 2>&1) != enabled && $(nevents) -ge $n ]] && echo PASS || echo FAIL)" \
+  "install.sh --uninstall with the service running: stopped, disabled, unit and programs removed, the events kept" "exit $rc; processes $(procs); unit file: $(gin test -e /etc/systemd/system/$U.service && echo there || echo gone); programs: $(gin test -e /usr/local/libexec/yelloweye/yelloweyed && echo there || echo gone); event lines kept: $(nevents)"
 
 # With KEEP the guest is left running and the log says how to enter and how to end it.
 # Otherwise it is ended here, and the last row checks that nothing of it is left on the host.

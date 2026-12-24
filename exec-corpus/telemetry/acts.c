@@ -801,7 +801,8 @@ static void proc_args(void)         /* argv bytes must survive, secrets must not
 
 /* proc_creds: a process changes to another account. The two changes that take effect give one
  * CredentialsChanged each. A call that changes nothing and a call that is denied give none.
- * The program started afterwards runs under the new account. */
+ * The program started afterwards runs under the new account. A second process goes back and forth
+ * between two accounts, as sshd does: each direction is one event, however often. */
 static void proc_creds(void)
 {
     pid_t kid = fork();
@@ -818,6 +819,15 @@ static void proc_creds(void)
     ex("expect", "CredentialsChanged", kid); end_n(2, "one for the gid change, one for the uid change; the no-op and the denied call add none");
     ex("expect", "CredentialsChanged", kid); mi("AccountUid", 65534); ms("AccountName", "nobody"); end();
     ex("expect", "ProcessCreated", kid); mi("AccountUid", 65534); ms("AccountName", "nobody"); ms("ProcessCommandLine", "/usr/bin/true as-nobody"); end();
+    kid = fork();
+    if (!kid) {
+        for (int i = 0; i < 5; i++)
+            if (seteuid(65534) || seteuid(0)) _exit(2);
+        _exit(0);
+    }
+    waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) die("the child that changes back and forth failed");
+    ex("expect", "CredentialsChanged", kid); end_n(2, "one for each direction, although it went five times");
 }
 
 /* spoof_child is the second image of proc_spoof. It overwrites its own argument area and its
@@ -1393,7 +1403,8 @@ static void net_udp(void)
         if (recvfrom(s, b, sizeof b, 0, (void *)&from, &fl) != 2 || sendto(s, "yo", 2, 0, (void *)&from, fl) != 2) die("answer");
         /* A server answers from the port it chose, to a higher one. Any program can look like that, so
          * a sample of the peers is reported, and marked. */
-        ex("expect", "ConnectionSuccess", me); mi("RemotePort", cp); ms("Protocol", "Udp"); af(); mb("FromBoundPort", 1); end_n(1, "the server's answer");
+        /* With the address: the client's port of the other half, which is for the other kind of address, can be the same. */
+        ex("expect", "ConnectionSuccess", me); ms("RemoteIP", ip); mi("RemotePort", cp); ms("Protocol", "Udp"); af(); mb("FromBoundPort", 1); end_n(1, "the server's answer");
         pid_t kid = fork();
         if (!kid) {     /* a connected socket: the address is not an argument of the send */
             int c = socket(fams[f], SOCK_DGRAM, 0);
@@ -1484,6 +1495,21 @@ static void kern_mount(void)
     ex("expect", "FileSystemMounted", me); ms("FolderPath", m); end_n(1, "a call that only sets the propagation is not a mount");
     if (!mount("yetest", none, "tmpfs", 0, NULL)) die("ENOENT expected");
     ex("forbid", "FileSystemMounted", me); ms("FolderPath", none); end_n(0, "the mount failed");
+    /* The interface mount(8) uses today, from Linux 5.2: fsopen, fsconfig, fsmount, move_mount, and
+     * open_tree for a directory that is mounted a second time. */
+    char *n = P("km-%d-new", me), *t = P("km-%d-tree", me);
+    if (mkdir(n, 0755) || mkdir(t, 0755)) die("mkdir");
+    int fs = (int)syscall(430, "tmpfs", 1), mfd = -1, tfd = -1;
+    if (fs >= 0 && !syscall(431, fs, 1, "source", "yetest2", 0) && !syscall(431, fs, 6, NULL, NULL, 0)) mfd = (int)syscall(432, fs, 1, 0);
+    if (mfd < 0 || syscall(429, mfd, "", AT_FDCWD, n, 4)) skip("FileSystemMounted", "no move_mount on this kernel");
+    else {
+        ex("expect", "FileSystemMounted", me); ms("FolderPath", n); af(); ms("MountApi", "move_mount"); ms("MountSource", "yetest2"); ms("FileSystemType", "tmpfs"); mnull("MountFlags"); end();
+        tfd = (int)syscall(428, AT_FDCWD, n, 1);
+        if (tfd < 0 || syscall(429, tfd, "", AT_FDCWD, t, 4)) die("open_tree");
+        ex("expect", "FileSystemMounted", me); ms("FolderPath", t); af(); ms("MountApi", "move_mount"); ms("MountSource", "yetest2"); ms("FileSystemType", "tmpfs"); end_n(1, "a second mount of a directory has the source of the first");
+        umount2(t, MNT_DETACH); umount2(n, MNT_DETACH);
+    }
+    close(fs); close(mfd); close(tfd);
     umount2(b, 0); umount2(m, MNT_DETACH);
     ex("expect", "FileSystemUnmounted", me); ms("FolderPath", b); end();
     ex("expect", "FileSystemUnmounted", me); ms("FolderPath", m); af(); mb("Lazy", 1); end();
@@ -1589,26 +1615,70 @@ static int audit_say(int s, int type, const char *text)
     return send(s, &m, m.h.nlmsg_len, 0) < 0;
 }
 
+/* Two messages in one packet, one behind the other: the kernel takes both. */
+static int audit_say_two(int s, int type1, const char *text1, int type2, const char *text2)
+{
+    _Alignas(4) char m[2048] = { 0 };
+    size_t at = 0;
+    for (int i = 0; i < 2; i++) {
+        const char *text = i ? text2 : text1;
+        size_t n = strlen(text) + 1;
+        struct nlmsghdr h = { .nlmsg_len = (unsigned)NLMSG_LENGTH(n), .nlmsg_type = (unsigned short)(i ? type2 : type1), .nlmsg_flags = NLM_F_REQUEST, .nlmsg_seq = 3 };
+        memcpy(m + at, &h, sizeof h);
+        memcpy(m + at + NLMSG_HDRLEN, text, n);
+        at += NLMSG_ALIGN(h.nlmsg_len);
+    }
+    return send(s, m, at, 0) < 0;
+}
+
 /* logon_audit says to the audit system what sshd, sudo and useradd say there. No account is made
- * and nobody logs on: the messages are the test. */
+ * and nobody logs on: the messages are the test. While auditing is off on the host the kernel drops
+ * them, and only a sensor that reads them before that has them ("hooked"). */
 static void logon_audit(void)
 {
     pid_t me = getpid();
     int on, s = audit_open(&on);
     if (s < 0) { skip("LogonSuccess", "no audit system on this kernel"); return; }
-    if (!on) { skip("LogonSuccess", "auditing is off on this host (auditctl -s; audit=1): the kernel drops the messages"); close(s); return; }
+    const char *kind = on ? "expect" : "hooked";
     if (audit_say(s, 1105, "op=PAM:session_open grantors=pam_unix acct=\"root\" exe=\"/usr/sbin/sshd\" hostname=192.0.2.7 addr=192.0.2.7 terminal=ssh res=success")) {
         skip("LogonSuccess", "CAP_AUDIT_WRITE is missing"); close(s); return;
     }
     audit_say(s, 1100, "op=PAM:authentication grantors=? acct=\"admin\" exe=\"/usr/sbin/sshd\" hostname=203.0.113.9 addr=203.0.113.9 terminal=ssh res=failed");
-    audit_say(s, 1114, "op=add-user acct=\"yelabuser\" exe=\"/usr/sbin/useradd\" hostname=? addr=? terminal=pts/0 res=success");
-    audit_say(s, 1108, "op=PAM:chauthtok grantors=pam_unix acct=\"yelabuser\" exe=\"/usr/bin/passwd\" hostname=? addr=? terminal=pts/0 res=success");
-    ex("expect", "LogonSuccess", me); ms("AccountName", "root"); mi("AccountUid", 0); ms("RemoteIP", "192.0.2.7"); ms("InitiatingProcessFileName", "ye-acts");
+    audit_say_two(s, 1114, "op=add-user acct=\"yelabuser\" exe=\"/usr/sbin/useradd\" hostname=? addr=? terminal=pts/0 res=success",
+                  1108, "op=PAM:chauthtok grantors=pam_unix acct=\"yelabuser\" exe=\"/usr/bin/passwd\" hostname=? addr=? terminal=pts/0 res=success");
+    ex(kind, "LogonSuccess", me); ms("AccountName", "root"); mi("AccountUid", 0); ms("RemoteIP", "192.0.2.7"); ms("InitiatingProcessFileName", "ye-acts");
     af(); ms("Source", "audit"); ms("ClaimedExe", "/usr/sbin/sshd"); end_n(1, "the message is from this program, whatever it says");
-    ex("expect", "LogonFailed", me); ms("AccountName", "admin"); ms("RemoteIP", "203.0.113.9"); af(); ms("FailureReason", "authentication"); end();
-    ex("expect", "UserAccountCreated", me); ms("AccountName", "yelabuser"); end();
-    ex("expect", "PasswordChangeAttempt", me); ms("AccountName", "yelabuser"); end();
+    ex(kind, "LogonFailed", me); ms("AccountName", "admin"); ms("RemoteIP", "203.0.113.9"); af(); ms("FailureReason", "authentication"); end();
+    ex(kind, "UserAccountCreated", me); ms("AccountName", "yelabuser"); end();
+    ex(kind, "PasswordChangeAttempt", me); ms("AccountName", "yelabuser"); end();
     close(s);
+}
+
+/* logon_noright: the same socket takes messages from everybody, and the kernel refuses those of a
+ * sender without the right to write them. So must a sensor that reads them earlier. The first
+ * process has no rights at all; the second has them when it sends, and had none when it opened the
+ * socket, which is how a set-uid program could be used to send what somebody else chose. */
+static void logon_noright(void)
+{
+    static const char *const said[] = {
+        "op=PAM:authentication grantors=? acct=\"noright\" exe=\"/usr/sbin/sshd\" hostname=203.0.113.8 addr=203.0.113.8 terminal=ssh res=failed",
+        "op=PAM:session_open grantors=pam_unix acct=\"noright\" exe=\"/usr/sbin/sshd\" hostname=203.0.113.8 addr=203.0.113.8 terminal=ssh res=success" };
+    for (int later = 0; later < 2; later++) {
+        pid_t kid = fork();
+        if (!kid) {
+            if (later ? seteuid(65534) : setuid(65534)) _exit(77);
+            int s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_AUDIT);
+            if (later && seteuid(0)) _exit(77);
+            audit_say(s, 1100, said[0]);
+            audit_say(s, 1105, said[1]);
+            _exit(0);
+        }
+        int st;
+        waitpid(kid, &st, 0);
+        if (WIFEXITED(st) && WEXITSTATUS(st) == 77) { skip("LogonFailed", "cannot give up the uid here"); return; }
+        ex("forbid", "LogonFailed", kid); end_n(0, later ? "the socket was opened without the right to send" : "sent without the right to");
+        ex("forbid", "LogonSuccess", kid); end_n(0, later ? "the socket was opened without the right to send" : "sent without the right to");
+    }
 }
 
 /* logon_session: a login program gives its child a login uid, and the kernel gives it a session
@@ -1623,7 +1693,7 @@ static void logon_session(void)
         int fd = open("/proc/self/loginuid", O_WRONLY);
         if (fd < 0 || write(fd, "65534", 5) != 5) _exit(77);
         close(fd);
-        execl(SELF, "ye-acts", W, "id_child", "session", "0", (char *)NULL);
+        execl("/bin/sleep", "sleep", "1", (char *)NULL);    /* long enough for the fallback, which looks into /proc */
         _exit(9);
     }
     waitpid(kid, &st, 0);
@@ -1643,7 +1713,9 @@ static void logon_forged(void)
         int fd = open("/proc/self/loginuid", O_WRONLY);
         if (fd < 0 || write(fd, "4711", 4) != 4) _exit(77);
         close(fd);
-        execl("/bin/true", "true", (char *)NULL);   /* the directory of the test may not be open to this uid */
+        /* The directory of the test may not be open to this uid, so a program of the host. It lives long
+         * enough for the fallback, which has to look into /proc. */
+        execl("/bin/sleep", "sleep", "1", (char *)NULL);
         _exit(0);
     }
     waitpid(kid, &st, 0);
@@ -1669,7 +1741,7 @@ static const struct { const char *name; void (*fn)(void); } ACTS[] = {
     { "file_modify", file_modify }, { "file_control", file_control }, { "file_chown", file_chown }, { "file_caps", file_caps },
     { "file_sensitive", file_sensitive }, { "net_udp", net_udp }, { "net_dns", net_dns }, { "kern_mount", kern_mount }, { "kern_ns", kern_ns },
     { "kern_rawsock", kern_rawsock }, { "kern_uring", kern_uring }, { "kern_vmwrite", kern_vmwrite }, { "kern_time", kern_time },
-    { "logon_audit", logon_audit }, { "logon_session", logon_session }, { "logon_forged", logon_forged },
+    { "logon_audit", logon_audit }, { "logon_noright", logon_noright }, { "logon_session", logon_session }, { "logon_forged", logon_forged },
 };
 
 /* main. With --list it prints the names of the acts. Otherwise the first argument is the work

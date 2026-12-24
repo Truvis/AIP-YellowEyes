@@ -1,0 +1,11 @@
+  # The event as fields, for destinations that want those and not a line of text.
+  fields:
+    type: remap
+    inputs: [lines]
+    source: |
+      %yelloweye_id = .id       # beside the event, for a destination that wants one
+      time = .timestamp
+      event, err = parse_json(.message)
+      # Half a line, as after a power failure: keep the text.
+      if err != null || !is_object(event) { event = {"message": .message, "DeviceName": .host} }
+      . = object!(event)

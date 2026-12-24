@@ -31,7 +31,7 @@ HELPERS = {
     5: ('bpf_ktime_get_ns', '4.1'), 7: ('bpf_get_prandom_u32', '4.1'), 14: ('bpf_get_current_pid_tgid', '4.2'), 35: ('bpf_get_current_task', '4.8'),
     112: ('bpf_probe_read_user', '5.5'), 113: ('bpf_probe_read_kernel', '5.5'),
     114: ('bpf_probe_read_user_str', '5.5'), 115: ('bpf_probe_read_kernel_str', '5.5'),
-    125: ('bpf_ktime_get_boot_ns', '5.8'), 127: ('bpf_seq_write', '5.7'), 130: ('bpf_ringbuf_output', '5.8'), 134: ('bpf_ringbuf_query', '5.8'),
+    125: ('bpf_ktime_get_boot_ns', '5.8'), 127: ('bpf_seq_write', '5.7'), 130: ('bpf_ringbuf_output', '5.8'), 131: ('bpf_ringbuf_reserve', '5.8'), 132: ('bpf_ringbuf_submit', '5.8'), 133: ('bpf_ringbuf_discard', '5.8'), 134: ('bpf_ringbuf_query', '5.8'),
     156: ('bpf_task_storage_get', '5.11'), 158: ('bpf_get_current_task_btf', '5.11'),
     191: ('bpf_copy_from_user_task', '5.18'),
 }
@@ -46,7 +46,7 @@ PROMISED = {'ye_exec': '5.8', 'ye_fork': '5.8', 'ye_exit': '5.8', 'ye_tcp_state'
             'ye_sys_enter': '5.11', 'ye_sys_exit': '5.11', 'ye_sys_enter_c': '5.8', 'ye_sys_exit_c': '5.8', 'ye_snap': '5.18',
             'ye_udp4': '5.8', 'ye_udp6': '5.8', 'ye_udp4_k': '5.8', 'ye_udp6_k': '5.8', 'ye_create': '5.8', 'ye_create_n': '5.8',
             'ye_exec_t': '5.11', 'ye_fork_t': '5.11', 'ye_exit_t': '5.11', 'ye_sys_enter_t': '5.11', 'ye_sys_exit_t': '5.11', 'ye_tcp_state_t': '5.11',
-            'ye_udp4_t': '5.11', 'ye_udp6_t': '5.11'}
+            'ye_udp4_t': '5.11', 'ye_udp6_t': '5.11', 'ye_audit': '5.8', 'ye_audit_k': '5.8'}
 # Calls that may stand in any program, because ye-kern sets the setting that keeps them only where
 # the kernel has them (YE_CFG_NOPREEMPT and YE_CFG_TWICE_UDP, pick_variants in kern/ye-kern.c): the
 # mark of the first copy, and the two kernel functions that switch preemption off and on.

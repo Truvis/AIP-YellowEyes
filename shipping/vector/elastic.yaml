@@ -1,0 +1,32 @@
+#: title    Elasticsearch and Elastic Cloud, as the data stream logs-yelloweye-default
+#: setting  ELASTIC_URL                  https://elastic.example.com:9200
+#: setting  ELASTIC_DATASET=yelloweye    the stream is logs-DATASET-NAMESPACE
+#: setting  ELASTIC_NAMESPACE=default
+#: setting  ELASTIC_USER?                either an account with its password
+#: secret   ELASTIC_PASSWORD?
+#: secret   ELASTIC_API_KEY?             or an API key, in the form Elastic calls "encoded"
+#: file     TLS_CA_FILE?                 certificate authority; Elastic's own is /etc/elasticsearch/certs/http_ca.crt
+#: note     put consumers/elastic-index-template.json in place first (README.md, "Elastic")
+#: first    within seconds
+#: fields
+      if !exists(."@timestamp") { ."@timestamp" = time }
+      # In the Defender format this is JSON in a string. The index wants the object, and does not take the event otherwise.
+      if is_string(.AdditionalFields) {
+        more, err = parse_json(.AdditionalFields)
+        if err == null && is_object(more) { .AdditionalFields = more } else { .AdditionalFieldsText = del(.AdditionalFields) }
+      }
+sinks:
+  elastic:
+    type: elasticsearch
+    inputs: [fields]
+    endpoints: ["@ELASTIC_URL@"]
+    mode: data_stream
+    data_stream: {type: logs, dataset: "@ELASTIC_DATASET@", namespace: "@ELASTIC_NAMESPACE@", auto_routing: false, sync_fields: true}
+    # No document id of our own: a data stream refuses an id it has already, and Vector takes that for an
+    # event that was not delivered. So an event can be there twice after a restart (SensorBootId, ReportId).
+    auth: {strategy: basic, user: "@ELASTIC_USER@", password: "@ELASTIC_PASSWORD@"}
+    request: {headers: {Authorization: "ApiKey @ELASTIC_API_KEY@"}}
+    request_retry_partial: true
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    compression: gzip
+    acknowledgements: {enabled: true}

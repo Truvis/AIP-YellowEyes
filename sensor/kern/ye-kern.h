@@ -30,6 +30,8 @@ void drop_privileges(void);
 /* audit.c. audit_open() needs CAP_AUDIT_READ and returns a descriptor to poll, or -1 with the
  * reason in why. audit_read() empties it and writes AUDIT frames; it returns how many times the
  * kernel said that messages were lost. */
+extern int audit_from_program;      /* ye_audit is attached: what user space sends comes from it, not from here */
+extern unsigned long long audit_program_since; /* since when: milliseconds of the wall clock, as in the messages */
 int audit_open(char *why, size_t n);
 unsigned audit_read(int fd);
 

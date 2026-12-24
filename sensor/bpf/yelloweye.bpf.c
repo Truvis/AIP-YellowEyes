@@ -369,10 +369,11 @@ static __always_inline void ye_fill_hdr(struct ye_hdr *h, __u8 kind, struct task
 /* The busy classes: records any process can produce by the million, whatever its privileges. The
  * rate limit and the reserve in the ring are for them. The others are the start and end of
  * processes, without which nothing else can be attributed, the loading of code into the kernel,
- * and the notices about a process that floods. */
+ * the audit messages, which take a privilege to send, and the notices about a process that floods.
+ * A flood of file events must not be a way to lose a failed logon. */
 static __always_inline int ye_busy(__u8 kind)
 {
-    return !(kind <= YE_K_SNAP || kind == YE_K_BPF_LOAD || kind == YE_K_KMOD || kind == YE_K_NOTICE);
+    return !(kind <= YE_K_SNAP || kind == YE_K_BPF_LOAD || kind == YE_K_KMOD || kind == YE_K_AUDIT || kind == YE_K_NOTICE);
 }
 
 /* Which budget of its process a record of a busy class is taken from, so that a flood of one sort
@@ -385,6 +386,7 @@ static __always_inline __u32 ye_budget(__u8 kind)
     case YE_K_DNS: return 3;
     case YE_K_TCP_CONNECT: case YE_K_TCP_FAIL: case YE_K_TCP_ACCEPT: return 4;
     case YE_K_TCP_LISTEN: case YE_K_UDP_BIND: case YE_K_MEMFD: case YE_K_PTRACE: case YE_K_CRED: return 5;
+    case YE_K_AUDIT: return 6;
     }
     return 0;                                           /* files */
 }
@@ -392,13 +394,11 @@ static __always_inline __u32 ye_budget(__u8 kind)
 /* Hand a finished record to the ring buffer and count what became of it. Returns 0 always: a
  * tracepoint program's return value means nothing, and the callers return this directly.
  *
- * Two decisions are taken here, both from one question to the ring (how many bytes are waiting):
- * whether a file record may still use the ring, and whether to wake the reader. When the ring is
- * full bpf_ringbuf_output fails; the record is lost and counted under YE_ST_DROP + kind. */
-static __always_inline int ye_submit(void *rec, __u32 len, __u8 kind)
+ * Two decisions are taken before, both from one question to the ring (how many bytes are waiting):
+ * whether a record of a busy class may still use the ring, and whether to wake the reader (fl). When
+ * the ring is full bpf_ringbuf_output fails; the record is lost and counted under YE_ST_DROP + kind. */
+static __always_inline int ye_may_submit(__u8 kind, __u64 *fl)
 {
-    __u64 fl = 0;
-
     if (ye_c.wake_bytes || ye_c.file_limit) {
         __u64 avail = bpf_ringbuf_query(&ye_events, BPF_RB_AVAIL_DATA);
 
@@ -411,8 +411,16 @@ static __always_inline int ye_submit(void *rec, __u32 len, __u8 kind)
         /* Wake the reader once enough data is waiting instead of on every record. ye-kern
          * also polls on a timer, so a quiet period cannot strand records. */
         if (ye_c.wake_bytes)
-            fl = avail >= ye_c.wake_bytes ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP;
+            *fl = avail >= ye_c.wake_bytes ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP;
     }
+    return 1;
+}
+static __always_inline int ye_submit(void *rec, __u32 len, __u8 kind)
+{
+    __u64 fl = 0;
+
+    if (!ye_may_submit(kind, &fl))
+        return 0;
     if (bpf_ringbuf_output(&ye_events, rec, len, fl)) {
         ye_stat(YE_ST_DROP + kind);
         return 0;
@@ -566,7 +574,7 @@ static __always_inline __u64 ye_put_raw(struct ye_buf *b, __u64 off, __u16 id, c
  * The helper returns the number of bytes copied, NUL included, or a negative error. The field's
  * length leaves the NUL out. A failed read gives an empty field (length 0); the callers that
  * care test for that and set YE_FL_UFAULT.
- * The functions: ye_put_kstr64 (terminal name), ye_put_kstr256 (interpreter), ye_put_kstr4k
+ * The functions: ye_put_kstr64 (terminal name), ye_put_kstr256 (interpreter, the source or type of a mount), ye_put_kstr4k
  * (the file name given to exec), ye_put_ustr4k (a path string in the memory of the process),
  * ye_put_ustr256 (a shorter text from there: the source or type of a mount, a module name). */
 #define YE_DEF_PUT_STR(NAME, MAX, READ)                                                    \
@@ -1422,6 +1430,21 @@ __noinline int ye_sc_setxattrat(long dfd, __u64 upath, __u64 uname, __u64 uargs,
     return ye_finish(b, off, YE_K_FILE_CAPS);
 }
 
+/* The source and the type of a mount, from the kernel's own object. With the interface mount(8) uses
+ * from util-linux 2.39 on (fsopen, fsconfig, fsmount, move_mount) they are arguments of earlier
+ * calls, and what the last one gets is a descriptor. The source is the name in /proc/mounts: of a
+ * directory mounted a second time that is its device. */
+static __always_inline __u64 ye_put_mount(struct ye_buf *b, __u64 off, struct vfsmount *mnt)
+{
+    __u32 mnt_off = __builtin_preserve_field_info(((struct mount *)0)->mnt, BPF_FIELD_BYTE_OFFSET);
+    struct mount *m = (void *)mnt - mnt_off;
+
+    if (!mnt || !bpf_core_field_exists(m->mnt_devname))
+        return off;
+    off = ye_put_kstr256(b, off, YE_F_NAME, BPF_CORE_READ(m, mnt_devname));
+    return ye_put_kstr256(b, off, YE_F_FSTYPE, BPF_CORE_READ(mnt, mnt_sb, s_type, name));
+}
+
 /* The rare calls: one record with the class and the first four arguments, plus the names the
  * class has. ch: the class with the header flags above it. Rare on a quiet host does not mean
  * rare everywhere (a container start makes dozens of mounts), so these share the rate limit of
@@ -1447,9 +1470,16 @@ __noinline int ye_sc_op(__u32 ch, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
         off = ye_put_ustr256(b, off, YE_F_FSTYPE, (void *)a2);
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, YE_AT_FDCWD, a1);
         break;
-    case YE_SC_MOVE_MOUNT:                              /* only where: the source is a descriptor */
+    case YE_SC_MOVE_MOUNT: {                            /* the same, as far as the kernel can still say */
+        char first = 0;
+
+        if (a1 && !bpf_probe_read_user(&first, 1, (void *)a1) && first)
+            off = ye_put_ustr256(b, off, YE_F_NAME, (void *)a1);    /* a mount that is moved, by its path */
+        else
+            off = ye_put_mount(b, off, BPF_CORE_READ(ye_fd_file(t, (int)a0), f_path.mnt));
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, a2, a3);
         break;
+    }
     case YE_SC_UMOUNT:
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, YE_AT_FDCWD, a0);
         break;
@@ -1823,14 +1853,17 @@ static __always_inline int ye_socketcall(__u32 call, __u64 uargs, long ret, __u3
 {
     __u32 a[3] = {};
 
+    /* One entry for calls of two modules, so what is switched off has to be sorted out here. */
     if ((call == 5 || call == 18) && ret >= 0)          /* SYS_ACCEPT, SYS_ACCEPT4 */
-        return ye_sc_accept(ret, hf);
+        return YE_ON(YE_K_TCP_ACCEPT) ? ye_sc_accept(ret, hf) : 0;
     if (call != 1 && call != 2)                         /* SYS_SOCKET, SYS_BIND */
         return 0;
     if (ret < 0 || bpf_probe_read_user(a, sizeof(a), (void *)uargs))
         return 0;
     if (call == 2)
-        return ye_sc_bind((int)a[0], hf);
+        return YE_ON(YE_K_UDP_BIND) ? ye_sc_bind((int)a[0], hf) : 0;
+    if (!YE_ON(YE_K_SYSOP))
+        return 0;
     if (a[0] == YE_AF_PACKET || ((a[0] == YE_AF_INET || a[0] == YE_AF_INET6) && (a[1] & 0xf) == YE_SOCK_RAW))
         return ye_sc_op(YE_CH(YE_SC_RAWSOCK, hf), a[0], a[1], a[2], 0);
     return 0;
@@ -2311,6 +2344,121 @@ int ye_udp6_k(void *ctx)
 {
     ye_enter();
     ye_udp_send(YE_ARG1(ctx), YE_ARG2(ctx), 1, 0);
+    ye_leave();
+    return 0;
+}
+
+/* What programs report to the kernel's audit system: PAM, sshd, sudo and the account tools say who
+ * logged on or failed to and what they changed. The kernel passes these messages on to whoever
+ * listens (kern/audit.c), but only while auditing is switched on, and on many distributions
+ * nothing switches it on: then it throws them away. The programs send them all the same, so they
+ * are read here, where they come in, and nothing about the host has to change.
+ * Anybody can send to that socket. The kernel looks at the sender's rights behind this point, so the
+ * same is asked here: CAP_AUDIT_WRITE in the host's own user namespace, for the process that sends
+ * and for the one that opened the socket (as in netlink_capable(); without the second, a set-uid
+ * program could be made to write to a socket somebody else had opened). What a security module says
+ * is not asked: a program of root's that AppArmor or SELinux forbids to send these messages is
+ * reported here all the same. */
+#define YE_CAP_AUDIT_WRITE 29
+static __always_inline int ye_may_audit(const struct cred *c)
+{
+    __u64 caps = 0;
+
+    BPF_CORE_READ_INTO(&caps, c, cap_effective);
+    return ((caps >> YE_CAP_AUDIT_WRITE) & 1) && BPF_CORE_READ(c, user_ns) && BPF_CORE_READ(c, user_ns, level) == 0;
+}
+
+/* The types that say something about users: the same list as wanted_type() in kern/audit.c. */
+static __always_inline int ye_audit_type(__u32 t)
+{
+    return (t >= 1100 && t <= 1102) || t == 1105 || t == 1106 || t == 1108 || t == 1109 || (t >= 1112 && t <= 1117) || t == 1123 || t == 1132 || t == 1133;
+}
+
+/* Read the message into the ring and submit it. room is a constant and a power of two: what is asked of the ring has to
+ * be known when the program is loaded, so there are two sizes, and nearly every message is short. */
+static __always_inline int ye_audit_put(struct task_struct *t, __u32 type, void *text, __u32 n, const __u32 room)
+{
+    struct ye_rec_audit *r;
+    __u64 fl = 0;
+
+    if (!ye_may_submit(YE_K_AUDIT, &fl))
+        return 0;
+    r = bpf_ringbuf_reserve(&ye_events, __builtin_offsetof(struct ye_rec_audit, text) + room, 0);
+    if (!r) {
+        ye_stat(YE_ST_DROP + YE_K_AUDIT);
+        return 0;
+    }
+    ye_fill_hdr(&r->h, YE_K_AUDIT, t);
+    r->type = type;
+    r->loginuid = r->sessionid = 0xffffffff;
+    if (bpf_core_field_exists(t->loginuid)) {
+        r->loginuid = BPF_CORE_READ(t, loginuid.val);
+        r->sessionid = BPF_CORE_READ(t, sessionid);
+    }
+    r->len = n < room ? n : room - 1;
+    n = *(volatile __u32 *)&r->len & (room - 1);        /* why it is read back: see ye_len */
+    if (bpf_probe_read_kernel(r->text, n, text))
+        r->len = 0;
+    bpf_ringbuf_submit(r, fl);
+    ye_stat(YE_ST_SUBMIT + YE_K_AUDIT);
+    return 0;
+}
+
+/* One packet can hold several messages, one behind the other, and the kernel takes them all. libaudit,
+ * which PAM, sshd and the account tools send with, puts one into a packet; more than YE_AUDIT_MSGS
+ * are not looked at. */
+#define YE_AUDIT_MSGS 4
+static __always_inline int ye_audit_msg(struct sk_buff *skb)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+    struct netlink_skb_parms *from = (void *)skb + bpf_core_field_offset(skb->cb);
+    unsigned char *data = BPF_CORE_READ(skb, data);
+    __u32 room = BPF_CORE_READ(skb, len);
+    int may = 0;
+
+    for (int i = 0; i < YE_AUDIT_MSGS; i++) {
+        struct { __u32 len; __u16 type; __u16 flags; } m = {}; /* the start of a struct nlmsghdr, which is 16 bytes */
+        __u32 n;
+
+        if (room < 16 || bpf_probe_read_kernel(&m, sizeof(m), data) || m.len < 16 || m.len > room)
+            return 0;
+        if (ye_audit_type(m.type) && m.len >= 18) {
+            if (!may && (!ye_may_audit(BPF_CORE_READ(t, cred)) || !ye_may_audit(BPF_CORE_READ(from, sk, sk_socket, file, f_cred))))
+                return 0;
+            may = 1;
+            if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_AUDIT))
+                return 0;
+            n = m.len - 16;
+            if (n < YE_AUDIT_SHORT)
+                ye_audit_put(t, m.type, data + 16, n, YE_AUDIT_SHORT);
+            else
+                ye_audit_put(t, m.type, data + 16, n, YE_AUDIT_TEXT);
+        }
+        n = (m.len + 3) & ~3U;                          /* each begins at a multiple of four */
+        if (n >= room)
+            return 0;
+        data += n;
+        room -= n;
+    }
+    return 0;
+}
+
+/* On the entry of the function that takes the messages, in the two ways of the UDP programs. Here
+ * the first is worth more than its speed: Debian and Ubuntu let nobody but root use kprobes
+ * (kernel.perf_event_paranoid above 2), and the sensor has an account of its own. */
+SEC("fentry/audit_receive")
+int BPF_PROG(ye_audit, struct sk_buff *skb)
+{
+    ye_enter();
+    ye_audit_msg(skb);
+    ye_leave();
+    return 0;
+}
+SEC("kprobe/audit_receive")
+int ye_audit_k(void *ctx)
+{
+    ye_enter();
+    ye_audit_msg(YE_ARG1(ctx));
     ye_leave();
     return 0;
 }

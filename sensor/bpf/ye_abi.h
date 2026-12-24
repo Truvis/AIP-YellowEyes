@@ -65,6 +65,7 @@
 #define YE_K_BPF_LOAD 33  /* a BPF program was loaded: BpfProgramLoaded */
 #define YE_K_KMOD 34  /* a kernel module was loaded: KernelModuleLoaded */
 #define YE_K_SYSOP 35  /* one of the rare calls in the YE_SC_* list from YE_SC_OP_FIRST on: struct ye_op says which */
+#define YE_K_AUDIT 39           /* what a program reports to the kernel's audit system: struct ye_rec_audit, for ye-kern alone */
 #define YE_K_NOTICE 40           /* the sensor reporting on a process: struct ye_notice */
 #define YE_K_MAX 64  /* every kind is below this; also the distance between the counter groups */
 
@@ -235,7 +236,7 @@
 #define YE_FR_HELLO 3           /* JSON text: what was attached */
 #define YE_FR_SNAPDONE 4        /* the startup process snapshot has ended; the payload is empty, or says "incomplete" */
 #define YE_FR_FATAL 5           /* JSON text: ye-kern cannot start; code, reason and hint */
-#define YE_FR_AUDIT 6           /* one message of the kernel's audit multicast group: u32 type, then its text */
+#define YE_FR_AUDIT 6           /* one audit message, from the kernel's multicast group or from ye_audit: u32 type, then its text */
 
 /* The start of every record. The daemon reads it by offset (frames.go, parseRecord): len 0,
  * abi 2, kind 3, flags 4, ts 8, tgid 16, tid 20, start 24, uid 32.
@@ -253,6 +254,11 @@ struct ye_hdr {                 /* 40 bytes */
     __u32 uid;
     __u32 pad;
 };
+/* The one record that does not go to the daemon: ye-kern makes an AUDIT frame of it, in the form in
+ * which the kernel itself passes such a message on. len: the bytes of text that are in use. */
+#define YE_AUDIT_TEXT 16384  /* the longest message libaudit sends is 8970 bytes: sudo's, with the command in hex */
+#define YE_AUDIT_SHORT 1024  /* room for the text in the records of nearly all */
+struct ye_rec_audit { struct ye_hdr h; __u32 type; __u32 len; __u32 loginuid; __u32 sessionid; char text[YE_AUDIT_TEXT]; };
 /* The fixed-size values. Each is the whole value of one field, so its size is the length of
  * the field. The daemon reads the members by offset; the place is named in brackets.
  *   ye_tlv     the 4 bytes in front of every field: its id (YE_F_*) and the length of its value
