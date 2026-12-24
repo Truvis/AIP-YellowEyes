@@ -55,6 +55,7 @@ type fileSink struct {
 	lost    int64         // events that did not reach a file
 	resync  bool          // the file ends in half a line: start the next write on a new line
 	err     error         // the last error
+	shape   *shape        // what the events look like in it; nil: as they are
 }
 
 // Lines are collected up to this size before a write. The loop also flushes every time it
@@ -137,6 +138,9 @@ func (s *fileSink) rotate(hour string) error {
 // Write renders the event as one line of JSON in UTF-8 and adds it to the buffer. The file is
 // chosen by the hour of the event's own time.
 func (s *fileSink) Write(e *Event, t time.Time) error {
+	if s.shape != nil && !s.shape.wants(e.f[e.rid-1].s) {
+		return nil
+	}
 	// One file per UTC hour. The hour is compared as a number; the name is only formatted
 	// when it changes.
 	if h := t.Unix() / 3600; h != s.hourNum || s.f == nil {
@@ -147,7 +151,7 @@ func (s *fileSink) Write(e *Event, t time.Time) error {
 			return err
 		}
 	}
-	s.buf = append(render(s.buf, e, false), '\n')
+	s.buf = append(renderAs(s.buf, e, false, s.shape), '\n')
 	s.pending++
 	if len(s.buf) >= fileBufSize {
 		return s.flushBuf()
@@ -243,14 +247,18 @@ func (s *fileSink) Close() error {
 // stdoutSink writes each event as a line to standard output, through a buffer that Flush
 // empties. It serves --stdout: debugging, tests and the replay of recordings.
 type stdoutSink struct {
-	w    *bufio.Writer
-	line []byte
-	lost int64
-	err  error
+	w     *bufio.Writer
+	line  []byte
+	lost  int64
+	err   error
+	shape *shape
 }
 
 func (s *stdoutSink) Write(e *Event, _ time.Time) error {
-	s.line = append(render(s.line[:0], e, false), '\n')
+	if s.shape != nil && !s.shape.wants(e.f[e.rid-1].s) {
+		return nil
+	}
+	s.line = append(renderAs(s.line[:0], e, false, s.shape), '\n')
 	_, err := s.w.Write(s.line)
 	if err != nil {
 		s.lost++
@@ -285,6 +293,7 @@ type syslogSink struct {
 	buf           []byte // render scratch, pipeline goroutine only
 	Shortened     int64  // pipeline goroutine only
 	scratch       Event
+	shape         *shape // what the events look like in it; nil: as they are
 
 	// Delivery is decoupled from the pipeline: Write hands the rendered message to a bounded
 	// queue and never waits. A writer goroutine owns the connection. A receiver that stalls,
@@ -515,7 +524,7 @@ func cutString(v string, limit int) string {
 // works on a copy.
 func (s *syslogSink) fit(b []byte, e *Event) []byte {
 	hdr := len(b)
-	if b = render(b, e, true); len(b) <= s.max {
+	if b = renderAs(b, e, true, s.shape); len(b) <= s.max {
 		return b
 	}
 	s.Shortened++
@@ -533,22 +542,22 @@ func (s *syslogSink) fit(b []byte, e *Event) []byte {
 				}
 			}
 		}
-		if b = render(b[:hdr], m, true); len(b) <= s.max {
+		if b = renderAs(b[:hdr], m, true, s.shape); len(b) <= s.max {
 			return b
 		}
 	}
 	// Still too long (a huge value in a column not listed above, or a tiny limit): send the
 	// identifying columns only, with the device name cut if it must be.
-	m.f = append(m.f[:0], e.f[:reportIDField+1]...)
+	m.f = append(m.f[:0], e.f[:e.rid+1]...)
 	m.S("AdditionalFields", `{"Truncated":true}`)
-	if b = render(b[:hdr], m, true); len(b) > s.max {
+	if b = renderAs(b[:hdr], m, true, s.shape); len(b) > s.max {
 		if v, ok := m.Get("DeviceName"); ok && len(v) > 64 {
 			m.Set("DeviceName", cutString(v, 64))
 		}
 		if v, ok := m.Get("DeviceId"); ok && len(v) > 64 {
 			m.Set("DeviceId", cutString(v, 64))
 		}
-		b = render(b[:hdr], m, true)
+		b = renderAs(b[:hdr], m, true, s.shape)
 	}
 	return b
 }
@@ -557,6 +566,9 @@ func (s *syslogSink) fit(b []byte, e *Event) []byte {
 // frame) and hands a copy to the queue. It never waits: with the queue full the message is
 // counted as lost. The copy comes from a pool to which the writer returns its buffers.
 func (s *syslogSink) Write(e *Event, t time.Time) error {
+	if s.shape != nil && !s.shape.wants(e.f[e.rid-1].s) {
+		return nil
+	}
 	b := s.fit(s.header(t), e)
 	if s.network == "tcp" {
 		b = append(b, '\n')

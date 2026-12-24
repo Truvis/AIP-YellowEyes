@@ -30,13 +30,19 @@ func readTrim(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// unknown stands in a column that must not be empty where there is nothing to put into it.
+const unknown = "unknown"
+
 // loadHost reads the identity once, at start. A boot id that cannot be read becomes eight zeros,
-// so that the ids built from it keep their shape. A host name that cannot be read stays empty;
-// see reportIDField in sensor.go for what depends on it.
+// so that the ids built from it keep their shape. A host without a name or a machine id is called
+// "unknown": the columns are never empty, because every query joins on them.
 func loadHost(start time.Time) hostInfo {
 	h := hostInfo{}
 	h.Name, _ = os.Hostname()
 	h.DeviceID = readTrim("/etc/machine-id")
+	if h.Name = strings.TrimSpace(h.Name); h.Name == "" {
+		h.Name = unknown
+	}
 	if h.DeviceID == "" {
 		h.DeviceID = h.Name
 	}
@@ -119,6 +125,7 @@ func isoTime(t time.Time) string {
 // uids are reported as their number.
 type users struct {
 	m     map[uint32]string // user id to name
+	ids   map[string]uint32 // and back
 	mtime time.Time         // modification time of /etc/passwd when it was read
 	check time.Time         // when the file was last looked at
 }
@@ -136,7 +143,7 @@ func (u *users) load() {
 		return
 	}
 	defer f.Close()
-	m := make(map[uint32]string)
+	m, ids := make(map[uint32]string), make(map[string]uint32)
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		p := strings.SplitN(sc.Text(), ":", 4)
@@ -147,9 +154,12 @@ func (u *users) load() {
 			if _, dup := m[uint32(id)]; !dup {
 				m[uint32(id)] = p[0]
 			}
+			if _, dup := ids[p[0]]; !dup {
+				ids[p[0]] = uint32(id)
+			}
 		}
 	}
-	u.m, u.mtime = m, st.ModTime()
+	u.m, u.ids, u.mtime = m, ids, st.ModTime()
 }
 
 // name returns the account name for a user id, or the number as text. The file is looked at
@@ -163,6 +173,13 @@ func (u *users) name(uid uint32) string {
 		return n
 	}
 	return strconv.FormatUint(uint64(uid), 10)
+}
+
+// id returns the user id of an account, for a message that has only the name.
+func (u *users) id(name string) (uint32, bool) {
+	u.name(0) // looks at the file when it is time to
+	id, ok := u.ids[name]
+	return id, ok
 }
 
 // The two structures of capset(2) in version 3 of the interface: a header, and the three sets

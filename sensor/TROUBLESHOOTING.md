@@ -13,7 +13,7 @@ A kit you unpacked as yourself runs with `sudo` as it is. The two programs are t
                                -> install.sh installs both as root. Until then, whoever can act as that user can replace them
 ```
 
-The sensor says the same in a warning when it starts (`yelloweyed: ye-kern and yelloweyed belong to uid 65534, not to root: fine for a look from an unpacked kit, not for a sensor that stays (install.sh installs both as root)`). For a sensor that stays, install it or unpack the kit as root: `sudo unzip yelloweye-v9.zip -d /opt`.
+The sensor says the same in a warning when it starts (`yelloweyed: ye-kern and yelloweyed belong to uid 65534, not to root: fine for a look from an unpacked kit, not for a sensor that stays (install.sh installs both as root)`). For a sensor that stays, install it or unpack the kit as root: `sudo unzip yelloweye-v10.zip -d /opt`.
 
 ## 1. Start here: the doctor
 
@@ -25,20 +25,20 @@ It checks the kernel, BTF, lockdown, privileges, the two binaries, the output di
 
 Exit code 0: ready. 3: it runs, with the warnings shown. 1: it cannot run as it is. Every finding that is not `ok` has a line that says what to do. `--json` prints the same as JSON, `--no-live` skips the end-to-end test.
 
-On a host where everything works:
+On a host where everything works (Ubuntu 24.04's kernel in the kernel lab, with the kit in `/sensor`):
 
 ```
-yelloweyed ref-0.5.0 doctor
-  ok    kernel                 Linux 6.18.44-fc-v819
+yelloweyed ref-0.6.0 doctor
+  ok    kernel                 Linux 6.8.0-163-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
-  info  lockdown               not readable (securityfs is not mounted, or the kernel has no lockdown)
+  ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /home/user/yelloweye/sensor/bin/ye-kern, version 0.3.2
+  ok    loader                 /sensor/ye-kern, version 0.4.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
-  info  output directory       /var/lib/exec-corpus/diag/ev-doctor does not exist yet; the sensor creates it (mode 0750)
-  info  service manager        PID 1 is "process_api", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs /home/user/yelloweye/sensor/bin/yelloweyed --out-dir /var/log/yelloweye
+  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
+  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
+                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
   ok    live test: process     started a program: the event arrived
   ok    live test: file        created and deleted a file: the event arrived
   ok    live test: network     opened a TCP connection on loopback: the event arrived
@@ -49,41 +49,41 @@ result: ready (0 failed, 0 warnings)
 With the service running, the same command reports the running sensor's own last heartbeat and tests through it:
 
 ```
-yelloweyed ref-0.5.0 doctor
-  ok    kernel                 Linux 6.18.44-fc-v819
+yelloweyed ref-0.6.0 doctor
+  ok    kernel                 Linux 6.8.0-163-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
-  info  lockdown               not readable (securityfs is not mounted, or the kernel has no lockdown)
+  ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /home/user/yelloweye/sensor/bin/ye-kern, version 0.3.2
+  ok    loader                 /sensor/ye-kern, version 0.4.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
-  ok    output directory       /var/lib/exec-corpus/diag/ev-running, mode 0700, 24148 MiB free
-  info  running sensor         a sensor is already running (pid 17497): the live test goes through that one and the files it writes
-  info  service manager        PID 1 is "process_api", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs /home/user/yelloweye/sensor/bin/yelloweyed --out-dir /var/log/yelloweye
-  ok    running sensor: heartbeat 0 s ago (interval): up 1 s, modules process,file,network,kernel, programs missing none, snapshot full, self-check file:ok (failed 0), written 6, kernel dropped 0, output errors 0
-  ok    live test: process     started a program: the event arrived in /var/lib/exec-corpus/diag/ev-running, through the running sensor (pid 17497)
-  ok    live test: file        created and deleted a file: the event arrived in /var/lib/exec-corpus/diag/ev-running, through the running sensor (pid 17497)
-  ok    live test: network     opened a TCP connection on loopback: the event arrived in /var/lib/exec-corpus/diag/ev-running, through the running sensor (pid 17497)
-  ok    live test: kernel      created a memfd: the event arrived in /var/lib/exec-corpus/diag/ev-running, through the running sensor (pid 17497)
+  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
+  info  running sensor         a sensor is already running (pid 152): the live test goes through that one and the files it writes
+  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
+                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
+  ok    running sensor: heartbeat 0 s ago (interval): up 23 s, modules process,file,network,kernel,logon, programs missing none, snapshot full, self-check file:ok (failed 0), written 47, kernel dropped 0, output errors 0
+  ok    live test: process     started a program: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
+  ok    live test: file        created and deleted a file: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
+  ok    live test: network     opened a TCP connection on loopback: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
+  ok    live test: kernel      created a memfd: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
 result: ready (0 failed, 0 warnings)
 ```
 
-On a kernel where one program cannot load (forced here with a test switch; Linux 5.8 to 5.10 looks like this for real):
+On a kernel where one program cannot load (forced here with a test switch):
 
 ```
-yelloweyed ref-0.5.0 doctor
-  ok    kernel                 Linux 6.18.44-fc-v819
+yelloweyed ref-0.6.0 doctor
+  ok    kernel                 Linux 6.8.0-163-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
-  info  lockdown               not readable (securityfs is not mounted, or the kernel has no lockdown)
+  ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /home/user/yelloweye/sensor/bin/ye-kern, version 0.3.2
-  WARN  kernel programs        not everything can run here: ye_sys_exit: left out on request (--test-fail). Event types that will not arrive: FileCreated,FileDeleted,FileRenamed,FileModeChanged,InboundConnectionAccepted,MemfdCreated,ProcessTraced,CredentialsChanged,BpfProgramLoaded
+  ok    loader                 /sensor/ye-kern, version 0.4.0
+  WARN  kernel programs        not everything can run here: ye_sys_exit: left out on request (--test-fail). Event types that will not arrive: FileCreated,FileModified,FileDeleted,FileRenamed,FileModeChanged,FileCapabilitiesChanged,SensitiveFileRead,ListeningConnectionCreated.Udp,InboundConnectionAccepted,MemfdCreated,ProcessTraced,ProcessMemoryWritten,CredentialsChanged,BpfProgramLoaded,KernelModuleUnloaded,KexecLoaded,FileSystemMounted,NamespaceChanged,RootDirectoryChanged,RawSocketCreated,IoUringCreated,SystemTimeChanged,HostnameChanged
                                -> the sensor starts without them and says so in every heartbeat (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). --strict refuses to start instead
-  info  output directory       /var/lib/exec-corpus/diag/ev-doctor does not exist yet; the sensor creates it (mode 0750)
-  info  service manager        PID 1 is "process_api", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs /home/user/yelloweye/sensor/bin/yelloweyed --out-dir /var/log/yelloweye
+  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
+  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
+                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
   ok    live test: process     started a program: the event arrived
   skip  live test: file        ye_sys_exit cannot run on this kernel (see kernel programs)
   ok    live test: network     opened a TCP connection on loopback: the event arrived
@@ -97,11 +97,11 @@ result: can run, with the warnings above (0 failed, 1 warnings)
 
 | Exit code | The log says | Cause | What to do |
 |---|---|---|---|
-| 64 | `--modules: unknown module "bogus" (the modules are process, file, network, kernel)`; `--log-level must be one of error, warn, info, debug`; `no output: give --out-dir, --syslog or --stdout`; `flag provided but not defined` | A mistake in the arguments | Fix `ExecStart=` in the unit (or the command line), then `systemctl daemon-reload` and `systemctl restart yelloweyed` |
-| 2, or ended by a signal | `panic: ...` or `SIGABRT: abort` followed by the Go runtime's list of goroutines; `ye-kern: signal: ...` | The sensor crashed, or systemd's watchdog ended a sensor that had stopped answering (`WatchdogSec=30s` sends SIGABRT). Exit status 2 is what a Go program ends with in both cases, which is why a mistake in the arguments is 64 and not 2 | Nothing: the unit starts it again after five seconds. One panic comes back at every start: `index out of range [6]` in `emit`, see "A panic right after the start" below. Keep the lines from the journal; they hold no data of other processes. Until kit v6 the unit did not restart after status 2 |
+| 64 | `--modules: unknown module "bogus" (the modules are process, file, network, kernel, logon)`; `--log-level must be one of error, warn, info, debug`; `no output: give --out-dir, --syslog or --stdout`; `flag provided but not defined` ; `configuration: ...` with the line | A mistake in the arguments or in the configuration file | Fix the line the message names (`yelloweyed --config FILE --check-config` checks a file and starts nothing), or `ExecStart=` in the unit, then `systemctl daemon-reload` and `systemctl restart yelloweyed` |
+| 2, or ended by a signal | `panic: ...` or `SIGABRT: abort` followed by the Go runtime's list of goroutines; `ye-kern: signal: ...` | The sensor crashed, or systemd's watchdog ended a sensor that had stopped answering (`WatchdogSec=30s` sends SIGABRT). Exit status 2 is what a Go program ends with in both cases, which is why a mistake in the arguments is 64 and not 2 | Nothing: the unit starts it again after five seconds. Keep the lines from the journal; they hold no data of other processes. Until kit v6 the unit did not restart after status 2 |
 | 10 | `ye-kern: not enough privilege to load BPF programs: this process has no CAP_BPF and no CAP_PERFMON` and `ye-kern: hint: start it as root, or give it CAP_BPF and CAP_PERFMON (the unit does: AmbientCapabilities=CAP_BPF CAP_PERFMON)`. With one of the two: `this process has no CAP_PERFMON`. With both and still refused: `the kernel refused to load BPF programs although CAP_BPF and CAP_PERFMON are there: ...` | The process did not get both capabilities, or something else forbids `bpf` | See "Exit code 10" below |
-| 11 | `ye-kern: cannot run on this kernel: the kernel has no BTF` and `hint: /sys/kernel/btf/vmlinux is missing: the kernel must be built with CONFIG_DEBUG_INFO_BTF=y. There is no fallback for such kernels in this sensor` | The kernel was built without BTF | Another kernel, or another collector on that host (auditd). The sensor has no fallback for this and says why in `REVIEW-V6.md`. Kit v6 and older printed the same message on a kernel that has BTF when a system-call filter answered `EPERM` to `faccessat2`: see "Older systemd" below |
-| 12 | `cannot run on this kernel: the kernel has no BPF ring buffer (it came with Linux 5.8)`; or `--strict: 1 program(s) asked for cannot run on this kernel (see above)`; or `--strict: the startup snapshot cannot run on this kernel: ...` | The kernel is older than 5.8, or `--strict` is set and something is missing | Without `--strict` the sensor starts with what the kernel can run and reports the rest (section 3). Older than 5.8: another collector |
+| 11 | `ye-kern: cannot run on this kernel: the kernel has no BTF` and `hint: /sys/kernel/btf/vmlinux is missing: the kernel must be built with CONFIG_DEBUG_INFO_BTF=y. Without it only process events and logons are possible, through the proc connector (--fallback)` | The kernel was built without BTF | `--fallback`, which `install.sh` sets up by itself on such a host ("A kernel without BPF for this" in section 3), or another kernel. Kit v6 and older printed the same message on a kernel that has BTF when a system-call filter answered `EPERM` to `faccessat2`: see "Older systemd" below |
+| 12 | `cannot run on this kernel: the kernel has no BPF ring buffer (it came with Linux 5.8)`; or `--strict: 1 program(s) asked for cannot run on this kernel (see above)`; or `--strict: the startup snapshot cannot run on this kernel: ...` | The kernel has no BPF ring buffer, or `--strict` is set and something is missing | Without `--strict` the sensor starts with what the kernel can run and reports the rest (section 3). Without a ring buffer: `--fallback`, as for exit code 11 |
 | 13 | `the process programs do not load on this kernel: ...` and `hint: run 'ye-kern --check -v' for the full verifier output and report it with the kernel version` | The kernel's verifier rejected the three programs every module depends on. **Not tested**: no kernel at hand does this | Run that command and keep its output; it is what a fix needs |
 | 1 | `... too many open files (out of file descriptors: raise the limit with ulimit -n, or LimitNOFILE= in the unit; the sensor needs about 32)` or `ye-kern: hint: the process ran out of file descriptors: ...` | The limit on open files is below what the sensor needs. Measured on the test VM: it starts with 28 and fails with 27 | `ulimit -n 1024` in the shell that starts it. A systemd service gets its limit from the unit, not from your shell, and the default there is far above this |
 | 1 | `output directory: mkdir ...: no such file or directory (the parent directory does not exist: create it, or choose another --out-dir)` | `--out-dir` points below a directory that is not there | Create the parent or change the option |
@@ -116,19 +116,19 @@ When the sensor did not start, the daemon ends its log with `the sensor did not 
 
 ### Exit code 10
 
-Started by hand without root: use `sudo`, or give the process the two capabilities the way the unit does. Without systemd:
+Started by hand without root: use `sudo`, or give the process the three capabilities the way the unit does. Without systemd:
 
 ```
-sudo setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs /usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye
+sudo setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye
 ```
 
-Under systemd, the capabilities come from `AmbientCapabilities=CAP_BPF CAP_PERFMON` in the unit. Three things can keep them from arriving:
+Under systemd, the capabilities come from `AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_AUDIT_READ` in the unit (the third one is for logons: without it the sensor runs and says `ProgramsMissing` `audit`). Three things can keep them from arriving:
 
-1. A systemd older than 246 (Ubuntu 20.04 has 245, RHEL 8 has 239). It cannot give an account these two capabilities at all: see "Older systemd" below. `install.sh` sees this and installs the service to start as root instead.
-2. A kernel older than 5.8, which has neither capability. The sensor cannot run there in any case (exit code 12 as root).
+1. A systemd older than 246 (Ubuntu 20.04 has 245, RHEL 8 has 239). It cannot give an account the first two at all: see "Older systemd" below. `install.sh` sees this and installs the service to start as root instead.
+2. A kernel older than 5.8, which knows neither of the two. Where it can run the programs all the same (RHEL 8), or runs the fallback, the service starts as root or with other capabilities; `install.sh` sees to that.
 3. SELinux or another LSM denying `bpf` to the service. `ausearch -m avc -ts recent | grep -e yelloweye -e ye-kern` shows a denial if there is one. **Not tested** with this sensor.
 
-A container is a fourth: it needs both capabilities, access to `bpf()` through its seccomp profile, and the host's PID namespace or the host's `/proc`. See "A container, or any PID namespace of its own" in section 3.
+A container is a fourth: it needs the capabilities, access to `bpf()` through its seccomp profile, and the host's PID namespace or the host's `/proc`. See "A container, or any PID namespace of its own" in section 3.
 
 ### Older systemd
 
@@ -139,7 +139,8 @@ A container is a fourth: it needs both capabilities, access to `bpf()` through i
 | 247 and later | Debian 11 and later, Ubuntu 22.04 and later, RHEL 9 | nothing | the unit as shipped |
 | 246 | no distribution release looked at | `@system-service` has no `faccessat2`; `ProtectProc=` is ignored | the unit as shipped: it answers a filtered call with ENOSYS since kit v7 (below) |
 | 245 | Ubuntu 20.04 | as 246, and `CAP_BPF` and `CAP_PERFMON` are unknown, by name and by number | `install.sh` adds `yelloweyed-as-root.conf` (below) |
-| 239 | RHEL 8 | as 245, and `@system-service` also lacks `pidfd_open`, `pidfd_send_signal` and `rseq`; `ProtectClock=`, `ProtectHostname=`, `ProtectKernelLogs=` and `RestrictSUIDSGID=` are ignored | the same; whether a RHEL 8 kernel can run the programs is **not tested** |
+| 239 | RHEL 8 | as 245, and `@system-service` also lacks `pidfd_open`, `pidfd_send_signal` and `rseq`; `ProtectClock=`, `ProtectHostname=`, `ProtectKernelLogs=` and `RestrictSUIDSGID=` are ignored | the same. RHEL 8.4 and later kernels run the programs (`exec-corpus/results/v10/kernel-lab.md`) |
+| 219 | RHEL 7 | as 239, and there is no `@system-service` group and no `LogsDirectory=` | `install.sh` also adds `yelloweyed-old-systemd.conf` and makes the log directory; the kernel there runs the fallback only |
 
 **Capabilities.** Before 246 systemd knows the capabilities of the kernel headers it was built with and no others, and it refuses a number above the last one it has a name for. So neither `AmbientCapabilities=CAP_BPF CAP_PERFMON` nor `AmbientCapabilities=38 39` works there; the second was this guide's advice in kit v6 and it was wrong. `install.sh` checks the systemd version and, on an older one, whether its library knows the name (`grep -a cap_bpf /usr/lib/systemd/libsystemd-shared-*.so`). If not, it installs `/etc/systemd/system/yelloweyed.service.d/10-as-root.conf`:
 
@@ -149,20 +150,16 @@ User=root
 SecureBits=
 AmbientCapabilities=
 CapabilityBoundingSet=
-CapabilityBoundingSet=CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_AUDIT_READ
 ```
 
-The service then starts as root with CAP_SYS_ADMIN as the only capability it can have. Both programs give it up once the kernel programs are attached, as they do when started with `sudo`, and cannot get it back by running a program, because `NoNewPrivileges` stays on (tested: with it the capability sets stay empty after an exec, without it CAP_SYS_ADMIN is back). What is weaker than the account `yelloweye`: the two processes are uid 0 without capabilities, so inside the unit's sandbox they can still signal other processes of root and write root's files where the sandbox allows writing, which is `/var/log/yelloweye`. `sudo ./install.sh --as-root` chooses this on any systemd; installing again without the option removes the drop-in where it is not needed.
+The service then starts as root with CAP_SYS_ADMIN and CAP_AUDIT_READ as the only capabilities it can have. Both programs give them up once the kernel programs are attached, as they do when started with `sudo`, and cannot get them back by running a program, because `NoNewPrivileges` stays on (tested: with it the capability sets stay empty after an exec, without it CAP_SYS_ADMIN is back). What is weaker than the account `yelloweye`: the two processes are uid 0 without capabilities, so inside the unit's sandbox they can still signal other processes of root and write root's files where the sandbox allows writing, which is `/var/log/yelloweye`. `sudo ./install.sh --as-root` chooses this on any systemd; installing again without the option removes the drop-in where it is not needed.
 
 **The system-call filter.** A call that is not in `@system-service` gets the error the unit names. Until kit v6 that was `EPERM`. The C library inside `ye-kern` asks for the kernel's type information with `faccessat2`, falls back to the older call only on `ENOSYS`, and so reported `/sys/kernel/btf/vmlinux` as inaccessible: the sensor ended with exit code 11, "the kernel has no BTF", on a kernel that has it. Since v7 the unit answers `ENOSYS` (`SystemCallErrorNumber=ENOSYS`) and `ye-kern` falls back on `EPERM` as well, which also covers container runtimes whose filters answer that way. If you maintain your own unit or seccomp profile for the sensor, use `ENOSYS` for calls outside the list.
 
 ### Lockdown
 
 `cat /sys/kernel/security/lockdown` shows the mode in brackets. `integrity`, which Secure Boot usually selects, does not restrict what the sensor does. `confidentiality` restricts BPF programs that read kernel memory [VERIFIED: https://www.man7.org/linux/man-pages/man7/kernel_lockdown.7.html lists BPF among the restricted features]. Whether the sensor's programs still load there is **not tested**; the doctor warns and lets its loader check decide, because that check loads every program for real.
-
-### A panic right after the start: an empty host name
-
-`panic: runtime error: index out of range [6] with length 6`, with `main.(*Sensor).emit` in the lines after it, a moment after the `started:` line and again after every restart: the host name is the empty string and `/etc/machine-id` is missing or empty. This is an open defect of the daemon, reproduced on the test VM (`../REVIEW-V8.md`, 4.1). Look with `hostname` and `cat /etc/machine-id`. Give the host a name (`sudo hostnamectl set-hostname NAME`; without systemd `sudo hostname NAME`) and start the sensor again.
 
 ## 3. It runs, but events are missing
 
@@ -177,28 +174,29 @@ By default the sensor starts with whatever the kernel can run and says exactly w
 | `ActionsMissing` | The `ActionType` values that cannot arrive from this host. This is the one to join detections against |
 | `Snapshot` | How processes older than the sensor were learned: `full`, `lite` (command lines read from `/proc`, no loss), `none` (switched off with `--no-snapshot`), `unavailable` (asked for, cannot run: such processes stay unknown until they exec or fork, and `UnknownActors` counts their events) |
 
-All three `...Missing` fields are empty strings when everything asked for is running. What to expect by kernel, from the loader's own rules (`ye-kern --self-test` checks them) and from relocating the programs against the BTF of 46 real kernels (`exec-corpus/results/v7/core-audit.md`):
+All three `...Missing` fields are empty strings when everything asked for is running. What to expect by kernel, as measured on 35 distribution kernels (`exec-corpus/results/v10/kernel-lab.md`):
 
 | Kernel | Runs | Missing |
 |---|---|---|
-| 5.18 and later | Everything | Nothing |
-| 5.11 to 5.17 | Everything; snapshot `lite` | Nothing |
-| 5.8 to 5.10 | Process module; network module without accepted connections; of the kernel module only module loads | `ProgramsMissing` `ye_sys_exit`; `ModulesMissing` `file` (and `kernel` where the kernel has no module support); `ActionsMissing` all file events, `InboundConnectionAccepted`, `MemfdCreated`, `ProcessTraced`, `CredentialsChanged`, `BpfProgramLoaded` |
-| Older than 5.8, or no BTF | Nothing | The sensor does not start (exit code 12 or 11) |
+| 5.18 and later, and RHEL 9 and 10 | Everything | Nothing |
+| 5.8 to 5.17 with BTF, and RHEL 8.4 and later (4.18) | Everything; snapshot `lite` | Nothing |
+| No BTF or no ring buffer, down to 3.10 | With `--fallback`: processes, changed credentials, logons, accounts | `ProgramsMissing` `bpf`; `ModulesMissing` `file,network`; all their event types and most of the kernel module's in `ActionsMissing` |
+| The same, before 3.16 (RHEL 7) | The kernel passes audit messages to auditd only: successful logons come from session numbers, failed ones and account changes not at all | also `audit`, with those event types |
+| A kernel built without kprobes and without fentry (some virtual machine monitors do that) | Everything but UDP | `ProgramsMissing` `ye_udp4,ye_udp6`; `ActionsMissing` `ConnectionSuccess.Udp,DnsQuery` |
 
-A kernel whose tracepoint passes other arguments than the programs read (a different order, another type) loses that one program, with `the kernel's ... tracepoint passes other arguments than the ones this sensor reads` as the reason; the loader compares them at every start (since v7). None of the 46 kernels does.
+A kernel whose tracepoint passes other arguments than the programs read (a different order, another type) loses that one program, with `the kernel's ... tracepoint passes other arguments than the ones this sensor reads` as the reason; the loader compares them at every start (since v7). None of the kernels looked at does.
 
 Ubuntu 20.04's 5.8 kernel (`5.8.0-63-generic`) was built without BTF, and its 5.11 (`5.11.0-46-generic`) with it: on that release, whether a kernel can run the sensor depends on the build, and the doctor's first lines say which.
 
-Only the 6.18 kernel of the test VM ran the sensor. The rows for other kernels are what the loader decides from a kernel's BTF, exercised by forcing programs out on that one kernel; behaviour on a real 5.10 or 5.15 host is **not tested**. The doctor's live test is the check to run on each new kernel.
+The doctor's live test is the check to run on each new kernel.
 
 The journal line at start looks like this (one program forced out):
 
 ```
 ye-kern: ye_sys_exit is not running (file and kernel events, accepted connections): left out on request (--test-fail)
-ye-kern: DEGRADED: 1 program(s) asked for are not running; modules that still send events: process,network
-yelloweyed: started: yelloweyed ref-0.5.0, ye-kern 0.3.2, Linux 6.18.44-fc-v819, modules process,network, snapshot full, output to files in /var/lib/exec-corpus/diag/ev-degraded17
-yelloweyed: DEGRADED: programs not running: ye_sys_exit: left out on request (--test-fail). Modules without any events: file,kernel. Event types that cannot arrive: FileCreated,FileDeleted,FileRenamed,FileModeChanged,InboundConnectionAccepted,MemfdCreated,ProcessTraced,CredentialsChanged,BpfProgramLoaded. Every heartbeat says so (ProgramsMissing, ModulesMissing, ActionsMissing); --strict makes this fatal
+ye-kern: DEGRADED: 1 program(s) asked for are not running; modules that still send events: process,network,kernel,logon
+yelloweyed: started: yelloweyed ref-0.6.0, ye-kern 0.4.0, Linux 6.8.0-163-generic, modules process,network,kernel,logon, snapshot full, output to files in /opt/x/ev
+yelloweyed: DEGRADED: programs not running: ye_sys_exit: left out on request (--test-fail). Modules without any events: file. Event types that cannot arrive: FileCreated,FileModified,FileDeleted,FileRenamed,FileModeChanged,FileCapabilitiesChanged,SensitiveFileRead,ListeningConnectionCreated.Udp,InboundConnectionAccepted,MemfdCreated,ProcessTraced,ProcessMemoryWritten,CredentialsChanged,BpfProgramLoaded,KernelModuleUnloaded,KexecLoaded,FileSystemMounted,NamespaceChanged,RootDirectoryChanged,RawSocketCreated,IoUringCreated,SystemTimeChanged,HostnameChanged. Every heartbeat says so (ProgramsMissing, ModulesMissing, ActionsMissing); --strict makes this fatal
 ```
 
 `--strict` turns all of this into a refusal to start (exit code 12), for fleets where a partly blind sensor is worse than none.
@@ -213,6 +211,37 @@ LinuxSensorEvents_CL
 | where tostring(h.ActionsMissing) has "FileCreated"
 | project DeviceName, KernelRelease = tostring(h.Kern.release), ProgramsMissing = tostring(h.ProgramsMissing), ActionsMissing = tostring(h.ActionsMissing)
 ```
+
+### A kernel without BPF for this
+
+`--fallback` lets the sensor run where the BPF programs cannot: RHEL 7, Debian 10, Ubuntu 20.04 with 5.4 or 5.8, SLES 15 SP3, UEK 6. It needs CAP_NET_ADMIN (the kernel's proc connector), CAP_SYS_PTRACE (what programs of other accounts run) and CAP_AUDIT_READ; `install.sh` installs `yelloweyed-fallback.conf` for that. What to expect:
+
+- `ProcessCreated`, `ProcessExited`, `CredentialsChanged`, and the logon module. No file, network or other kernel events. The heartbeat has `"rung":"proc"` in `Kern`.
+- The kernel only says that something happened to a process; the rest is read from `/proc` a moment later. A program that ended by then has no command line (`ImageUnavailable`), one that runs another in its place at once (`timeout`, `env`) shows the second one twice, and one that rewrote its command line at once is shown with the forgery.
+- When another program on the host switches the proc connector off (on older kernels one counter serves all its users), the sensor notices within seconds, ends with exit code 1, and the unit starts it again.
+- `SensorDropped` with `Reason` `proc_read_blocked`: reading about this process in `/proc` did not come back. A process can bring that about for itself, so it is worth a look.
+
+### No logons, or logons without an address
+
+The logon module reads what the kernel passes on from sshd, login, sudo, su and the account tools. On the host:
+
+```
+sudo auditctl -s | head -n 1        # "enabled 1" is what it takes; "enabled 0": nothing is passed on
+```
+
+auditd turns auditing on, and so does systemd's journal where `Audit=yes` holds (`/etc/systemd/journald.conf`; the default in systemd 255). `audit=1` on the kernel command line does it for good. Without auditing `LogonSuccess` comes from new session numbers (`Source` `session_id`), without an address and a few seconds later, and there are no failed logons and no account changes. The messages exist only in the host's own network and user namespace: in a container that means `--net=host`. auditd and the sensor do not disturb each other; the sensor reads a copy. If the heartbeat's `ProgramsMissing` has `audit`, the reason is in the journal.
+
+### An event type I expected is not there
+
+In this order:
+
+1. `ActionsMissing` in the heartbeat: this kernel cannot send it (above).
+2. `ActionsOff`: the configuration has it switched off. What each profile leaves out is in `../README.md`, "Event types".
+3. `FilteredByRule`: a rule of the configuration or of the profile dropped it. The rules that come with the profile can be switched off with `"profile_filters": false`.
+4. `RepeatsCounted`, `KernelRepeats`: the same thing had been reported a moment before. An event that stands for repeats has `RepeatCount`.
+5. `WithheldByOutput`: this output has a list of event types of its own.
+
+`yelloweyed --config FILE --check-config` says in words what a configuration amounts to.
 
 ### A container, or any PID namespace of its own
 
@@ -236,13 +265,9 @@ What is lost with `ProcLookups` `off`: processes that were already running when 
 
 Tested by putting the sensor into a PID namespace with `unshare`, with a host process and a namespace process sharing a number; **not tested** with Docker or Kubernetes themselves, and the capabilities and the seccomp profile such a container needs are yours to grant.
 
-### Every event has `ReportId` 0
-
-And no `DeviceName`: the host name is the empty string, and this time there is a machine id, so the sensor runs (the same defect as the panic in section 2). Events are written, but `reportid-gaps.kql` cannot see a loss on this host, and the exit of a process the sensor never saw start can carry the event's number in `ProcessId`. Give the host a name and restart the sensor.
-
 ### Loss
 
-The heartbeat counts every way an event can fail to arrive: `KernelDropped` (ring buffer full: raise `--ring-mb`), `RateLimited` (one process over `--rate` file events a second: by design, and reported per process as `SensorDropped`), `OutputErrors` (a file or syslog write failed: disk full, receiver down), `DecodeErrors`, `Unaccounted` (another process read the sensor's ring buffer). `sentinel/queries/sensor-loss.kql` and `sensor-integrity.kql` read them.
+The heartbeat counts every way an event can fail to arrive: `KernelDropped` (ring buffer full: raise `--ring-mb`), `RateLimited` (one process over `--rate` events of one kind a second: by design, and reported per process as `SensorDropped`), `OutputErrors` (a file or syslog write failed: disk full, receiver down), `DecodeErrors`, `Unaccounted` (another process read the sensor's ring buffer). `RecursionMissesAtMost`, on kernels from 7.0 on that can preempt everything, is no count of losses but the most there can have been. `sentinel/queries/sensor-loss.kql` and `sensor-integrity.kql` read them.
 
 ### The self-check and the doctor disagree with you
 
@@ -253,8 +278,8 @@ The heartbeat counts every way an event can fail to arrive: `KernelDropped` (rin
 The sensor logs to stderr, which under systemd is the journal. At the default level it writes one line at start, one at stop, and warnings. Lines carry the journal's priority, so `journalctl -u yelloweyed -p warning` shows only what is wrong.
 
 ```
-yelloweyed: started: yelloweyed ref-0.5.0, ye-kern 0.3.2, Linux 6.18.44-fc-v819, modules process,file,network,kernel, snapshot full, output to files in /var/lib/exec-corpus/diag/ev-signals
-yelloweyed: stopped after 5s: 147 events written
+yelloweyed: started: yelloweyed ref-0.6.0, ye-kern 0.4.0, Linux 6.8.0-163-generic, modules process,file,network,kernel,logon, snapshot full, output to files in /var/log/yelloweye
+yelloweyed: stopped after 28s: 60 events written
 ```
 
 Two signals change that without a restart:
@@ -269,14 +294,14 @@ sudo systemctl kill --kill-whom=main -s USR2 yelloweyed
 A state dump:
 
 ```
-yelloweyed: state: version ref-0.5.0, up 1s, log level info, modules process,file,network,kernel, missing none
-yelloweyed: state: events written 52, decode errors 0, unknown actors 0, own test events consumed 2, handler panics 0
-yelloweyed: state: kernel submitted 153, dropped 0, rate limited 0, unaccounted 0, ring high water 3360 of 8388608 bytes
-yelloweyed: state: process cache 101 entries, 0 evictions; self-check file:ok, passed 1, failed 0
-yelloweyed: state: output files in /var/lib/exec-corpus/diag/ev-signals: 0 event(s) lost, last error: <nil>; writing events-2026112406.json, 5 event(s) not yet on disk
-yelloweyed: state: heap 1529 KiB, from the system 6743 KiB, goroutines 7, log lines dropped so far 0
-yelloweyed: state: PID namespace host: this process is 17321 here and 17321 for the kernel (0: no event of its own yet); process ids are looked up in /proc
-yelloweyed: state: loader {"kern":"0.3.2","abi":2,"release":"6.18.44-fc-v819","machine":"x86_64","rung":"tracepoint","modules":15,"active":"process,file,network,kernel","programs":["ye_exec","ye_fork","ye_exit","ye_sys_exit","ye_tcp_state"],"skipped":{"ye_kmod":"kernel has no module support"},"missing":{},"snapshot":"full","ring_bytes":8388608,"wake_bytes":65536,"rate":500,"burst":2000,"file_limit":6291456,"verify_entry":false,"uid":0,"lockdown":"unknown"}
+yelloweyed: state: version ref-0.6.0, up 24s, log level info, modules process,file,network,kernel,logon, missing none
+yelloweyed: state: events written 58, decode errors 0, unknown actors 0, own test events consumed 20, handler panics 0
+yelloweyed: state: kernel submitted 136, dropped 0, rate limited 0, unaccounted 0, ring high water 1088 of 8388608 bytes
+yelloweyed: state: process cache 67 entries, 0 evictions; self-check file:ok, passed 10, failed 0
+yelloweyed: state: output files in /var/log/yelloweye: 0 event(s) lost, last error: <nil>; writing events-2026122405.json, 0 event(s) not yet on disk
+yelloweyed: state: heap 1571 KiB, from the system 11990 KiB, goroutines 7, log lines dropped so far 0
+yelloweyed: state: PID namespace host: this process is 152 here and 152 for the kernel (0: no event of its own yet); process ids are looked up in /proc
+yelloweyed: state: loader {"kern":"0.4.0","abi":3,"release":"6.8.0-163-generic","machine":"x86_64","rung":"tracepoint","variant":"current","udp_hook":"fentry","preempt_guard":false,"kinds":1167291448350,"seen_s":60,"watch":64,"modules":31,"active":"process,file,network,kernel,logon","programs":["ye_exec","ye_fork","ye_exit","ye_tcp_state","ye_udp4","ye_udp6","ye_kmod","ye_sys_exit"],"skipped":{},"missing":{},"snapshot":"full","ring_bytes":8388608,"wake_bytes":65536,"rate":500,"burst":2000,"file_limit":6291456,"verify_entry":false,"uid":0,"lockdown":"none"}
 ```
 
 For debug logging from the first line, start it with `--log-level debug` (or `--debug`, which also passes on what libbpf says while loading). The log never contains anything a process did: no command lines, file names, addresses or user names, at any level. That is tested (a marked command line and file name must be in the events and absent from the log, with debug on and a state dump taken).
@@ -305,50 +330,58 @@ Then, on a Linux machine with the kit, as root (root is needed because the progr
 sudo ./sensor/bin/ye-kern --check-btf ./target.btf
 ```
 
-`result: ready` means every program fits that kernel's layout. The feature lines say which modules would run. On the test VM's own BTF:
+`result: ready` means every program fits that kernel's layout. The feature lines say which modules would run. For the same Ubuntu kernel:
 
 ```
-ye-kern 0.3.2 check: Linux 6.18.44-fc-v819 x86_64, against BTF from /sys/kernel/btf/vmlinux
+ye-kern 0.4.0 check: Linux 6.8.0-163-generic x86_64, against BTF from /sys/kernel/btf/vmlinux
   kernel BTF             ok       /sys/kernel/btf/vmlinux
   ring buffer            ok       Linux 5.8
-  task storage           ok       Linux 5.11; file and kernel modules
+  task storage           ok       Linux 5.11; without it the variants of the syscall programs for older kernels are used
   copy_from_user_task    ok       Linux 5.18; without it the startup snapshot has no command lines
-  x86-64 registers       ok       the syscall programs are x86-64 only
+  registers              ok       the saved registers are the ones this build reads
   program ye_exec        ok       process start
   program ye_fork        ok       fork
   program ye_exit        ok       process exit
   program ye_sys_exit    ok       file and kernel events, accepted connections
   program ye_sys_enter   ok       --verify-entry
+  program ye_create      ok       file creations (only used before Linux 4.19)
+  program ye_create_n    ok       file creations on ext4 and btrfs (only used before Linux 4.19)
   program ye_tcp_state   ok       TCP connections
-  program ye_kmod        no       kernel module loads: kernel has no module support
+  program ye_udp4        ok       UDP flows and DNS queries over IPv4
+  program ye_udp6        ok       UDP flows and DNS queries over IPv6
+  program ye_kmod        ok       kernel module loads
   program ye_snap        ok       startup snapshot with command lines
   program ye_snap_lite   ok       startup snapshot without command lines
-  relocations            ok       424 of 424 field and type lookups resolve against this BTF
+  relocations            ok       1083 field and type lookups: 1046 resolve against this BTF, 37 are for what other kernels have instead, 0 missing
   startup snapshot       full
   modules                process,file,network,kernel (asked for: process,file,network,kernel)
 result: ready: nothing speaks against it; run as root to load the programs for real
 ```
 
-And against a layout that lacks a field the programs read (the same file with one field renamed, as a control):
+And against a layout that lacks a field the programs read (a copy of the test VM's file with one field renamed, as a control):
 
 ```
-ye-kern 0.3.2 check: Linux 6.18.44-fc-v819 x86_64, against BTF from /var/tmp/yev7ex/renamed.btf
-  kernel BTF             ok       /var/tmp/yev7ex/renamed.btf
+ye-kern 0.4.0 check: Linux 6.18.44-fc-v5705 x86_64, against BTF from ./renamed.btf
+  kernel BTF             ok       ./renamed.btf
   ring buffer            ok       Linux 5.8
-  task storage           ok       Linux 5.11; file and kernel modules
+  task storage           ok       Linux 5.11; without it the variants of the syscall programs for older kernels are used
   copy_from_user_task    ok       Linux 5.18; without it the startup snapshot has no command lines
-  x86-64 registers       ok       the syscall programs are x86-64 only
+  registers              ok       the saved registers are the ones this build reads
   program ye_exec        ok       process start
   program ye_fork        ok       fork
   program ye_exit        ok       process exit
   program ye_sys_exit    ok       file and kernel events, accepted connections
   program ye_sys_enter   ok       --verify-entry
+  program ye_create      ok       file creations (only used before Linux 4.19)
+  program ye_create_n    ok       file creations on ext4 and btrfs (only used before Linux 4.19)
   program ye_tcp_state   ok       TCP connections
+  program ye_udp4        ok       UDP flows and DNS queries over IPv4
+  program ye_udp6        ok       UDP flows and DNS queries over IPv6
   program ye_kmod        no       kernel module loads: kernel has no module support
   program ye_snap        ok       startup snapshot with command lines
   program ye_snap_lite   ok       startup snapshot without command lines
-  relocations            FAIL     420 of 424 field and type lookups resolve against this BTF
-  unresolved: "prog 'ye_exec': relo #10: <byte_off> [68] struct task_struct.real_parent (0:3 @ offset 16)","prog 'ye_fork': relo #8: <byte_off> [68] struct task_struct.real_parent (0:3 @ offset 16)","prog 'ye_snap': relo #13: <byte_off> [68] struct task_struct.real_parent (0:3 @ offset 16)","prog 'ye_snap_lite': relo #13: <byte_off> [68] struct task_struct.real_parent (0:3 @ offset 16)"
+  relocations            FAIL     1065 field and type lookups: 1027 resolve against this BTF, 34 are for what other kernels have instead, 4 missing
+  unresolved: "prog 'ye_exec': relo #21: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)","prog 'ye_fork': relo #20: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)","prog 'ye_snap': relo #26: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)","prog 'ye_snap_lite': relo #26: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)"
   startup snapshot       full
   modules                process,file,network,kernel (asked for: process,file,network,kernel)
 result: cannot_run: the sensor cannot run on this kernel
@@ -384,9 +417,7 @@ The two better roads in full. A socket rsyslog reads itself (tested with RHEL's 
 ```
 echo 'input(type="imuxsock" Socket="/run/yelloweye-syslog.sock")' | sudo tee /etc/rsyslog.d/20-yelloweye.conf
 sudo systemctl restart rsyslog
-sudo systemctl edit yelloweyed      # then, under [Service]:
-#   ExecStart=
-#   ExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --syslog unixgram:/run/yelloweye-syslog.sock
+sudoedit /etc/yelloweye/yelloweyed.json      # add:  "options": { "syslog": "unixgram:/run/yelloweye-syslog.sock" }
 sudo systemctl restart yelloweyed
 ```
 
@@ -396,13 +427,12 @@ TCP to a listener on the same host needs the unit's network sandbox opened for t
 
 ```
 [Service]
-PrivateNetwork=no
 IPAddressDeny=
 IPAddressAllow=localhost
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ExecStart=
-ExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --syslog tcp:127.0.0.1:5514
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 ```
+
+and `"options": { "syslog": "tcp:127.0.0.1:5514" }` in the configuration file.
 
 **Through `/dev/log`.** On a host with systemd that socket is journald's; `yelloweyed --doctor --syslog unixgram:/dev/log` says so. It is reachable inside the unit's sandbox (tested). Three things happen to a message there, and the sensor is told about none of them:
 
@@ -428,8 +458,8 @@ fish: the same lines.
 sudo ./sensor/install.sh --uninstall
 ```
 
-stops the service and removes the unit and the two binaries. `/var/log/yelloweye`, the account `yelloweye` and the group `yelloweye-logreaders` stay; remove them by hand once the logs are no longer needed.
+stops the service and removes the unit, its drop-ins and the two binaries. `/etc/yelloweye`, `/var/log/yelloweye`, the account `yelloweye` and the group `yelloweye-logreaders` stay; remove them by hand once the logs are no longer needed.
 
 ## What this guide could not test
 
-The test VM has kernel 6.18, no SELinux, no lockdown and one architecture, and its only systemd is 255, started by the test in namespaces of its own. So these are written from documentation, source code and staged stand-ins, not from a reproduction on the real thing: the unit under a systemd older than 255 (the capability names, the smaller system-call filter, the settings it ignores), RHEL's rsyslog setup (its two module lines were given to Ubuntu's rsyslog), SELinux denials, lockdown `confidentiality`, Docker and Kubernetes (a PID namespace made with `unshare` stood in), Azure Monitor Agent behind rsyslog or syslog-ng (the agent's forwarding configuration was used, pointed at a listener), arm64, and any kernel other than 6.18 actually running the programs.
+The test VM has no SELinux and no lockdown, and its only systemd is 255, started by the test in namespaces of its own. So these are written from documentation, source code and staged stand-ins, not from a reproduction on the real thing: the unit under a systemd older than 255 (the capability names, the smaller system-call filter, the settings it ignores), RHEL's rsyslog setup (its two module lines were given to Ubuntu's rsyslog), SELinux denials, lockdown `confidentiality`, Docker and Kubernetes (a PID namespace made with `unshare` stood in), Azure Monitor Agent behind rsyslog or syslog-ng (the agent's forwarding configuration was used, pointed at a listener), and arm64 hardware (the kernels were booted in an emulator, with the kit's own user space).

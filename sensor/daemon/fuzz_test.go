@@ -33,6 +33,7 @@ func seedRecords() [][]byte {
 	}
 	return [][]byte{
 		execRec(100, 1, 5e9, 5e9, 1000, "/usr/bin/bash", "bash", "-c", "echo hi; id"),
+		newRec(YE_K_EXEC, 0, 5e9, 101, 5e9, 1000).ids(1, 1000, 4, credSet{}).bytes(), // the program had ended before its file could be asked for
 		execRec(101, 100, 6e9, 6e9, 0, "/usr/bin/curl", "curl", "--password=TelemetrySecret123", "bad\xff\xfe", ""),
 		newRec(YE_K_EXEC, YE_FL_ARGV_TRUNC|YE_FL_UFAULT, 5e9, 7, 5e9, 0).path(YE_F_EXE_PATH, "/memfd:x", YE_PF_PSEUDO).bytes(),
 		newRec(YE_K_SNAP, YE_FL_KTHREAD, 1e9, 2, 1e9, 0).field(YE_F_COMM, []byte("kthreadd\x00\x00\x00\x00\x00\x00\x00\x00")).bytes(),
@@ -103,7 +104,10 @@ func FuzzRecord(f *testing.F) {
 			}
 			for _, k := range []string{"FolderPath", "InitiatingProcessFolderPath", "PreviousFolderPath"} {
 				a, _ := m["AdditionalFields"].(string)
-				if v, ok := m[k].(string); ok && !strings.HasPrefix(v, "/") && !strings.Contains(a, "PathUnresolved") {
+				// "unknown" stands for a program that had ended before its file could be asked for. The
+				// event about that program says so; one that only names it as the actor need not.
+				gone := m[k] == unknown && (k == "InitiatingProcessFolderPath" || strings.Contains(a, "ImageUnavailable"))
+				if v, ok := m[k].(string); ok && !gone && !strings.HasPrefix(v, "/") && !strings.Contains(a, "PathUnresolved") {
 					t.Fatalf("%s is not absolute and not marked unresolved: %q", k, l)
 				}
 			}
@@ -189,16 +193,16 @@ func FuzzRedact(f *testing.F) {
 // panic, the module lists stay within the known modules, and the event types reported as
 // missing come from the table and from nowhere else.
 func FuzzHello(f *testing.F) {
-	f.Add([]byte(`{"kern":"0.3.0","abi":2,"release":"6.8.0","active":"process,network","snapshot":"lite","missing":{"ye_sys_exit":"no task storage"}}`))
+	f.Add([]byte(`{"kern":"0.4.0","abi":3,"release":"6.8.0","active":"process,network","snapshot":"lite","missing":{"ye_sys_exit":"no task storage"}}`))
 	f.Add([]byte(`{"active":"process","missing":{"ye_tcp_state":"x","ye_kmod":"y"},"skipped":{"ye_kmod":"kernel has no module support"}}`))
 	f.Add([]byte(`{"code":11,"reason":"cannot run on this kernel: the kernel has no BTF","hint":"rebuild"}`))
 	f.Add([]byte(`{"active":5,"missing":[1,2],"snapshot":{}}`))
 	f.Add([]byte(`[]`))
 	f.Add([]byte{0xff, '{', '"'})
-	known := map[string]bool{"process": true, "file": true, "network": true, "kernel": true}
+	known := map[string]bool{"process": true, "file": true, "network": true, "kernel": true, "logon": true}
 	inTable := map[string]bool{}
-	for _, a := range actionNeeds {
-		inTable[a.action] = true
+	for i := range actionTable {
+		inTable[actionTable[i].name] = true
 	}
 	old := lg.level.Swap(lvError) // the warnings about a degraded sensor are not the subject here
 	f.Cleanup(func() { lg.level.Store(old) })

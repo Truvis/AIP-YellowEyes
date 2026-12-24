@@ -34,11 +34,16 @@ type field struct {
 
 // Event is an ordered list of columns. Empty strings are not added: an absent JSON
 // property becomes a null column, which is what the table expects.
-type Event struct{ f []field }
+// rid is where ReportId stands in the list; Sensor.begin sets it.
+type Event struct {
+	f   []field
+	rid int
+	ns  bool // the process is in a user namespace of its own (filter.go)
+}
 
 // Reset empties the event for reuse and keeps its memory. S adds a string column unless the
 // string is empty. I adds an integer column, always: 0 is a value. B adds a boolean column.
-func (e *Event) Reset() { e.f = e.f[:0] }
+func (e *Event) Reset() { e.f, e.rid, e.ns = e.f[:0], 0, false }
 func (e *Event) S(k, v string) {
 	if v != "" {
 		e.f = append(e.f, field{k: k, t: fStr, s: v})
@@ -53,23 +58,28 @@ func (e *Event) B(k string, b bool) {
 	e.f = append(e.f, field{k: k, t: fBool, n: n})
 }
 
-// Get returns a string column (used by tests and by the syslog size guard).
-func (e *Event) Get(k string) (string, bool) {
+// find returns a column, nil when the event does not have it.
+func (e *Event) find(k string) *field {
 	for i := range e.f {
 		if e.f[i].k == k {
-			return e.f[i].s, true
+			return &e.f[i]
 		}
+	}
+	return nil
+}
+
+// Get returns a string column.
+func (e *Event) Get(k string) (string, bool) {
+	if f := e.find(k); f != nil {
+		return f.s, true
 	}
 	return "", false
 }
 
 // Set replaces a string column if it exists.
 func (e *Event) Set(k, v string) {
-	for i := range e.f {
-		if e.f[i].k == k {
-			e.f[i].s = v
-			return
-		}
+	if f := e.find(k); f != nil {
+		f.s = v
 	}
 }
 
@@ -170,20 +180,20 @@ func render(dst []byte, e *Event, ascii bool) []byte {
 		dst = append(dst, '"')
 		dst = append(dst, f.k...) // keys are compile-time column names
 		dst = append(dst, '"', ':')
-		switch f.t {
-		case fStr:
-			dst = appendJSONString(dst, f.s, ascii)
-		case fInt:
-			dst = strconv.AppendInt(dst, f.n, 10)
-		case fBool:
-			if f.n != 0 {
-				dst = append(dst, "true"...)
-			} else {
-				dst = append(dst, "false"...)
-			}
-		}
+		dst = appendValue(dst, f, ascii)
 	}
 	return append(dst, '}')
+}
+
+// appendValue appends the value of one column.
+func appendValue(dst []byte, f *field, ascii bool) []byte {
+	switch f.t {
+	case fInt:
+		return strconv.AppendInt(dst, f.n, 10)
+	case fBool:
+		return strconv.AppendBool(dst, f.n != 0)
+	}
+	return appendJSONString(dst, f.s, ascii)
 }
 
 // af builds the JSON text that goes into the AdditionalFields column: a small JSON object of
@@ -197,7 +207,7 @@ type af struct{ b []byte }
 // one, then writes the member's name.
 func (a *af) key(k string) {
 	if len(a.b) == 0 {
-		a.b = append(a.b, '{')
+		a.b = append(make([]byte, 0, 192), '{') // room for nearly every event, in one piece
 	} else {
 		a.b = append(a.b, ',')
 	}

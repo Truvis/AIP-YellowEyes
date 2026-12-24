@@ -12,6 +12,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -82,7 +84,7 @@ func fakeHost(t *testing.T, files map[string]string) doctorOpts {
 		runKern: func(...string) ([]byte, int, error) { return []byte(kernReady), 0, nil }}
 }
 
-const kernReady = `{"kern":"0.3.0","abi":2,"release":"6.8.0","machine":"x86_64","lockdown":"integrity","btf":true,"loaded":true,"snapshot":"full",
+const kernReady = `{"kern":"0.4.0","abi":3,"release":"6.8.0","machine":"x86_64","lockdown":"integrity","btf":true,"loaded":true,"snapshot":"full",
 "modules_active":"process,file,network,kernel","result":"ready","hint":"","programs":{"ye_exec":{"ok":true,"reason":""},"ye_kmod":{"ok":false,"reason":"kernel has no module support"}}}`
 
 // diagnose runs the doctor with JSON output and returns the findings by the name of the check,
@@ -114,6 +116,39 @@ func diagnose(t *testing.T, o doctorOpts) (map[string]finding, int) {
 	return by, code
 }
 
+// The loader is asked about what the configuration switches on, and about nothing else.
+func TestDoctorAsksForWhatIsOn(t *testing.T) {
+	o := fakeHost(t, nil)
+	var asked []string
+	o.runKern = func(a ...string) ([]byte, int, error) { asked = a; return []byte(kernReady), 0, nil }
+	o.sw = mustBuild(t, `{"events": {"ConnectionSuccess.Udp": false, "DnsQuery": false}}`).sw
+	diagnose(t, o)
+	i := slices.Index(asked, "--kinds")
+	if i < 0 {
+		t.Fatalf("asked without --kinds: %v", asked)
+	}
+	n, err := strconv.ParseUint(asked[i+1], 10, 64)
+	if err != nil || n&(1<<YE_K_UDP|1<<YE_K_DNS) != 0 || n&(1<<YE_K_TCP_CONNECT) == 0 {
+		t.Errorf("asked for the kinds %x", n)
+	}
+}
+
+// What the doctor says about a kernel's version: a kernel before 5.8 may have the backports, and
+// one before 5.18 gives less at start.
+func TestDoctorKernelVersions(t *testing.T) {
+	for rel, want := range map[string][2]string{
+		"4.18.0-553.el8_10.x86_64": {"info", "with backports"}, "5.7.19-generic": {"info", "with backports"},
+		"5.8.0-63-generic": {"ok", "before 5.18"}, "5.18.0-1-generic": {"ok", "Linux 5.18.0-1-generic"}, "7.0.1": {"ok", "Linux 7.0.1"},
+	} {
+		o := fakeHost(t, nil)
+		o.release = rel
+		by, _ := diagnose(t, o)
+		if f := by["kernel"]; f.Status != want[0] || !strings.Contains(f.Detail, want[1]) {
+			t.Errorf("%s: %+v, want %v", rel, f, want)
+		}
+	}
+}
+
 // TestDoctorFindings: first a host where everything is in order (exit 0, every check ok, the
 // live test skipped because it was not asked for). Then one case per thing that can be wrong.
 // Each case changes one file, or one answer of ye-kern, and names the check that has to report
@@ -137,6 +172,11 @@ func TestDoctorFindings(t *testing.T) {
 		check, status, inFix string
 		exit                 int
 	}
+	procOnly := func(o *doctorOpts) {
+		o.runKern = func(...string) ([]byte, int, error) {
+			return []byte(`{"kern":"0.4.0","abi":3,"result":"proc_only","missing":["ye_exec"],"programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 3, nil
+		}
+	}
 	cases := []struct {
 		name  string
 		setup func(o *doctorOpts)
@@ -146,8 +186,8 @@ func TestDoctorFindings(t *testing.T) {
 		{"no BTF", nil, map[string]string{"/sys/kernel/btf/vmlinux": "-"}, want{"kernel BTF", "fail", "CONFIG_DEBUG_INFO_BTF", 1}},
 		{"lockdown confidentiality", nil, map[string]string{"/sys/kernel/security/lockdown": "none integrity [confidentiality]"}, want{"lockdown", "warn", "integrity mode", 3}},
 		{"lockdown unreadable", nil, map[string]string{"/sys/kernel/security/lockdown": "-"}, want{"lockdown", "info", "", 0}},
-		{"old kernel", func(o *doctorOpts) { o.release = "5.4.0-26-generic" }, nil, want{"kernel", "warn", "auditd", 3}},
-		{"kernel 5.10", func(o *doctorOpts) { o.release = "5.10.0-8-amd64" }, nil, want{"kernel", "warn", "5.11", 3}},
+		{"old kernel", func(o *doctorOpts) { o.release = "5.4.0-26-generic" }, nil, want{"kernel", "info", "", 0}},
+		{"kernel 5.10", func(o *doctorOpts) { o.release = "5.10.0-8-amd64" }, nil, want{"kernel", "ok", "", 0}},
 		{"kernel 5.15", func(o *doctorOpts) { o.release = "5.15.0-25-generic" }, nil, want{"kernel", "ok", "", 0}},
 		{"no privilege", func(o *doctorOpts) { o.euid, o.capEff = 1000, 0 }, nil, want{"privileges", "warn", "as root", 3}},
 		{"one capability", func(o *doctorOpts) { o.euid, o.capEff = 994, 1<<capBPF }, nil, want{"privileges", "warn", "as root", 3}},
@@ -157,7 +197,7 @@ func TestDoctorFindings(t *testing.T) {
 		{"loader is a directory", func(o *doctorOpts) { o.kern = filepath.Dir(o.kern) }, nil, want{"loader", "fail", "the ye-kern program itself", 1}},
 		{"loader from another build", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(strings.Replace(kernReady, `"abi":2`, `"abi":9`, 1)), 0, nil
+				return []byte(strings.Replace(kernReady, `"abi":3`, `"abi":9`, 1)), 0, nil
 			}
 		}, nil, want{"loader", "fail", "same build", 1}},
 		{"loader prints garbage", func(o *doctorOpts) {
@@ -166,18 +206,28 @@ func TestDoctorFindings(t *testing.T) {
 			want{"loader", "fail", "SHA256SUMS", 1}},
 		{"degraded", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.3.0","abi":2,"loaded":true,"snapshot":"lite","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
+				return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"lite","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
 				"programs":{"ye_sys_exit":{"ok":false,"reason":"the kernel has no task storage for BPF"}}}`), 3, nil
 			}
 		}, nil, want{"kernel programs", "warn", "ActionsMissing", 3}},
 		{"cannot run", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.3.0","abi":2,"result":"cannot_run","hint":"use another collector","programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 12, nil
+				return []byte(`{"kern":"0.4.0","abi":3,"result":"cannot_run","hint":"use another collector","programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 12, nil
 			}
 		}, nil, want{"kernel programs", "fail", "use another collector", 1}},
+		{"only the fallback is possible", procOnly, nil, want{"kernel programs", "fail", "--fallback", 1}},
+		{"only the fallback is possible, and it was asked for", func(o *doctorOpts) { procOnly(o); o.fallback = true }, nil, want{"kernel programs", "warn", "process events", 3}},
+		{"no BTF and the fallback", func(o *doctorOpts) { o.fallback = true }, map[string]string{"/sys/kernel/btf/vmlinux": "-"}, want{"kernel BTF", "info", "", 0}},
+		{"audit messages cannot be read", func(o *doctorOpts) {
+			o.runKern = func(...string) ([]byte, int, error) {
+				return []byte(strings.Replace(strings.Replace(kernReady, `"result":"ready"`, `"result":"degraded"`, 1), `"missing":[]`, `"missing":["audit"]`, 1)), 3, nil
+			}
+		}, nil, want{"kernel programs", "warn", "ActionsMissing", 3}},
+		{"a configuration that is right", nil, map[string]string{defaultConfig: `{"profile": "minimal"}`}, want{"configuration", "ok", "", 0}},
+		{"a mistake in the configuration", nil, map[string]string{defaultConfig: `{"profil": "minimal"}`}, want{"configuration", "fail", "--check-config", 1}},
 		{"not loaded", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.3.0","abi":2,"result":"not_verified"}`), 10, nil
+				return []byte(`{"kern":"0.4.0","abi":3,"result":"not_verified"}`), 10, nil
 			}
 		}, nil, want{"kernel programs", "warn", "as root", 3}},
 		{"output directory open to others", func(o *doctorOpts) { os.Chmod(o.outDir, 0o777) }, nil, want{"output directory", "fail", "chmod 0750", 1}},
@@ -197,7 +247,7 @@ func TestDoctorFindings(t *testing.T) {
 		{"descriptor limit as usual", func(o *doctorOpts) { o.nofile = 1024 }, nil, want{"open file limit", "", "", 0}},
 		{"no startup snapshot", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.3.0","abi":2,"loaded":true,"snapshot":"unavailable","modules_active":"process,file,network,kernel","result":"degraded","missing":[],"programs":{}}`), 3, nil
+				return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"unavailable","modules_active":"process,file,network,kernel","result":"degraded","missing":[],"programs":{}}`), 3, nil
 			}
 		}, nil, want{"kernel programs", "warn", "Snapshot", 3}},
 	}
@@ -281,7 +331,7 @@ func TestDoctorJournaldSocket(t *testing.T) {
 func TestDoctorDegradedNamesEventTypes(t *testing.T) {
 	o := fakeHost(t, nil)
 	o.runKern = func(...string) ([]byte, int, error) {
-		return []byte(`{"kern":"0.3.0","abi":2,"loaded":true,"snapshot":"lite","modules_active":"process,file,kernel","result":"degraded","missing":["ye_tcp_state"],
+		return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"lite","modules_active":"process,file,kernel","result":"degraded","missing":["ye_tcp_state"],
 		"programs":{"ye_tcp_state":{"ok":false,"reason":"the kernel offers no inet_sock_set_state tracepoint to BPF"},"ye_kmod":{"ok":false,"reason":"kernel has no module support"}}}`), 3, nil
 	}
 	by, code := diagnose(t, o)
@@ -295,11 +345,11 @@ func TestDoctorDegradedNamesEventTypes(t *testing.T) {
 	// that module, accepted connections are what is lost.
 	o.modules = "process,network"
 	o.runKern = func(...string) ([]byte, int, error) {
-		return []byte(`{"kern":"0.3.0","abi":2,"loaded":true,"snapshot":"full","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
+		return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"full","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
 		"programs":{"ye_sys_exit":{"ok":false,"reason":"the kernel has no task storage for BPF"}}}`), 3, nil
 	}
 	by, _ = diagnose(t, o)
-	if got := by["kernel programs"]; !strings.HasSuffix(got.Detail, "will not arrive: InboundConnectionAccepted") {
+	if got := by["kernel programs"]; !strings.HasSuffix(got.Detail, "will not arrive: ListeningConnectionCreated.Udp,InboundConnectionAccepted") {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -407,7 +457,7 @@ func TestDoctorText(t *testing.T) {
 	f.Close()
 	b, _ := os.ReadFile(f.Name())
 	s := string(b)
-	for _, want := range []string{"yelloweyed " + sensorVersion + " doctor", "FAIL  kernel BTF", "-> the kernel must be built with CONFIG_DEBUG_INFO_BTF=y", "result: cannot run as it is (1 failed"} {
+	for _, want := range []string{"yelloweyed " + sensorVersion + " doctor", "FAIL  kernel BTF", "-> the BPF programs need a kernel built with CONFIG_DEBUG_INFO_BTF=y", "result: cannot run as it is (1 failed"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("text output lacks %q:\n%s", want, s)
 		}

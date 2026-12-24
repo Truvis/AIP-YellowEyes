@@ -30,11 +30,13 @@ typedef struct { __u32 val; } kgid_t;
 /* Files. A dentry is a name in a directory, an inode the file itself, a vfsmount one mounted
  * file system. ye_put_path walks the parents of dentries and mounts to build a path. */
 struct qstr { __u32 len; const unsigned char *name; };
-struct super_block { unsigned long s_magic; __u32 s_dev; };
+struct file_system_type;
+struct super_block { unsigned long s_magic; __u32 s_dev; struct file_system_type *s_type; };
 struct inode { __u16 i_mode; kuid_t i_uid; kgid_t i_gid; unsigned long i_ino; long long i_size;
                unsigned int i_nlink; struct super_block *i_sb; };
 struct dentry { struct dentry *d_parent; struct qstr d_name; struct inode *d_inode; };
 struct vfsmount { struct dentry *mnt_root; struct super_block *mnt_sb; };
+struct file_system_type { const char *name; };
 /* A struct mount contains its struct vfsmount (the member mnt). The program gets from the one
  * to the other with the offset of that member. */
 struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; };
@@ -53,15 +55,33 @@ struct fs_struct { struct path root; struct path pwd; };
 struct mm_struct { unsigned long arg_start; unsigned long arg_end; struct file *exe_file; };
 /* The user and group ids of a task. */
 struct cred { kuid_t uid; kgid_t gid; kuid_t suid; kgid_t sgid; kuid_t euid; kgid_t egid;
-              kuid_t fsuid; kgid_t fsgid; };
+              kuid_t fsuid; kgid_t fsgid; struct user_namespace *user_ns; };
+/* level is 0 for the user namespace the host was started with, and for a process id that exists
+ * in the first PID namespace only. */
+struct user_namespace { int level; };
+struct pid { unsigned int level; };
+/* Before Linux 4.19 a task kept its process ids in an array instead of thread_pid. The namespace
+ * its children go into is what can be read there. */
+struct pid_namespace { unsigned int level; };
+struct nsproxy { struct pid_namespace *pid_ns_for_children; };
 /* signal_struct is shared by the threads of a process. live counts the threads still running;
  * tty is the controlling terminal, whose name is what ye_put_proc reports. */
 struct tty_struct { char name[64]; };
 struct signal_struct { atomic_t live; struct tty_struct *tty; };
-/* status has the TS_COMPAT bit while a 32-bit system call is being served (x86). */
-struct thread_info { __u32 status; };
+/* status has the TS_COMPAT bit while a 32-bit system call is being served (x86). flags has a
+ * bit for a 32-bit task (arm64). */
+struct thread_info { unsigned long flags; __u32 status; };
 /* mode is not 0 while the task has a seccomp filter. */
 struct seccomp { int mode; };
+/* The control groups of a task. dfl_cgrp is its place in the unified (version 2) tree. On a host
+ * that still runs version 1 that is the root, and the group of one of the version 1 controllers
+ * is asked for instead (subsys, by the number the running kernel gives that controller). kn is
+ * the directory in cgroupfs; its parent member got a new name in Linux 6.15. */
+struct kernfs_node { const char *name; struct kernfs_node *parent; };
+struct kernfs_node___new { struct kernfs_node *__parent; };
+struct cgroup { struct kernfs_node *kn; };
+struct cgroup_subsys_state { struct cgroup *cgroup; };
+struct css_set { struct cgroup_subsys_state *subsys[16]; struct cgroup *dfl_cgrp; };
 /* One thread. pid is the thread id, tgid the process id (the pid of the group leader).
  * real_parent is the parent, parent the tracer while one is attached. start_boottime: when the
  * task was created, in ns of CLOCK_BOOTTIME. ptraced: the list of tasks this one traces.
@@ -72,7 +92,10 @@ struct task_struct { struct thread_info thread_info; int pid; int tgid; struct t
                      struct fs_struct *fs; struct files_struct *files; struct signal_struct *signal;
                      int exit_code; unsigned int flags; struct task_struct *parent;
                      struct list_head ptraced; struct list_head ptrace_entry;
-                     struct seccomp seccomp; unsigned int ptrace; };
+                     struct seccomp seccomp; unsigned int ptrace; struct css_set *cgroups; struct nsproxy *nsproxy;
+                     struct pid *thread_pid; unsigned int self_exec_id; };
+/* Before Linux 5.5 (RHEL 8's 4.18 among them) start_boottime was called real_start_time. */
+struct task_struct___old { __u64 real_start_time; };
 /* What execve is loading. filename: as the caller passed it. interp: the file the kernel loads
  * in the end, which is the interpreter when the target is a script. */
 struct linux_binprm { struct file *file; const char *filename; const char *interp; };
@@ -81,8 +104,18 @@ struct linux_binprm { struct file *file; const char *filename; const char *inter
 struct sock_common { __be32 skc_daddr; __be32 skc_rcv_saddr; __be16 skc_dport; __u16 skc_num;
                      unsigned short skc_family; volatile unsigned char skc_state;
                      struct in6_addr skc_v6_daddr; struct in6_addr skc_v6_rcv_saddr; };
-struct sock { struct sock_common __sk_common; __u16 sk_protocol; __u16 sk_type; int sk_err; };
+struct sock { struct sock_common __sk_common; __u16 sk_protocol; __u16 sk_type; int sk_err; unsigned char sk_userlocks : 4; };
 struct socket { struct sock *sk; };
+/* What udp_sendmsg is asked to send. msg_name: the destination, copied into kernel memory, or
+ * NULL on a connected socket. msg_iter: where the data is. An iterator is a list of buffers
+ * (iov, called __iov since Linux 6.4) or, since 6.0, one buffer (ubuf); iter_type says which. The
+ * number that stands for "one buffer" is not the same in every kernel and is looked up. */
+struct iovec { void *iov_base; __u64 iov_len; };
+struct iov_iter { unsigned long iov_offset; };
+struct iov_iter___old { const struct iovec *iov; };
+struct iov_iter___new { const struct iovec *__iov; };
+struct iov_iter___ubuf { __u8 iter_type; void *ubuf; unsigned long count; };
+struct msghdr { void *msg_name; int msg_namelen; struct iov_iter msg_iter; };
 /* A loaded BPF program: the id bpftool shows, its name, its type. */
 struct bpf_prog_aux { __u32 id; char name[16]; };
 struct bpf_prog { enum bpf_prog_type type; struct bpf_prog_aux *aux; };
@@ -96,9 +129,15 @@ struct bpf_iter__task { struct bpf_iter_meta *meta; struct task_struct *task; };
  * 32-bit (int 0x80 / ia32) syscalls pass them in bx, cx, dx, si, di, bp.
  * The ___x86 at the end of the name is a CO-RE "flavour": everything from the three underscores
  * on is ignored when the type is matched, so this is the kernel's struct pt_regs. The suffix
- * says whose register names are meant; a build for arm64 needs a second flavour (see build.sh). */
+ * says whose register names are meant. */
 struct pt_regs___x86 { unsigned long bx; unsigned long cx; unsigned long dx; unsigned long si;
                        unsigned long di; unsigned long bp; unsigned long r10; unsigned long r8;
                        unsigned long r9; unsigned long orig_ax; };
+/* arm64: arguments in x0 to x7, but x0 is also where the result goes, so at the exit of a call
+ * the first argument is taken from orig_x0. */
+struct pt_regs___a64 { unsigned long regs[31]; unsigned long orig_x0; int syscallno; };
 #pragma clang attribute pop
+/* The number of a cgroup controller differs between kernel builds: looked up by name at load. */
+enum cgroup_subsys_id___ye { pids_cgrp_id___ye = 1, memory_cgrp_id___ye = 2 };
+enum iter_type___ye { ITER_UBUF___ye = 1 };
 #endif

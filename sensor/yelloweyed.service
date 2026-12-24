@@ -21,7 +21,10 @@ NotifyAccess=main
 # By default the sensor starts with whatever this kernel can run and says in every heartbeat
 # what is missing (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). Add --strict to
 # make it refuse to start instead. --log-level debug (or SIGUSR2, below) for more in the journal.
-ExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye
+# What is logged, what is filtered and what an event looks like is in the configuration file. A
+# mistake in it ends the start with exit code 64; check it first with
+#   yelloweyed --config /etc/yelloweye/yelloweyed.json --check-config
+ExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
 # Start it again, five seconds later, however it ended. The exceptions are the exit codes
 # listed below.
 Restart=always
@@ -29,7 +32,7 @@ RestartSec=5s
 # Failures that trying again cannot change end the unit instead of looping every 5 seconds;
 # each leaves its reason in the journal, and 10 to 13 also in the last heartbeat of the events
 # file (KernExitCode, KernError). The codes are yelloweyed's own exit codes:
-#   64  a mistake in the arguments above
+#   64  a mistake in the arguments above or in the configuration file
 #   10  not enough privilege to load BPF programs (the capabilities below did not arrive)
 #   11  the kernel has no BTF (/sys/kernel/btf/vmlinux)
 #   12  the kernel lacks something the sensor cannot do without, or --strict and something is missing
@@ -58,20 +61,21 @@ UMask=0027
 LogsDirectory=yelloweye
 LogsDirectoryMode=0750
 
-# Privilege: what loading and attaching tracing programs needs, nothing more. ye-kern gives
-# both up once the programs are attached; yelloweyed gives them up as soon as it has started
-# ye-kern. CAP_BPF + CAP_PERFMON can read all kernel memory through BPF while held, so the
+# Privilege: what loading and attaching tracing programs needs, and CAP_AUDIT_READ to listen to
+# the audit messages in which PAM, sshd and the account tools report logons and changes of
+# accounts (it does not allow changing anything about auditing; auditd is not needed and is not
+# disturbed). ye-kern gives all three up once the programs are attached; yelloweyed gives them up
+# as soon as it has started ye-kern. CAP_BPF + CAP_PERFMON can read all kernel memory through BPF while held, so the
 # account still deserves to be treated as privileged.
-AmbientCapabilities=CAP_BPF CAP_PERFMON
-CapabilityBoundingSet=CAP_BPF CAP_PERFMON
-# The bounding set above limits what any process of the unit could ever hold to the same two
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_AUDIT_READ
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_AUDIT_READ
+# The bounding set above limits what any process of the unit could ever hold to the same three
 # capabilities. NoNewPrivileges: no exec can add privileges (set-uid, file capabilities).
-# SecureBits=noroot-locked sets the lock on the kernel's noroot flag and not the flag itself
-# (that would be the separate word noroot): the flag stays off, and nothing in the unit can
-# change it. With the two lines above, a process of this unit cannot become uid 0 or gain a
-# capability through it in either case.
+# SecureBits: noroot takes away the kernel's special treatment of uid 0 at an exec, and
+# noroot-locked makes that permanent. (Up to version 9 of the kit only the lock was here, which
+# locked the flag in the position "off".)
 NoNewPrivileges=yes
-SecureBits=noroot-locked
+SecureBits=noroot noroot-locked
 # Kernels before 5.11 charge BPF maps to RLIMIT_MEMLOCK.
 LimitMEMLOCK=infinity
 # No core files: both processes hold command lines of other accounts' processes, in ye-kern
@@ -97,24 +101,29 @@ ProtectHostname=yes
 # record of them (and for the startup snapshot on kernels before 5.18).
 ProtectProc=default
 
-# Kernel-facing surface: bpf(2) is outside @system-service, so it is allowed by name.
+# Kernel-facing surface: bpf(2) is outside @system-service, so it is allowed by name, and so is
+# perf_event_open(2), with which the UDP programs are attached on arm64 before Linux 6.4 and the
+# one for file creations on RHEL 8. It needs CAP_PERFMON, which is gone after the start.
 # A call outside the filter is answered with ENOSYS, "this kernel does not have it", which is
 # what the C library and the Go runtime expect when they try a newer system call before an
 # older one. What "@system-service" contains depends on the systemd version: before 247 it
 # lacks faccessat2, and with EPERM as the answer ye-kern could not find the kernel's BTF there.
-SystemCallFilter=@system-service bpf
+SystemCallFilter=@system-service bpf perf_event_open
 SystemCallErrorNumber=ENOSYS
 # Only the native system call table for the sensor's own processes. This is about what the
 # sensor may call, not about what it observes: 32-bit calls of other processes are reported.
 SystemCallArchitectures=native
 
-# No network at all. To send syslog to a collector (--syslog udp:... or tcp:...), use a
-# drop-in with PrivateNetwork=no, an empty IPAddressDeny= followed by IPAddressAllow= for the
-# collector's address (localhost for one on this host), and
-# RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6. TROUBLESHOOTING.md, section 6.
-RestrictAddressFamilies=AF_UNIX
+# No network: no process of the unit can make an IPv4 or IPv6 socket, and if it could, no packet
+# would pass. AF_NETLINK is the way to the kernel's audit messages, which the kernel sends in the
+# host's network namespace only: with PrivateNetwork=yes (as up to version 9 of the kit) there
+# would be none.
+# To send syslog to a collector (--syslog udp:... or tcp:...), use a drop-in with an empty
+# IPAddressDeny= followed by IPAddressAllow= for the collector's address (localhost for one on
+# this host), and RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6.
+# TROUBLESHOOTING.md, section 6.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any
-PrivateNetwork=yes
 # The rest of the usual hardening: no new namespaces, no realtime scheduling, no creation of
 # set-uid or set-gid files, one execution domain, no memory that is writable and executable
 # at once, the account's System V IPC objects removed at stop, a keyring of its own, and no

@@ -233,48 +233,123 @@ func TestActionsMissing(t *testing.T) {
 			return false
 		}
 	}
-	const all = "process,file,network,kernel"
+	const all = "process,file,network,kernel,logon"
+	// The expected lists are written out for the event types of kit v9 and counted for the rest:
+	// a program that is missing takes every event type with it that names it in the table.
+	of := func(asked string, progs ...string) string {
+		var out []string
+		for i := range actionTable {
+			a := &actionTable[i]
+			if a.prog != "" && moduleSet(asked)[a.module] && gone(progs...)(a.prog) {
+				out = append(out, a.name)
+			}
+		}
+		return strings.Join(out, ",")
+	}
 	for _, c := range []struct {
 		name, asked string
 		gone        []string
-		want        string
+		must        string // some of the event types that have to be in the answer
 	}{
 		{"nothing missing", all, nil, ""},
 		{"the syscall program: files, accepted connections and the kernel module's syscalls", all, []string{"ye_sys_exit"},
-			"FileCreated,FileDeleted,FileRenamed,FileModeChanged,InboundConnectionAccepted,MemfdCreated,ProcessTraced,CredentialsChanged,BpfProgramLoaded"},
+			"FileCreated,FileDeleted,FileRenamed,FileModeChanged,InboundConnectionAccepted,MemfdCreated,ProcessTraced,CredentialsChanged,BpfProgramLoaded,FileModified,NamespaceChanged"},
 		{"the socket program: accepted connections still arrive", all, []string{"ye_tcp_state"}, "ConnectionSuccess,ConnectionFailed,ListeningConnectionCreated"},
 		{"the module-load program", all, []string{"ye_kmod"}, "KernelModuleLoaded"},
-		{"a module not asked for is not missing", "process,network", []string{"ye_sys_exit"}, "InboundConnectionAccepted"},
+		{"the UDP programs", all, []string{"ye_udp4"}, "ConnectionSuccess.Udp,DnsQuery"},
+		{"audit messages: a logon is still seen by its session number", all, []string{"audit"}, "LogonFailed,UserAccountCreated"},
+		{"a module not asked for is not missing", "process,network", []string{"ye_sys_exit"}, "ListeningConnectionCreated.Udp,InboundConnectionAccepted"},
 		{"the process module alone needs none of them", "process", []string{"ye_sys_exit", "ye_tcp_state", "ye_kmod"}, ""},
 		{"entry verification is not an event type", all, []string{"ye_sys_enter"}, ""},
-		{"everything", all, []string{"ye_sys_exit", "ye_tcp_state", "ye_kmod"},
-			"FileCreated,FileDeleted,FileRenamed,FileModeChanged,ConnectionSuccess,ConnectionFailed,ListeningConnectionCreated,InboundConnectionAccepted,MemfdCreated,ProcessTraced,CredentialsChanged,BpfProgramLoaded,KernelModuleLoaded"},
 	} {
-		if got := actionsMissing(c.asked, gone(c.gone...)); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		got := actionsMissing(c.asked, nil, 0, gone(c.gone...))
+		if want := of(c.asked, c.gone...); got != want {
+			t.Errorf("%s: got %q, want %q", c.name, got, want)
+		}
+		for _, m := range strings.Split(c.must, ",") {
+			if m != "" && !strings.Contains(","+got+",", ","+m+",") {
+				t.Errorf("%s: %s is not in %q", c.name, m, got)
+			}
+		}
+		if c.must == "" && got != "" {
+			t.Errorf("%s: got %q, want nothing", c.name, got)
 		}
 	}
-	// Every event type the sensor can write is either a process event or in the table, and
-	// the table names no event type the sensor cannot write: a new record kind without an
-	// entry would be an event type that is never reported as missing.
-	inTable := map[string]bool{}
-	for _, a := range actionNeeds {
-		inTable[a.action] = true
+	if got := actionsMissing(all, nil, 0, gone("ye_tcp_state")); got != "ConnectionSuccess,ConnectionFailed,ListeningConnectionCreated" {
+		t.Errorf("the socket program: %q", got)
 	}
-	process := map[uint8]bool{YE_K_EXEC: true, YE_K_EXIT: true, YE_K_FORK: true, YE_K_SNAP: true, YE_K_NOTICE: true}
-	written := map[string]bool{}
-	for kind := range kindName {
-		if process[kind] {
+	// What is switched off is not missing.
+	sw, _ := newSwitches("balanced", map[string]bool{"KernelModuleLoaded": false})
+	if got := actionsMissing(all, sw, 0, gone("ye_kmod")); got != "" {
+		t.Errorf("an event type that is switched off is reported as missing: %q", got)
+	}
+	// The fallback without BPF makes process records alone: everything with a record kind is missing.
+	proc := actionsMissing(all, nil, 1<<YE_K_EXEC|1<<YE_K_EXIT|1<<YE_K_FORK|1<<YE_K_SNAP|1<<YE_K_CRED, gone())
+	if strings.Contains(proc, "ProcessCreated") || strings.Contains(proc, "CredentialsChanged") || !strings.HasPrefix(proc, "FileCreated,") || !strings.Contains(proc, "DnsQuery") {
+		t.Errorf("the fallback: %q", proc)
+	}
+}
+
+// Every event type the sensor can write is in the table, and the table names none that no
+// record or message is written as: a new record kind without an entry would be an event type
+// that can neither be switched nor be reported as missing.
+func TestActionTable(t *testing.T) {
+	inTable, byKind := map[string]bool{}, map[uint8]bool{}
+	seen := map[string]bool{}
+	for i := range actionTable {
+		a := &actionTable[i]
+		if seen[a.name] {
+			t.Errorf("%s is there twice", a.name)
+		}
+		seen[a.name] = true
+		inTable[a.written()] = true
+		for _, k := range a.kinds {
+			byKind[k] = true
+			if k != YE_K_SYSOP && actionOf(k) != a.written() {
+				t.Errorf("%s names record kind %d, which is written as %s", a.name, k, actionOf(k))
+			}
+		}
+		if (len(a.classes) > 0) != (len(a.kinds) == 1 && a.kinds[0] == YE_K_SYSOP) {
+			t.Errorf("%s: system call classes go with YE_K_SYSOP and with nothing else", a.name)
+		}
+		if a.module == "logon" != (len(a.kinds) == 0) {
+			t.Errorf("%s: only the logon module has no record kinds", a.name)
+		}
+		if ecsTypes[a.written()].cat == "" {
+			t.Errorf("%s has no categories in ecs.go", a.name)
+		}
+	}
+	for kind, name := range kindName {
+		if kind == YE_K_FORK || kind == YE_K_SNAP || kind == YE_K_NOTICE {
 			continue
 		}
-		written[actionOf(kind)] = true
-		if !inTable[actionOf(kind)] {
-			t.Errorf("record kind %d is written as %s, which actionNeeds does not list", kind, actionOf(kind))
+		if !byKind[kind] {
+			t.Errorf("record kind %d (%s) is in no event type", kind, name)
 		}
 	}
-	for a := range inTable {
-		if !written[a] {
-			t.Errorf("actionNeeds lists %s, which no record kind is written as", a)
+	// Every class of a rare system call leads to an event type.
+	for c := uint32(YE_SC_OP_FIRST); c <= YE_SC_RAWSOCK; c++ {
+		if opAction[c] == "" {
+			t.Errorf("system call class %d has no event type", c)
+		}
+	}
+	// A profile never has less than a smaller one, and verbose has everything.
+	var last map[string]bool
+	for _, p := range profileNames {
+		sw, err := newSwitches(p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := range last {
+			if last[n] && !sw.on[n] {
+				t.Errorf("%s is on in a smaller profile and off in %s", n, p)
+			}
+		}
+		last = sw.on
+	}
+	for n, on := range last {
+		if !on {
+			t.Errorf("%s is off in the largest profile", n)
 		}
 	}
 }
@@ -284,13 +359,13 @@ func TestDegradedIsReported(t *testing.T) {
 	g := captureLog(t, lvInfo)
 	s, c := testSensor(t)
 	s.asked, s.modules = "process,file,network,kernel", "process,file,network,kernel"
-	s.onHello([]byte(`{"kern":"0.3.0","abi":2,"active":"process,network","snapshot":"lite","missing":{"ye_sys_exit":"the kernel has no task storage for BPF"}}`))
+	s.onHello([]byte(`{"kern":"0.4.0","abi":3,"active":"process,network","snapshot":"lite","missing":{"ye_sys_exit":"the kernel has no task storage for BPF"}}`))
 	if s.modules != "process,network" || s.missing != "file,kernel" {
 		t.Fatalf("modules %q, missing %q", s.modules, s.missing)
 	}
-	const sysExit = "FileCreated,FileDeleted,FileRenamed,FileModeChanged,InboundConnectionAccepted,MemfdCreated,ProcessTraced,CredentialsChanged,BpfProgramLoaded"
+	sysExit := actionsMissing(s.asked, nil, 0, func(p string) bool { return p == "ye_sys_exit" }) // the list itself: TestActionsMissing
 	g.waitFor(t, "DEGRADED: programs not running: ye_sys_exit: the kernel has no task storage for BPF. Modules without any events: file,kernel. Event types that cannot arrive: "+sysExit+".")
-	g.waitFor(t, "started: yelloweyed "+sensorVersion+", ye-kern 0.3.0, Linux , modules process,network, snapshot lite, output to ")
+	g.waitFor(t, "started: yelloweyed "+sensorVersion+", ye-kern 0.4.0, Linux , modules process,network, snapshot lite, output to ")
 	s.heartbeat("interval", s.started.Add(time.Minute))
 	hb := c.events(t)[0]["_af"].(map[string]any)
 	if hb["Modules"] != "process,network" || hb["ModulesMissing"] != "file,kernel" || hb["ProgramsMissing"] != "ye_sys_exit" || hb["ActionsMissing"] != sysExit || hb["Snapshot"] != "lite" {
@@ -299,7 +374,7 @@ func TestDegradedIsReported(t *testing.T) {
 	// All as asked: the field is there and empty, so a query can rely on it.
 	s2, c2 := testSensor(t)
 	s2.asked, s2.modules = "process,file", "process,file"
-	s2.onHello([]byte(`{"kern":"0.3.0","abi":2,"active":"process,file","missing":{}}`))
+	s2.onHello([]byte(`{"kern":"0.4.0","abi":3,"active":"process,file","missing":{}}`))
 	s2.heartbeat("start", s2.started)
 	if hb := c2.events(t)[0]["_af"].(map[string]any); hb["ModulesMissing"] != "" || hb["ProgramsMissing"] != "" || hb["ActionsMissing"] != "" || hb["Modules"] != "process,file" {
 		t.Fatalf("healthy heartbeat: %v", hb)
@@ -406,7 +481,7 @@ func TestDiagnosticsCarryNoEventData(t *testing.T) {
 	s.sinks = append(s.sinks, fs)
 	const secret = "Sup3rSecretMarker"
 	feed(t, s, execRec(100, 1, 5000, 9000, 1000, "/opt/private-tool-"+secret, "private-tool", "--token", secret, "/home/alice/"+secret+".txt"))
-	s.onHello([]byte(`{"kern":"0.3.0","abi":2,"active":"process,file,network,kernel","missing":{}}`))
+	s.onHello([]byte(`{"kern":"0.4.0","abi":3,"active":"process,file,network,kernel","missing":{}}`))
 	s.heartbeat("interval", s.started.Add(time.Minute))
 	s.dumpState(s.started.Add(2 * time.Minute))
 	fs.Flush()

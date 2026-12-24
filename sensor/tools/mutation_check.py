@@ -3,11 +3,17 @@
 
 Copies sensor/daemon to a temporary directory, plants one deliberate bug at a time and runs
 `go test`. Every bug must make a test fail (a bug that only breaks the build does not count);
-a bug that survives means the tests do not cover what they claim to. Usage: python3 -I sensor/tools/mutation_check.py
-[words: only the cases whose description contains one of them]
+a bug that survives means the tests do not cover what they claim to.
+
+  python3 -I sensor/tools/mutation_check.py [--jobs=N] [words]
+
+words: only the cases whose description contains one of them. --jobs: how many copies are tested at
+a time (default: one less than there are processors).
 """
+import concurrent.futures
 import os
 import pathlib
+import queue
 import shutil
 import subprocess
 import sys
@@ -25,6 +31,50 @@ ENV = dict(os.environ, GOFLAGS="-mod=mod", GOTOOLCHAIN="local", CGO_ENABLED="0")
 # the daemon is reported as a failure of this check, so the list cannot rot quietly. It also
 # means that a comment or a reformatting inside one of these texts breaks its entry.
 MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
+    # the configuration file
+    ("config: a file others can write is read", "config.go", "x.st.Mode().Perm()&0o022 != 0 && x.st.Mode()&os.ModeSticky == 0", "x.st.Mode().Perm()&0o002 != 0 && false"),
+    ("config: a file of another account is read", "config.go", "if sys.Uid != 0 && sys.Uid != uint32(os.Geteuid()) {", "if false {"),
+    ("config: a symbolic link is followed", "config.go", "os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK", "os.O_RDONLY|syscall.O_NONBLOCK"),
+    ("config: a name given twice, once in capitals, is taken", "config.go", "low := strings.ToLower(k); st[n-1].seen[low]", "low := k; st[n-1].seen[low]"),
+    ("config: null passes for the default", "config.go", "} else if t == nil {", "} else if false {"),
+    ("config: the heartbeat can be filtered", "config.go", "\tif neverFiltered(n) {\n\t\treturn fmt.Errorf(\"%s cannot be left out", "\tif false {\n\t\treturn fmt.Errorf(\"%s cannot be left out"),
+    ("config: a filter about everything is taken", "config.go", "if r.actions == nil && len(r.when) == 0 {", "if false {"),
+    # filters and repeats
+    ("filter: unless is ignored", "filter.go", "\t\tif r.unless[i].match(e) {\n\t\t\treturn false\n\t\t}\n", "\t\t_ = i\n"),
+    ("filter: one condition of several is enough", "filter.go", "\t\tif !r.when[i].match(e) {\n\t\t\treturn false\n\t\t}\n", "\t\tif r.when[i].match(e) {\n\t\t\treturn true\n\t\t}\n"),
+    ("filter: keep does not end the search", "filter.go", "\t\t\tr.hits++\n\t\t\treturn !r.keep\n", "\t\t\tr.hits++\n\t\t\tif !r.keep {\n\t\t\t\treturn true\n\t\t\t}\n"),
+    ("filter: what a rule drops is not counted", "filter.go", "\t\t\tr.hits++\n", ""),
+    ("filter: a rule by path hides a process in its own user namespace", "filter.go", "\tif r.bypath && e.ns {\n\t\treturn false\n\t}\n", ""),
+    ("filter: a column that is not there matches a star", "filter.go", "\tv, ok := columnText(e, c.column)\n\tif !ok {\n\t\treturn false\n\t}\n", "\tv, _ := columnText(e, c.column)\n"),
+    ("filter: a network with host bits is taken as it is", "filter.go", "if !ip.Equal(n.IP) {", "if false && !ip.Equal(n.IP) {"),
+    ("filter: an unknown member of AdditionalFields is taken", "filter.go", "if dotted && !knownMember[member] {", "if false {"),
+    ("repeats: the same event type is enough to be a repeat", "filter.go", "\t\t\tb = append(b, f.s...)\n", ""),
+    ("repeats: a read from another session counts as the same", "filter.go", '!(f.k == "LoginSessionId" && action == "SensitiveFileRead")', "true"),
+    ("repeats: with a full table events are lost instead of written", "filter.go", "\t\treturn false, nil // full:", "\t\treturn true, nil // full:"),
+    ("repeats: the window never ends", "filter.go", "x != nil && t.Before(x.until)", "x != nil"),
+    ("repeats: what was counted is not written", "filter.go", "if q[i].n > 0 {", "if q[i].n > 1<<40 {"),
+    # the shape of the output
+    ("shape: a column that is needed to see losses can be dropped", "shape.go", 'var mustHave = []string{"TimeGenerated", "ActionType", "DeviceName", "SensorBootId", "ReportId"}', 'var mustHave = []string{"TimeGenerated", "ActionType"}'),
+    ("shape: AdditionalFields as an object is written as text", "shape.go", 'if sh.objects && f.k == "AdditionalFields" {', "if false {"),
+    ("shape: added fields are left out", "shape.go", "\t\tput(sh.add[i].k, &sh.add[i])\n", "\t\t_ = i\n"),
+    # logons
+    ("logon: a login id a process gave itself is a logon", "logon.go", '\t\tif w.self {\n\t\t\taction = "LoginUidSet"\n\t\t}\n', ""),
+    ("logon: a session is reported twice, by PAM and by its number", "logon.go", "\t\t\tdelete(l.waiting, ses)\n\t\t\tl.remember(ses)\n", ""),
+    ("logon: a refusal by PAM is reported by sshd again", "logon.go", "\tif t, ok := l.pamSaid[pid]; ok && m.t.Sub(t) < failGrace {\n\t\treturn\n\t}\n", ""),
+    ("logon: any program can vouch for a session", "logon.go", 'logonType(q.FileName, "") != "Other" && systemProgram(q.FolderPath)', 'logonType(q.FileName, "") != "Other"'),
+    ("logon: the program a message names is not compared with the sender", "logon.go", "samePlace(exe) != samePlace(p.FolderPath)", "false"),
+    ("logon: connections beyond the table are not counted", "logon.go", "\t\t\tl.noRoom++\n", ""),
+    ("logon: a command sudo refused is not reported", "logon.go", '\t\t\ts.logonEvent("LogonFailed", m, p, uid, ses, "command_not_allowed")\n', ""),
+    # rare system calls, DNS, containers
+    ("mount: high bits of the flags hide a mount", "ops.go", "fl := uint64(uint32(arg[3]))", "fl := arg[3]"),
+    ("mount: the password in a mount source is written", "ops.go", 'a.S("MountSource", s.red.apply(src))', 'a.S("MountSource", src)'),
+    ("DNS: a name keeps its capitals", "ops.go", "\tname = strings.ToLower(sb.String())\n", "\tname = sb.String()\n"),
+    ("DNS: a dot inside a label looks like two labels", "ops.go", "\t\t\t\tsb.WriteByte('\\\\')\n", ""),
+    ("container: the unit that started a container stands for what runs in it", "container.go", "\t\t\tif !users {\n\t\t\t\tunit = \"\"\n", "\t\t\tif !users && false {\n\t\t\t\tunit = \"\"\n"),
+    ("container: any 64 characters are an id", "container.go", "isHex(name[n-64:]) && ", ""),
+    ("doctor: UDP programs are missed though UDP events are switched off", "doctor.go", "\tif d.o.sw != nil { // what is switched off", "\tif false { // what is switched off"),
+    # an upper bound is not a loss
+    ("health: recursion misses are a loss where they are only a bound", "health.go", "\t\tif !s.missAtMost {\n", "\t\tif true {\n"),
     ("DEL (0x7f) written raw into JSON", "jsonenc.go", "case c < 0x20 || c == 0x7f || (ascii && c == ';'):", "case c < 0x20 || (ascii && c == ';'):"),
     ("semicolons left in syslog payloads", "jsonenc.go", "(ascii && c == ';')", "(ascii && c == '\\x00')"),
     ("invalid UTF-8 bytes dropped instead of shown", "jsonenc.go", "dst = append(dst, '\\\\', '\\\\', 'x', hexdig[c>>4], hexdig[c&15])", "dst = append(dst, '?')"),
@@ -53,7 +103,7 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
     ("path segment length not checked", "frames.go", "\t\tif n > len(b)-i-1 {\n\t\t\treturn Path{}, errPath\n\t\t}\n", ""),
     ("second occurrence of a field overrides the first", "frames.go", "if id != 0 && id < maxFields && r.has&(1<<id) == 0 {", "if id != 0 && id < maxFields {"),
     ("syslog size guard edits the shared event", "output.go", "\tm := &s.scratch\n\tm.f = append(m.f[:0], e.f...)\n", "\tm := e\n"),
-    ("syslog size guard skips the last resort", "output.go", "\tm.f = append(m.f[:0], e.f[:reportIDField+1]...)\n\tm.S(\"AdditionalFields\", `{\"Truncated\":true}`)\n", ""),
+    ("syslog size guard skips the last resort", "output.go", "\tm.f = append(m.f[:0], e.f[:e.rid+1]...)\n\tm.S(\"AdditionalFields\", `{\"Truncated\":true}`)\n", ""),
     ("events lost in the buffer are not counted", "output.go", "\ts.lost += s.pending - delivered\n", "\t_ = delivered\n"),
     ("events that did reach the file counted as lost", "output.go", "bytes.Count(b[lead:n], []byte{'\\n'})", "bytes.Count(b[lead:lead], []byte{'\\n'})"),
     ("no fresh line after a torn one", "output.go", "\t\ts.resync = b[n-1] != '\\n'\n", ""),
@@ -62,7 +112,7 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
     ("a FIFO is accepted as the events file", "output.go", "st.Mode&syscall.S_IFMT != syscall.S_IFREG || int(st.Uid) != os.Geteuid()", "false"),
     ("files on network filesystems are hashed", "output.go", "ino.Nlink == 0 || remoteFS[ino.Magic]", "ino.Nlink == 0"),
     ("a file that changed size since exec is hashed", "output.go", " || uint64(st.Size) != ino.Size", ""),
-    ("a handler panic kills the sensor", "sensor.go", "\t\tif recover() != nil {\n\t\t\ts.cnt.panics++\n\t\t\ts.cnt.decodeErr++\n\t\t}\n", ""),
+    ("a handler panic kills the sensor", "sensor.go", "\t\tif recover() != nil {\n\t\t\ts.cnt.panics++\n\t\t\ts.cnt.decodeErr++\n\t\t}\n\t}()\n\ts.dispatch(r)", "\t}()\n\ts.dispatch(r)"),
     ("ptrace target taken from the number the caller passed", "sensor.go", "a.I(\"TargetPid\", int64(tgid))", "a.I(\"TargetPid\", int64(arg))"),
     ("a mismatched memfd is not flagged", "sensor.go", "\t\tif r.Flags&YE_FL_OBJ_MISMATCH != 0 {\n\t\t\t// memfd_create", "\t\tif false {\n\t\t\t// memfd_create"),
     ("empty command line left empty", "sensor.go", "\tif argvMissing { // exec with an empty argv", "\tif false { // exec with an empty argv"),
@@ -86,9 +136,9 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
     ("log: a failing stderr is not noticed", "log.go", "\t\tl.broken.Store(true) // stderr is gone", "\t\tl.broken.Store(false) // stderr is gone"),
     # what runs and what is missing (diag.go, health.go)
     ("modules: running ones reported as missing", "diag.go", "\t\tif !act[m] {\n\t\t\tout = append(out, m)", "\t\tif act[m] {\n\t\t\tout = append(out, m)"),
-    ("event types of modules not asked for reported as missing", "diag.go", "\t\tif want[a.module] && gone(a.prog) {", "\t\tif gone(a.prog) {"),
-    ("accepted connections attributed to the socket program", "diag.go", '{"InboundConnectionAccepted", "network", "ye_sys_exit"}', '{"InboundConnectionAccepted", "network", "ye_tcp_state"}'),
-    ("an event type left out of the table of what programs produce", "diag.go", '\t{"KernelModuleLoaded", "kernel", "ye_kmod"},\n', ""),
+    ("event types of modules not asked for reported as missing", "diag.go", "if a.prog == \"\" || !want[a.module] || (sw != nil", "if a.prog == \"\" || (false && !want[a.module]) || (sw != nil"),
+    ("accepted connections attributed to the socket program", "actions.go", '{"InboundConnectionAccepted", "network", "ye_sys_exit",', '{"InboundConnectionAccepted", "network", "ye_tcp_state",'),
+    ("an event type left out of the table of what programs produce", "actions.go", '\t{"KernelModuleLoaded", "kernel", "ye_kmod", profMinimal, []uint8{YE_K_KMOD}, nil},\n', ""),
     ("a hello of any size is taken in", "diag.go", "\tif !json.Valid(data) || len(data) >= 8192 {", "\tif !json.Valid(data) {"),
     ("ye-kern's own lines are only shown at debug level", "diag.go", "\t\t\t\tlevel = lvWarn // ye-kern only speaks when something is not as asked", "\t\t\t\tlevel = lvDebug"),
     ("the snapshot mode is not recorded", "diag.go", "\ts.snapshot = h.Snapshot\n", ""),
@@ -100,7 +150,7 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
     ("heartbeat: every heartbeat claims a loader failure", "health.go", '\tif reason == "kern_exit" {\n\t\ta.I("KernExitCode"', '\tif reason != "" {\n\t\ta.I("KernExitCode"'),
     ("heartbeat: the loader's own reason is replaced by the generic one", "health.go", "\t\tif s.kernErr != nil {\n\t\t\tr := s.kernErr.Reason", "\t\tif s.kernErr != nil && false {\n\t\t\tr := s.kernErr.Reason"),
     # the doctor (doctor.go) and the hints (main.go)
-    ("doctor: a 5.10 kernel passes for one that can run everything", "doctor.go", "\tcase major == 5 && minor < 11:", "\tcase major == 5 && minor < 9:"),
+    ("doctor: a 4.18 kernel gets no word about backports", "doctor.go", "major < 5 || (major == 5 && minor < 8)", "major < 4 || (major == 5 && minor < 8)"),
     ("doctor: an output directory open to others is accepted", "doctor.go", "\tcase st.Mode().Perm()&0o022 != 0:", "\tcase st.Mode().Perm()&0o002 != 0:"),
     ("doctor: a low descriptor limit goes unmentioned", "doctor.go", "\tif nofile != 0 && nofile < minNofile {", "\tif nofile != 0 && nofile < 8 {"),
     ("doctor: programs that cannot run are not turned into event types", "doctor.go", "\tfor _, p := range k.Missing {\n\t\tif p == prog {\n\t\t\treturn true", "\tfor _, p := range k.Missing {\n\t\tif p == prog {\n\t\t\treturn false"),
@@ -170,48 +220,69 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
 # output. -count=1 keeps the go command from answering out of its test cache.
 def run(d):
     # A planted bug may make a test wait for ever (a logger that blocks): that counts as caught.
-    r = subprocess.run(["go", "test", "-count=1", "-timeout=120s", "."], cwd=d, env=ENV, capture_output=True, text=True, check=False)
+    r = subprocess.run(["go", "test", "-count=1", "-failfast", "-timeout=120s", "."], cwd=d, env=ENV, capture_output=True, text=True, check=False)
     return r.returncode, (r.stdout + r.stderr)
 
 
-# main first checks that the unmodified copy passes, without which nothing after it means
-# anything. Then, for every case: plant, test, restore. The exit code is 1 if a bug survived,
-# did not apply or did not compile.
+# plant tries one case in its own copy of the daemon and puts the file back. It returns whether the
+# case is fine, and the line to print.
+def plant(d, case):
+    what, fname, find, repl = case
+    f = d / fname
+    orig = f.read_text()
+    if orig.count(find) != 1:
+        return False, f"FAIL  {what}: the mutation no longer applies to {fname} (found {orig.count(find)} times)"
+    f.write_text(orig.replace(find, repl))
+    rc, out = run(d)
+    f.write_text(orig)
+    # The first line of the output that says what went wrong: a failed test, a panic, or a
+    # message of the compiler (which begins with ./ and the file).
+    why = next((line.strip() for line in out.splitlines() if line.strip().startswith(("--- FAIL", "panic:", "./"))), "")
+    if "[build failed]" in out or why.startswith("./"):
+        # a planted bug that does not compile proves nothing about the tests
+        return False, f"FAIL  {what}: the mutation does not compile ({why[:70]})"
+    return rc != 0, ("PASS" if rc else "FAIL") + f"  {what}: " + (f"caught ({why[:70]})" if rc else "SURVIVED")
+
+
+# main first checks that the unmodified code passes, in every copy at the same time: without that
+# nothing after it means anything, and a test that fails under the load of the others would count a
+# bug as caught that nobody caught. Then every case: plant, test, restore. The exit code is 1 if a
+# bug survived, did not apply or did not compile.
 def main():
-    with tempfile.TemporaryDirectory() as t:
-        base = pathlib.Path(t) / "daemon"
-        shutil.copytree(DAEMON, base)
-        rc, out = run(base)
-        if rc:
-            print("FAIL  baseline: the unmodified tests do not pass\n" + out[-800:])
-            return 1
-        print("PASS  baseline: the unmodified code passes")
-        bad = 0
-        words = [w.lower() for w in sys.argv[1:]]   # run only the cases whose description has one of these words
-        cases = [m for m in MUTATIONS if not words or any(w in m[0].lower() for w in words)]
-        for what, fname, find, repl in cases:
-            f = base / fname
-            orig = f.read_text()
-            if orig.count(find) != 1:
-                print(f"FAIL  {what}: the mutation no longer applies to {fname} (found {orig.count(find)} times)")
-                bad += 1
-                continue
-            f.write_text(orig.replace(find, repl))
-            rc, out = run(base)
-            f.write_text(orig)
-            # The first line of the output that says what went wrong: a failed test, a panic, or a
-            # message of the compiler (which begins with ./ and the file).
-            why = next((line.strip() for line in out.splitlines() if line.strip().startswith(("--- FAIL", "panic:", "./"))), "")
-            if "[build failed]" in out or why.startswith("./"):
-                # a planted bug that does not compile proves nothing about the tests
-                print(f"FAIL  {what}: the mutation does not compile ({why[:70]})")
-                bad += 1
-                continue
-            caught = rc != 0
-            print(("PASS" if caught else "FAIL") + f"  {what}: " + (f"caught ({why[:70]})" if caught else "SURVIVED"))
-            bad += not caught
-        print(f"\n{len(cases) - bad} of {len(cases)} planted bugs caught")
-        return 1 if bad else 0
+    args = sys.argv[1:]
+    jobs = int(args.pop(0).split("=", 1)[1]) if args and args[0].startswith("--jobs=") else max(1, (os.cpu_count() or 1) - 1)
+    words = [w.lower() for w in args]   # run only the cases whose description has one of these words
+    cases = [m for m in MUTATIONS if not words or any(w in m[0].lower() for w in words)]
+    jobs = max(1, min(jobs, len(cases)))
+    with tempfile.TemporaryDirectory() as t, concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        free = queue.Queue()
+        # Each copy with the files around it that the tests read.
+        copies = [pathlib.Path(t) / str(n) / "sensor" / "daemon" for n in range(jobs)]
+        for d in copies:
+            shutil.copytree(DAEMON, d)
+            for name in ("yelloweyed.json", "yelloweyed-example.json"):
+                shutil.copy(DAEMON.parent / name, d.parent / name)
+            shutil.copy(DAEMON.parent.parent / "README.md", d.parent.parent / "README.md")
+            free.put(d)
+        for _ in range(2):
+            for rc, out in pool.map(run, copies):
+                if rc:
+                    print("FAIL  baseline: the unmodified tests do not pass\n" + out[-800:])
+                    return 1
+        print(f"PASS  baseline: the unmodified code passes, twice in each of {jobs} copies at a time", flush=True)
+
+        def one(case):
+            d = free.get()
+            try:
+                return plant(d, case)
+            finally:
+                free.put(d)
+        good = 0
+        for ok, line in pool.map(one, cases):
+            print(line, flush=True)
+            good += ok
+        print(f"\n{good} of {len(cases)} planted bugs caught")
+        return 0 if good == len(cases) else 1
 
 
 if __name__ == "__main__":
