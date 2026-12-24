@@ -320,7 +320,7 @@ def test(name, o, key, port, sha):
         else:
             # An sshd with "UseDNS yes" (Amazon Linux 2) reports the name, and with it the address this name
             # resolves to: here the gateway's IPv6 one. The sensor's own event about the connection has the real one.
-            named = has(ev, "InboundConnectionAccepted", RemoteIP=HOST) and next((x for x in ev if x["ActionType"] == "LogonSuccess" and x["_a"].get("RemoteDeviceName") == "_gateway"), None)
+            named = has(ev, "InboundConnectionAccepted", RemoteIP=HOST) and next((x for x in ev if x["ActionType"] == "LogonSuccess" and x["_a"].get("RemoteDeviceName") in ("_gateway", "gateway")), None)
             info["sshd_names"] = bool(named)
             real = {} if named else {"RemoteIP": HOST}
             e = has(ev, "LogonSuccess", LogonType="RemoteInteractive", AccountName="lab", **real)
