@@ -112,9 +112,11 @@ class Filebeat(Agent):
                 op, doc = json.loads(op), json.loads(doc)
                 if op.get("create", {}).get("_index") != "logs-yelloweye-default":
                     return 400, json.dumps(op).encode(), more
-                for k in ("host", "agent", "ecs", "log", "input"):      # Filebeat's own, unless the event has them
-                    if not isinstance(doc.get(k), dict) or "ActionType" in doc:
-                        doc.pop(k, None)
+                # Filebeat puts these beside what the event has: in the ECS format that is its own members of "agent".
+                for k in ("log", "input", *(("host", "agent", "ecs") if "ActionType" in doc else ())):
+                    doc.pop(k, None)
+                for k in ("ephemeral_id", "id", "name"):
+                    doc.get("agent", {}).pop(k, None)
                 if "TimeGenerated" in doc and doc.pop("@timestamp")[:23] != doc["TimeGenerated"][:23]:
                     doc["wrong time"] = True
                 if isinstance(doc.get("AdditionalFields"), str):         # the index template wants an object

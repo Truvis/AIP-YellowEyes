@@ -64,7 +64,13 @@ class Docker:
         subprocess.run([*cmd, *run, image, *args], check=True, capture_output=True, text=True)
 
     def outage(self, on):
-        subprocess.run(["docker", "pause" if on else "unpause", self.name], check=True, capture_output=True)
+        # On a busy machine a container with many threads does not always freeze at the first try.
+        for i in range(5):
+            r = subprocess.run(["docker", "pause" if on else "unpause", self.name], capture_output=True, text=True)
+            if not r.returncode:
+                return
+            time.sleep(1)
+        raise RuntimeError(r.stderr.strip())
 
     def run(self, *cmd):
         return subprocess.run(["docker", "exec", self.name, *cmd], check=True, capture_output=True).stdout.decode()
@@ -322,6 +328,10 @@ class Loki(Base):
         until("Loki", 90, lambda: b"ready" in http_get(self.base + "/ready"))
 
     def lines(self):
+        # A search does not look into Loki's memory for what is older than about two and a half hours,
+        # and a recording is soon older than that.
+        urllib.request.urlopen(urllib.request.Request(self.base + "/flush", b"", method="POST"), timeout=30).close()
+        time.sleep(3)
         seen, start = set(), 0
         for l in json.loads(http_get(self.base + "/loki/api/v1/label/action/values?since=720h"))["data"]:
             start = 0

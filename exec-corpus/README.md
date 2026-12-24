@@ -116,7 +116,7 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `dev/fixture_sensor.py` | Throwaway stand-in for the sensor's process module |
 | `dev/comments_only.py`, `dev/comments_only_controls.py` | Is the difference between two copies of the kit comments only? Each file is compared by a method that fits its language; the second tool shows with 48 planted changes that the first can fail (`../COMMENTING.md`) |
 | `dev/bpfobj_compare.py`, `dev/binaries_compare.py` | The same question for the built binaries of two kits: do they differ in line information only? (needs Go) |
-| `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (268 entries) still find its text? A second's check after any edit, comments included |
+| `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (279 entries) still find its text? A second's check after any edit, comments included |
 | `dev/rename_kit.py`, `dev/bpfobj_renamed.py` | Kit v9 is kit v8 under another name. The first applies the table of the rename and checks that a copy of the kit is that rename and nothing else; the second asks the same of the built kernel programs (`../REVIEW-V9.md`) |
 | `results/v11/` | Kit v11 results, 2026-12-24: real distributions, every combination of settings, every destination, and the earlier tests on the final build; its README lists every file |
 | `results/v10/` | Kit v10 results, 2026-12-24: 35 kernels, and the tests on the final build; its README lists every file |

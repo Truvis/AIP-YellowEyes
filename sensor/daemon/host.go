@@ -182,8 +182,9 @@ func readAccounts(file string) (map[uint32]string, map[string]uint32, bool) {
 
 // changed returns the name of the account, or with group of the group, that a tool says it has
 // just created, changed or deleted, when the tool gives only its number; "" if there is none. The
-// file is read now, and what it said before is asked as well: that is where a deleted one is.
-func (u *users) changed(id uint32, group bool) string {
+// file is read now. With old set what it said before is asked as well: that is where a deleted one
+// is, but for a new one it can have the name of somebody who had the number earlier.
+func (u *users) changed(id uint32, group, old bool) string {
 	now, before := u.m, u.was
 	if group {
 		before = u.groups
@@ -194,7 +195,7 @@ func (u *users) changed(id uint32, group bool) string {
 	} else if u.load(); u.m != nil {
 		now, before = u.m, u.was
 	}
-	if n, ok := now[id]; ok {
+	if n, ok := now[id]; ok || !old {
 		return n
 	}
 	return before[id]

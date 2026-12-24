@@ -283,8 +283,8 @@ The heartbeat counts every way an event can fail to arrive: `KernelDropped` (rin
 The sensor logs to stderr, which under systemd is the journal. At the default level it writes one line at start, one at stop, and warnings. Lines carry the journal's priority, so `journalctl -u yelloweyed -p warning` shows only what is wrong.
 
 ```
-yelloweyed: started: yelloweyed ref-0.7.0, ye-kern 0.5.0, Linux 6.8.0-163-generic, modules process,file,network,kernel,logon, snapshot full, output to files in /var/log/yelloweye
-yelloweyed: stopped after 28s: 60 events written
+yelloweyed: started: yelloweyed ref-0.7.0, ye-kern 0.5.0, Linux 6.8.0-155-generic, modules process,file,network,kernel,logon, snapshot full, output to files in /var/log/yelloweye
+yelloweyed: stopped after 35s: 18 events written
 ```
 
 Two signals change that without a restart:

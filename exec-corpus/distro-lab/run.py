@@ -370,7 +370,7 @@ def main():
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Collector)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         o.collector = srv.server_address[1]
-    o.args = o.args.replace("@WWW@", f"http://{HOST}:{port}").replace("@HOST@", HOST)
+    o.args, o.then = (x.replace("@WWW@", f"http://{HOST}:{port}").replace("@HOST@", HOST) for x in (o.args, o.then))
     names = [n for n in IMAGES if (not o.only or n in o.only.split(",")) and os.path.exists(f"{o.images}/{n}.qcow2")]
     bad = 0
     with cf.ThreadPoolExecutor(o.jobs) as ex:

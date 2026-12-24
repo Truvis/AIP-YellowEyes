@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """matrix.py: does every combination of settings do what the documentation says?
 
-  python3 -I matrix.py --kit DIR --check                every combination of the settings that decide what
-                                                        is logged, through "yelloweyed --check-config",
-                                                        compared with the event table of README.md
-  python3 -I matrix.py --kit DIR --mistakes             a mistake in every entry and option: refused with 64
-  sudo python3 -I matrix.py --kit DIR --live            sensors that run: every pair of settings in at least
-                                                        one of them
+  python3 -I matrix.py --check                every combination of the settings that decide what
+                                              is logged, through "yelloweyed --check-config",
+                                              compared with the event table of README.md
+  python3 -I matrix.py --mistakes             a mistake in every entry and option: refused with 64
+  sudo python3 -I matrix.py --live            sensors that run: every pair of settings in at least
+                                              one of them
+     --kit DIR     another build than the kit's (a directory with yelloweyed and ye-kern)
      --shard I/N   only every N-th run, from I on       --only 3,7   these runs, and show their files
      --jobs N      so many sensors at a time            --out FILE   a table of the runs
 
---kit is a directory with yelloweyed and ye-kern (sensor/bin). The live runs start the sensor with a
+The live runs start the sensor with a
 configuration of their own, do one harmless thing of every kind, and then ask of every output: is each
 event there that these settings let through, is no other type of event there, and does it look the way
 the settings say. What the kernel cannot do is asked of "ye-kern --check --json" first.
@@ -567,7 +568,7 @@ def live(o):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--kit"); a.add_argument("--readme", default=os.path.join(HERE, "../../README.md"))
+    a.add_argument("--kit", default=os.path.join(HERE, "../../sensor/bin", "aarch64" if os.uname().machine == "aarch64" else "")); a.add_argument("--readme", default=os.path.join(HERE, "../../README.md"))
     a.add_argument("--check", action="store_true"); a.add_argument("--mistakes", action="store_true"); a.add_argument("--live", action="store_true")
     a.add_argument("--jobs", type=int, default=2); a.add_argument("--shard", default=""); a.add_argument("--only", default=""); a.add_argument("--out", default="")
     a.add_argument("--account", default="yelloweye"); a.add_argument("--start", type=int, default=60, help="seconds a sensor may take to start"); a.add_argument("--settle", type=float, default=0.8)
@@ -575,8 +576,8 @@ def main():
     o = a.parse_args()
     if o.mark:
         return do_acts(o.mark, o.dir)
-    if not o.kit or not (o.check or o.mistakes or o.live):
-        a.error("--kit DIR and --check, --mistakes or --live")
+    if not (o.check or o.mistakes or o.live):
+        a.error("--check, --mistakes or --live")
     o.dir = tempfile.mkdtemp(prefix="yemx.", dir="/var/tmp")
     o.work = tempfile.mkdtemp(prefix="yemx.", dir=os.path.expanduser("~"))
     bad = 0

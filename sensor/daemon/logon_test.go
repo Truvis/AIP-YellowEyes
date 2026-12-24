@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -228,6 +229,77 @@ func TestAccountByNumber(t *testing.T) {
 			t.Errorf("event %d: %v\nwant %+v", i, ev[i], w)
 		}
 	}
+}
+
+// useradd and groupadd report the number of a new account before the file with its name is in its
+// place. The event waits for it, and never gets the name of one that had the number earlier.
+func TestNameComesAfterTheMessage(t *testing.T) {
+	dir := t.TempDir()
+	oldP, oldG := passwdFile, groupFile
+	defer func() { passwdFile, groupFile = oldP, oldG }()
+	passwdFile, groupFile = dir+"/passwd", dir+"/group"
+	age := 100 * time.Hour
+	write := func(passwd, group string) {
+		t.Helper()
+		age -= time.Hour
+		for f, c := range map[string]string{passwdFile: "root:x:0:0::/root:/bin/sh\n" + passwd, groupFile: "root:x:0:\n" + group} {
+			if err := os.WriteFile(f, []byte(c), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-age)
+			os.Chtimes(f, at, at)
+		}
+	}
+	const eve, bob = "eve:x:1002:1002::/home/eve:/bin/sh\n", "bob:x:1002:1002::/home/bob:/bin/sh\n"
+	at := func(sec int64) time.Time { return time.Unix(1790000100+sec, 0) }
+	say := func(s *Sensor, typ uint32, sec int, what string) {
+		s.onAudit(auditFrame(typ, fmt.Sprintf(`audit(%d.000:1): pid=80 uid=0 auid=1000 ses=4 msg='%s hostname=? addr=? terminal=pts/0'`, 1790000100+sec, what)))
+	}
+	start := func() (*Sensor, *capture) {
+		write(eve, "eve:x:1002:\n")
+		s, c := logonSensor(t)
+		s.users = users{}
+		s.users.load()
+		write("", "") // eve is gone, and her number is free
+		s.users.load()
+		s.users.changed(1002, true, false)
+		say(s, audAddGroup, 0, `op=add-group id=1002 exe="/usr/sbin/useradd" res=success`)
+		say(s, audAddUser, 0, `op=add-user id=1002 exe="/usr/sbin/useradd" res=success`)
+		say(s, audAddUser, 0, `op=add-user id=1003 exe="/usr/sbin/useradd" res=failed`)
+		return s, c
+	}
+	str := func(v any) string { s, _ := v.(string); return s }
+	look := func(when string, c *capture, want ...string) {
+		t.Helper()
+		var got []string
+		for _, e := range c.events(t) {
+			got = append(got, str(e["ActionType"])+" "+str(e["AccountName"])+" "+str(e["TimeGenerated"])[17:19])
+		}
+		c.lines = nil
+		if strings.Join(got, ", ") != strings.Join(want, ", ") {
+			t.Errorf("%s: %q, want %q", when, got, want)
+		}
+	}
+	const failed = "UserAccountCreated  00" // there will be no such account: nothing to wait for
+
+	s, c := start()
+	s.logonTick(at(1), false)
+	look("before the file is there", c, failed)
+	write(bob, "bob:x:1002:\n")
+	say(s, audAddUser, 1, `op=add-home-dir id=1002 exe="/usr/sbin/useradd" res=success`) // the same change again, with a name by now
+	s.logonTick(at(2), false)
+	s.logonTick(at(20), false)
+	look("with the file", c, "SecurityGroupCreated bob 00", "UserAccountCreated bob 00")
+
+	s, c = start()
+	s.logonTick(at(4), false)
+	look("before the time is up", c, failed)
+	s.logonTick(at(5), false)
+	look("a file that never comes", c, "SecurityGroupCreated  00", "UserAccountCreated  00")
+
+	s, c = start()
+	s.logonTick(at(1), true)
+	look("the sensor stops", c, failed, "SecurityGroupCreated  00", "UserAccountCreated  00")
 }
 
 // A number from a container is not looked up in the host's files: there it is somebody else's.

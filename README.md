@@ -228,20 +228,19 @@ cd /opt/yelloweye/sensor
 sudo ./bin/yelloweyed --doctor
 ```
 
-The doctor checks the kernel, BTF, lockdown, privileges, both binaries, the output directory and file-descriptor limits. It loads every kernel program once without attaching it, then runs one harmless, marked action for each of the process, file, network and kernel modules and confirms each event arrives. On a host where everything works it prints this (captured in the kernel lab, on Ubuntu 24.04's kernel):
+The doctor checks the kernel, BTF, lockdown, privileges, both binaries, the output directory and file-descriptor limits. It loads every kernel program once without attaching it, then runs one harmless, marked action for each of the process, file, network and kernel modules and confirms each event arrives. On a host where everything works it prints this (captured on Ubuntu 24.04, before the installation):
 
 ```text
 yelloweyed ref-0.7.0 doctor
-  ok    kernel                 Linux 6.8.0-163-generic
+  ok    kernel                 Linux 6.8.0-155-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
   ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /sensor/ye-kern, version 0.5.0
+  ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.5.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
-  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
-  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
+  info  output directory       /var/log/yelloweye does not exist yet; the sensor creates it (mode 0750)
+  ok    service manager        systemd; not installed as a service (sensor/install.sh does that)
   ok    live test: process     started a program: the event arrived
   ok    live test: file        created and deleted a file: the event arrived
   ok    live test: network     opened a TCP connection on loopback: the event arrived

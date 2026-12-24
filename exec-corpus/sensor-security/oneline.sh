@@ -232,8 +232,9 @@ if [[ -n $VECTOR ]]; then
   waitfor 10 gin sh -c 'ss -ltn | grep -q 127.0.0.1:6514'
   gin sh -c "echo '{\"options\": {\"syslog\": \"tcp:127.0.0.1:6514\", \"syslog-format\": \"rfc5424\", \"syslog-max\": 65000}}' > /etc/yelloweye/yelloweyed.json; mkdir -p /etc/systemd/system/yelloweyed.service.d
     printf '[Service]\nIPAddressAllow=127.0.0.1\nRestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6\n' > /etc/systemd/system/yelloweyed.service.d/relay.conf; systemctl daemon-reload; systemctl restart yelloweyed"
-  sleep 2; acts 200 relay; sleep 4
-  got=$(gin sh -c "grep -c 'yelab-relay-' $W/got-relay"); had=$(gin sh -c "cat /var/log/yelloweye/events-*.json | grep -c 'yelab-relay-'")
+  sleep 2; acts 200 relay; sleep 2
+  relayed() { got=$(gin sh -c "grep -c 'yelab-relay-' $W/got-relay"); had=$(gin sh -c "cat /var/log/yelloweye/events-*.json | grep -c 'yelab-relay-'"); [[ $got -eq $had ]]; }
+  waitfor 30 relayed
   check "--receive: a sensor sends syslog to a shipper, which sends it on" "exit $rc; $got of $had events, as the sensor wrote them" test "$rc" -eq 0 -a "$had" -ge 200 -a "$got" -eq "$had"
   same=$(gin python3 -I - <<'PY'
 import glob, json

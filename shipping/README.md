@@ -213,6 +213,8 @@ D loki --set LOKI_URL=https://loki.example.com:3100
 {job="yelloweye", action="ProcessCreated"} | json | FolderPath =~ "/(tmp|dev/shm)/.*"
 ```
 
+Events that arrive hours late, after an outage, are not in the results at once: Loki searches its memory for the last two to three hours only, and older events from the moment it has written them to its store. By default that is after 30 minutes without news for a stream, or two hours at the latest (`chunk_idle_period`, `max_chunk_age`).
+
 ### Datadog
 
 ```bash
