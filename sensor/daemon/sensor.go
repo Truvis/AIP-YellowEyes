@@ -50,7 +50,7 @@ import (
 
 // sensorVersion goes into every event (SensorVersion). The loader has a number of its own
 // (YE_KERN_VERSION) and the wire format a third (YE_ABI_VERSION).
-const sensorVersion = "ref-0.6.0"
+const sensorVersion = "ref-0.7.0"
 
 // The file name of a dynamic loader: ld-linux-x86-64.so.2, ld-2.31.so, ld-musl-x86_64.so.1,
 // ld64.so.2. When the image that was executed is the loader itself, the program that really
@@ -66,7 +66,7 @@ var kindName = map[uint8]string{
 	YE_K_FILE_WRITE: "FileModified", YE_K_FILE_CHOWN: "FileOwnerChanged", YE_K_FILE_CAPS: "FileCapabilitiesChanged", YE_K_FILE_SENS: "SensitiveFileRead",
 	YE_K_UDP: "UdpFlow", YE_K_DNS: "DnsQuery", YE_K_UDP_BIND: "UdpBind", YE_K_SYSOP: "SystemChange",
 	YE_K_MEMFD: "MemfdCreated", YE_K_PTRACE: "ProcessTraced", YE_K_CRED: "CredentialsChanged",
-	YE_K_BPF_LOAD: "BpfProgramLoaded", YE_K_KMOD: "KernelModuleLoaded", YE_K_NOTICE: "Notice",
+	YE_K_BPF_LOAD: "BpfProgramLoaded", YE_K_KMOD: "KernelModuleLoaded", YE_K_AUDIT: "AuditMessage", YE_K_NOTICE: "Notice",
 }
 
 // actionOf is the ActionType an event of this kind is written with. kindName is how the kind
@@ -145,6 +145,7 @@ type Sensor struct {
 	missing        string     // asked for and not running: none of the module's programs is loaded
 	missingProgs   string     // kernel programs asked for and not loaded (a module can run without one of its programs)
 	missingActions string     // the event types that cannot arrive because of that
+	needAuditing   string     // those that arrive only while the host's auditing is on
 	snapshot       string     // full, lite or none: how processes older than the sensor were learned
 	kernErr        *kernFatal // why ye-kern gave up, if it said
 	kernCode       int        // ye-kern's exit code, once it has ended
@@ -498,7 +499,7 @@ func (s *Sensor) onFork(r *Record) {
 	if parent := s.cache.get(r.Tgid, r.Start); parent != nil {
 		c := *parent // the child runs the forker's image until it execs
 		c.Pid, c.PPid, c.Start = child.Pid, child.PPid, child.Start
-		c.Execd, c.exitedAt = false, 0
+		c.Execd, c.exitedAt, c.steps = false, 0, nil // a list of its own, not the forker's
 		child = &c
 	} else {
 		child.Account = s.users.name(r.UID)
@@ -982,19 +983,25 @@ func (s *Sensor) onKernel(r *Record) {
 	case YE_K_CRED:
 		b, _ := r.bytes(YE_F_CREDS)
 		now, ok := credsFrom(b)
+		sent := now
+		for i, v := range now { // what the fallback without BPF did not get to know
+			if v == unsetID {
+				now[i] = p.Creds[i]
+			}
+		}
 		if !ok || now == p.Creds {
 			return // nothing changed (or one of several threads applying the same change)
 		}
 		old := p.Creds
-		p.Creds = now
+		first := p.tookOn(now)
 		p.Account = s.users.name(now[0])
-		if !p.Known {
-			return // no baseline to compare with: learn the value, report nothing
+		if !p.Known || !first {
+			return // no baseline to compare with: learn the value, report nothing; or a step it has made before
 		}
 		e.S("AccountName", p.Account)
 		e.I("AccountUid", int64(now[0]))
 		a.Raw("Old", credJSON(old))
-		a.Raw("New", credJSON(now))
+		a.Raw("New", credJSON(sent))
 	case YE_K_BPF_LOAD:
 		if r.Flags&YE_FL_OBJ_MISMATCH != 0 {
 			a.T("ObjectMismatch") // the returned descriptor did not hold a BPF program when looked at
@@ -1018,11 +1025,13 @@ func (s *Sensor) onKernel(r *Record) {
 }
 
 // credJSON formats the eight ids as a JSON object, for the Old and New members of
-// CredentialsChanged.
+// CredentialsChanged. One that is not known is left out.
 func credJSON(c credSet) string {
 	var a af
 	for i, k := range [...]string{"uid", "gid", "suid", "sgid", "euid", "egid", "fsuid", "fsgid"} {
-		a.I(k, int64(c[i]))
+		if c[i] != unsetID {
+			a.I(k, int64(c[i]))
+		}
 	}
 	return a.String()
 }

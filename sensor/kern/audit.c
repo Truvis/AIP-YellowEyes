@@ -8,10 +8,12 @@
  * runs, keeps getting its own copy, and no audit rule is needed: these messages are not the
  * result of rules. No rule is ever added here, because rules are where the cost of auditd is.
  *
- * Two conditions are the host's: auditing has to be enabled (auditd or systemd-journald do that
- * when they start; "auditctl -s" shows it), and this process has to be in the host's first
- * network namespace, because the kernel sends to that one only. When no message ever arrives the
- * daemon falls back on session ids: see logon.go.
+ * Two conditions are the host's: auditing has to be enabled (auditd does that when it starts,
+ * systemd-journald does on some distributions; "auditctl -s" shows it), and this process has to be
+ * in the host's first network namespace, because the kernel sends to that one only. The first one
+ * does not hold on a plain Debian or Ubuntu, so where BPF programs run, one of them (ye_audit)
+ * reads what user space sends before the kernel decides, and only the kernel's own message (LOGIN)
+ * is taken from here. Without either the daemon falls back on session ids: see logon.go.
  *
  * The text of a message is not interpreted here. The daemon does that, without privileges. */
 #define _GNU_SOURCE
@@ -58,7 +60,7 @@ int audit_open(char *why, size_t n)
     return fd;
 }
 
-/* The message types that are passed on. 1006 (AUDIT_LOGIN) is the kernel's own word that a
+/* The message types that are passed on (ye_audit_type() in bpf/yelloweye.bpf.c has the same list). 1006 (AUDIT_LOGIN) is the kernel's own word that a
  * session id was given out. From 1100 on: what user space programs report about users. The two
  * credential types (1103, 1104, 1110) repeat what the session messages say, and 1107, 1111 to
  * 1130 other than 1112 and 1123 are not about users. */
@@ -78,6 +80,24 @@ static int wanted_type(unsigned t)
         return 1;
     }
     return 0;
+}
+
+int audit_from_program;
+unsigned long long audit_program_since;
+
+/* Did ye_audit see this message? Its text begins with the time the kernel took it, "audit(SECONDS.MILLIS:SERIAL): ".
+ * One without a time is taken for a copy. */
+static int is_copy(const char *text, size_t len)
+{
+    char head[40];
+    unsigned long long s, ms;
+
+    if (!audit_from_program)
+        return 0;
+    len = len < sizeof(head) ? len : sizeof(head) - 1;
+    memcpy(head, text, len);
+    head[len] = 0;
+    return sscanf(head, "audit(%llu.%3llu:", &s, &ms) != 2 || s * 1000 + ms >= audit_program_since;
 }
 
 unsigned audit_read(int fd)
@@ -107,7 +127,7 @@ unsigned audit_read(int fd)
         const struct nlmsghdr *h = (const void *)buf;
         size_t len = (size_t)r - sizeof(*h);
         __u32 type = h->nlmsg_type;
-        if (!wanted_type(type) || len > sizeof(out) - 4)
+        if (!wanted_type(type) || len > sizeof(out) - 4 || (type >= 1100 && is_copy(buf + sizeof(*h), len)))
             continue;
         memcpy(out, &type, 4);
         memcpy(out + 4, buf + sizeof(*h), len);

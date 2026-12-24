@@ -36,6 +36,7 @@ type kernHello struct {
 	Programs []string          `json:"programs"`
 	Rung     string            `json:"rung"`  // "proc": the fallback without BPF
 	Kinds    uint64            `json:"kinds"` // the record kinds the programs were loaded with, one bit each
+	Audit    string            `json:"audit"` // where the messages of PAM and sshd come from: "program" (ye_audit), "messages" (the kernel's copies), "none"
 }
 
 // kernFatal is ye-kern's last word when it cannot start.
@@ -137,6 +138,12 @@ func (s *Sensor) onHello(data []byte) {
 	sort.Strings(progs)
 	s.missingProgs = strings.Join(progs, ",")
 	s.missingActions = actionsMissing(s.asked, s.sw, h.Kinds, func(prog string) bool { _, gone := h.Missing[prog]; return gone })
+	// Without ye_audit the messages about logons and accounts come only while the host's auditing is
+	// on, which this process has no right to ask the kernel about.
+	s.needAuditing = ""
+	if h.Audit == "messages" {
+		s.needAuditing = actionsMissing(s.asked, s.sw, 0, func(prog string) bool { return prog == "audit" })
+	}
 	s.snapshot = h.Snapshot
 	s.missAtMost = h.Preempt
 	lg.Debugf("loader: %s", s.hello)
@@ -149,6 +156,9 @@ func (s *Sensor) onHello(data []byte) {
 		strings.Join(outs, " and "))
 	if h.Rung == "proc" {
 		lg.Warnf("DEGRADED: this kernel cannot run the BPF programs. Process events come from the kernel's proc connector and are read from /proc a moment later: a program that ends at once can have no command line, and there are no file, network or kernel events")
+	}
+	if s.needAuditing != "" {
+		lg.Warnf("the kernel passes on what PAM, sshd and the account tools report only while auditing is switched on ('auditctl -e 1', or the kernel parameter audit=1). Until then these event types cannot arrive: %s. Every heartbeat says so (ActionsNeedAuditing)", s.needAuditing)
 	}
 	if s.snapshot == "unavailable" {
 		lg.Warnf("DEGRADED: no startup snapshot on this kernel: processes older than the sensor stay unknown until they exec or fork (UnknownActors counts their events). Every heartbeat says so (Snapshot); --strict makes this fatal")

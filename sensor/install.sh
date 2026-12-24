@@ -7,6 +7,12 @@
 #   sudo ./install.sh --uninstall  stop and remove everything except /var/log/yelloweye
 #   --force                        with the above: install although the check found a reason not to
 #   --as-root                      start the service as root instead of as the account yelloweye (see below)
+#   --profile NAME                 minimal, balanced (the default) or verbose, in a configuration made from the default
+#   --keep-hours N                 delete the sensor's own event files after N hours (default 0: never)
+#   --config FILE                  install this configuration instead. It is checked before anything is changed
+#   --replace-config               do the last three although there is a configuration already; the old one is kept
+#                                  as yelloweyed.json.bak-DATE. Without it the one that is there stays
+# ../get.sh fetches the kit and calls this script: the way to install with one line.
 #
 # What it puts where:
 #   /usr/local/lib/yelloweye/{yelloweyed,ye-kern}   root:root 0755 (yelloweyed refuses a ye-kern others can write)
@@ -24,8 +30,8 @@
 #   20-fallback.conf      a kernel that cannot run the BPF programs (RHEL 7, Debian 10, Ubuntu 20.04 with
 #                         Linux 5.4): process and logon events only, without BPF.
 # auditd is neither needed nor touched. The sensor reads the audit messages about logons and accounts
-# beside it. Whether there are any is a setting of the kernel (audit=1, or auditctl -e 1), which this
-# script does not change: without them a logon is seen by its new session number.
+# where they enter the kernel, whether auditing is on or not. Only with 20-fallback.conf does it depend
+# on that setting of the kernel (audit=1, or auditctl -e 1), which this script does not change.
 # The log agent needs to be in yelloweye-logreaders to read /var/log/yelloweye (see DEPLOY-AND-TEST.md).
 # When something does not work: TROUBLESHOOTING.md, and 'yelloweyed --doctor' as root.
 set -euo pipefail
@@ -45,17 +51,25 @@ say() { echo "install: $*"; }
 # The arguments. MODE is install, dry or uninstall. ENABLE and FORCE are empty or 1. ASROOT is
 # empty or the reason why the service will run as root: the reason is printed further down, so
 # the variable holds a sentence and not a flag.
-MODE=install; ENABLE=""; FORCE=""; ASROOT=""
-for a in "$@"; do
+# NEWCONF, PROFILE and KEEP are what --config, --profile and --keep-hours gave, REPLACE is empty or 1.
+MODE=install; ENABLE=""; FORCE=""; ASROOT=""; NEWCONF=""; PROFILE=""; KEEP=""; REPLACE=""
+value() { [[ $# -ge 2 && -n $2 ]] || die "$1 needs a value"; }
+while [[ $# -gt 0 ]]; do
+  a=$1; shift
   case $a in
     --enable) ENABLE=1 ;;
     --dry-run) MODE=dry ;;
     --uninstall) MODE=uninstall ;;
     --force) FORCE=1 ;;
     --as-root) ASROOT="--as-root was given" ;;
-    *) die "unknown argument '$a' (--enable, --dry-run, --uninstall, --force, --as-root)" ;;
+    --replace-config) REPLACE=1 ;;
+    --config) value "$a" "$@"; NEWCONF=$1; shift; [[ -f $NEWCONF && -r $NEWCONF ]] || die "--config: $NEWCONF is not a file that can be read" ;;
+    --profile) value "$a" "$@"; PROFILE=$1; shift; [[ $PROFILE == minimal || $PROFILE == balanced || $PROFILE == verbose ]] || die "--profile: '$PROFILE' is not minimal, balanced or verbose" ;;
+    --keep-hours) value "$a" "$@"; KEEP=$1; shift; [[ $KEEP =~ ^[0-9]{1,5}$ ]] || die "--keep-hours: '$KEEP' is not a number of hours" ;;
+    *) die "unknown argument '$a' (--enable, --dry-run, --uninstall, --force, --as-root, --profile, --keep-hours, --config, --replace-config)" ;;
   esac
 done
+[[ -z $NEWCONF || -z $PROFILE$KEEP ]] || die "--config brings its own profile and options: leave out --profile and --keep-hours, or --config"
 # Everything below writes to system directories or talks to the service manager.
 [[ $(id -u) -eq 0 ]] || die "run as root"
 
@@ -65,7 +79,7 @@ done
 # unit gives it: its own account, the three capabilities and no others, and no way to gain more.
 BY_HAND="setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs $LIB/yelloweyed --out-dir /var/log/yelloweye"
 if ! command -v systemctl >/dev/null || [[ ! -d /run/systemd/system ]]; then
-  die "this host does not run systemd, and this installer only knows systemd. The sensor itself does not need it: copy yelloweyed and ye-kern from bin/ (bin/aarch64/ on arm64) to $LIB (root:root, 0755), create the account, and start it from your init system like this: $BY_HAND"
+  die "this host does not run systemd, and this installer only knows systemd. The sensor itself does not need it: copy yelloweyed and ye-kern from bin/ (bin/aarch64/ on arm64) to $LIB (root:root, 0755), create the account, and start it from your init system like this (before Linux 5.11 with 'ulimit -l unlimited' in front): $BY_HAND. INSTALL.md, 'Without systemd', has it step by step."
 fi
 
 # Uninstall: stop and disable the service and remove what an installation put there. The
@@ -104,13 +118,35 @@ if [[ -f $BIN/SHA256SUMS ]] && command -v sha256sum >/dev/null; then
   fi
 fi
 
+# The configuration this installation brings: the file of --config, or the default of the kit with
+# the profile and the hours put in. It is written to a private directory and read once by the
+# daemon that will use it, so that a mistake ends the installation here and not at the start of
+# the service. SRC is that file.
+WORK=$(mktemp -d /run/yelloweye-install.XXXXXX) || die "cannot make a directory in /run"
+trap 'rm -rf "$WORK"' EXIT
+SRC=$WORK/yelloweyed.json
+cp "${NEWCONF:-$HERE/yelloweyed.json}" "$SRC"
+chmod 0600 "$SRC"
+# put <line of the default file> <the same line with another value>: both have to be there, or the
+# default file was changed and this script was not.
+put() {
+  grep -qxF -- "$1" "$SRC" || die "$HERE/yelloweyed.json has no line '$1' any more: give --config FILE instead"
+  awk -v old="$1" -v new="$2" '$0 == old { print new; next } { print }' "$SRC" > "$SRC.new" && mv "$SRC.new" "$SRC"
+}
+[[ -z $PROFILE ]] || put '  "profile": "balanced",' "  \"profile\": \"$PROFILE\","
+[[ -z $KEEP || $KEEP -eq 0 ]] || put '  "options": {},' "  \"options\": { \"keep-hours\": $KEEP },"
+if [[ -n $NEWCONF$PROFILE$KEEP ]]; then
+  "$BIN/yelloweyed" --config "$SRC" --check-config > "$WORK/check" 2>&1 || { sed 's/^/install:   /' "$WORK/check" >&2; die "the configuration has a mistake (above). Nothing was installed."; }
+fi
+
 # Can this kernel run the BPF programs? "ye-kern --check" loads each of them once and says so in a
 # line of JSON. "proc_only" means: not these, but process events are possible without them. That
 # takes other capabilities, which every systemd since 229 can give an account.
 FALLBACK=""
 # ye-kern ends with a code of its own for every answer but "ready", and with "set -e" and
 # "pipefail" that code would end this script here, without a word.
-VERDICT=$({ "$BIN/ye-kern" --check --json 2>/dev/null || true; } | sed -n 's/.*"result":"\([a-z_]*\)".*/\1/p' | head -n1)
+CHECK=$("$BIN/ye-kern" --check --json 2>/dev/null || true)
+VERDICT=$(sed -n 's/.*"result":"\([a-z_]*\)".*/\1/p' <<<"$CHECK" | head -n1)
 if [[ $VERDICT == proc_only ]]; then
   FALLBACK=1
   say "note: this kernel ($(uname -r)) cannot run the BPF programs. The sensor will report processes and logons only, and no file, network or kernel events (sensor/yelloweyed-fallback.conf says which kernels can do more)."
@@ -138,6 +174,23 @@ if [[ -z $ASROOT ]] && ! caps_known; then
   ASROOT="systemd $SDV cannot give an account CAP_BPF and CAP_PERFMON (it is older than 246 and does not know them)"
   [[ -n $FALLBACK ]] && ASROOT="systemd $SDV cannot give an account capabilities (AmbientCapabilities= came with 229)"
 fi
+# CAP_AUDIT_READ is one more question: systemd takes the capabilities apart with libcap, and the one
+# of Ubuntu 18.04 (2.25) is too old for this name. systemd then starts the service without it and
+# says nothing. So a program that only looks at its own capabilities is started the same way.
+audit_read_works() {
+  [[ -z $SDV || $SDV -ge 246 || $SDV -lt 232 ]] ||      # systemd-run --wait came with 232
+    systemd-run --quiet --wait -p User=nobody -p AmbientCapabilities=CAP_AUDIT_READ -p CapabilityBoundingSet=CAP_AUDIT_READ \
+      grep -q '^CapEff:.*2000000000$' /proc/self/status >/dev/null 2>&1
+}
+if [[ -z $ASROOT ]] && ! audit_read_works; then
+  ASROOT="systemd $SDV on this host cannot give an account CAP_AUDIT_READ (its libcap does not know it), and without it there are no messages about logons"
+fi
+# On arm64 before Linux 6.4 (Debian 11 and 12, Ubuntu 22.04) some of the programs are kprobes. With
+# kernel.perf_event_paranoid above 2, which only Debian and Ubuntu have, those are for root alone.
+PARANOID=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo 0)
+if [[ -z $ASROOT && $CHECK == *'"kprobes":true'* && $PARANOID -gt 2 ]]; then
+  ASROOT="this kernel gives kprobes to root only (kernel.perf_event_paranoid is $PARANOID), and three of the programs are kprobes here: DNS queries, UDP and the messages about logons"
+fi
 if [[ -n $ASROOT ]]; then
   [[ -f $HERE/yelloweyed-as-root.conf ]] || die "$HERE/yelloweyed-as-root.conf is missing from the kit"
   if [[ -n $FALLBACK ]]; then
@@ -159,7 +212,7 @@ say "checking this host (bin/yelloweyed --doctor):"
 # be sed's.
 set +e
 DOCTOR=(--doctor --out-dir /var/log/yelloweye)
-[[ -e $CONF ]] && DOCTOR+=(--config "$CONF")
+if [[ -e $CONF && -z $REPLACE ]]; then DOCTOR+=(--config "$CONF"); else DOCTOR+=(--config "$SRC"); fi
 [[ -n $FALLBACK ]] && DOCTOR+=(--fallback)
 "$BIN/yelloweyed" "${DOCTOR[@]}" 2>&1 | sed 's/^/install:   /'
 DOC=${PIPESTATUS[0]}
@@ -192,8 +245,15 @@ install -o root -g root -m 0644 "$HERE/yelloweyed.service" "$UNIT"
 # refuses one that others can. It may name paths of secrets (watch.read), so not everybody may
 # read it. The file of this host is never overwritten.
 install -d -o root -g root -m 0755 "$(dirname "$CONF")"
+if [[ -e $CONF && -n $REPLACE ]] && ! cmp -s "$SRC" "$CONF"; then
+  OLD=$CONF.bak-$(date -u +%Y%m%dT%H%M%SZ)
+  mv "$CONF" "$OLD"
+  say "the configuration that was there is now $OLD"
+fi
 if [[ ! -e $CONF ]]; then
-  install -o root -g yelloweye-logreaders -m 0640 "$HERE/yelloweyed.json" "$CONF"
+  install -o root -g yelloweye-logreaders -m 0640 "$SRC" "$CONF"
+elif [[ -n $NEWCONF$PROFILE$KEEP ]] && ! cmp -s "$SRC" "$CONF"; then
+  say "kept $CONF as it is: --config, --profile and --keep-hours are for a host without one. --replace-config puts the new one in its place."
 elif ! cmp -s "$HERE/yelloweyed.json" "$CONF"; then
   install -o root -g yelloweye-logreaders -m 0640 "$HERE/yelloweyed.json" "$CONF.new"
   say "kept $CONF as it is; the default of this version is next to it as $(basename "$CONF").new"
@@ -215,9 +275,19 @@ drop 10-as-root.conf yelloweyed-as-root.conf "$ASROOT" "the service runs as the 
 drop 20-fallback.conf yelloweyed-fallback.conf "$FALLBACK" "this kernel runs the BPF programs"
 # From 235 on systemd makes this directory itself (LogsDirectory=).
 [[ -z $OLDSD ]] || install -d -o "$([[ -n $ASROOT ]] && echo root || echo yelloweye)" -g yelloweye-logreaders -m 0750 /var/log/yelloweye
+# The files of an installation that ran as the other account: the sensor goes on writing the one of
+# this hour. (systemd does it only for a directory that has the wrong owner itself.)
+OWNER=$([[ -n $ASROOT ]] && echo root || echo yelloweye); RAN=""
+if [[ -d /var/log/yelloweye && -n $(find /var/log/yelloweye -maxdepth 1 -type f -name 'events-*.json' ! -user "$OWNER" -print | head -n 1) ]]; then
+  ! systemctl is-active -q yelloweyed.service || { RAN=1; systemctl stop yelloweyed.service || true; }
+  chown "$OWNER:yelloweye-logreaders" /var/log/yelloweye
+  find /var/log/yelloweye -maxdepth 1 -type f -links 1 -name 'events-*.json' ! -user "$OWNER" -exec chown -h "$OWNER:yelloweye-logreaders" {} +
+  say "the event files that are there now belong to $OWNER, as the service does"
+fi
 # Let systemd read the new unit and say what it thinks of it. What verify prints is for the
 # reader and does not stop the installation.
 systemctl daemon-reload
+[[ -z $RAN || -n $ENABLE ]] || systemctl start yelloweyed.service || true
 if command -v systemd-analyze >/dev/null; then
   systemd-analyze verify "$UNIT" 2>&1 | sed 's/^/install: verify: /' || true
 fi

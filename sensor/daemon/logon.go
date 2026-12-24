@@ -523,13 +523,28 @@ func (s *Sensor) accountEvent(typ uint32, op string, m auditMsg, p *Proc, uid, s
 	if grp == "" {
 		grp = m.msg["new_group"]
 	}
+	// libaudit writes the name or the number, not both: RHEL's groupadd, passwd and userdel give
+	// the number. In a message about a group both mean the group, unless it names one besides.
+	id := auditNum(m.msg, "id")
+	aboutGroup := grp == "" && (typ == audAddGroup || typ == audDelGroup || typ == audGrpMgmt || typ == audGrpChauth)
+	// The files are the host's: what a number means in a container they do not say.
+	if acct == "" && id != unsetID && p.ContainerID == "" {
+		acct = s.users.changed(id, aboutGroup)
+	}
+	if aboutGroup {
+		grp = acct
+	}
 	// Two different changes are two events: the operation is part of what makes a message the same,
 	// except for the additions that every new account comes with.
 	what := lop
 	if action != "UserAccountModified" && action != "PasswordChangeAttempt" {
 		what = ""
 	}
-	key := strings.Join([]string{action, acct, grp, what, strconv.FormatBool(failed), strconv.Itoa(int(p.Pid))}, "\x00")
+	whom := acct
+	if acct == "" && id != unsetID {
+		whom = strconv.Itoa(int(id))
+	}
+	key := strings.Join([]string{action, whom, grp, what, strconv.FormatBool(failed), strconv.Itoa(int(p.Pid))}, "\x00")
 	if last, ok := s.logon.recent[key]; ok && m.t.Sub(last) < 2*time.Second {
 		return
 	}
@@ -540,7 +555,7 @@ func (s *Sensor) accountEvent(typ uint32, op string, m auditMsg, p *Proc, uid, s
 
 	e := s.begin(action, m.t)
 	e.S("AccountName", acct)
-	if id := auditNum(m.msg, "id"); id != unsetID {
+	if id != unsetID && !aboutGroup {
 		e.I("AccountUid", int64(id))
 	}
 	if ip := net.ParseIP(m.msg["addr"]); ip != nil {
@@ -551,6 +566,9 @@ func (s *Sensor) accountEvent(typ uint32, op string, m auditMsg, p *Proc, uid, s
 	a.S("Operation", op)
 	if grp != "" {
 		a.S("GroupName", grp)
+	}
+	if id != unsetID && aboutGroup {
+		a.I("GroupId", int64(id))
 	}
 	if failed {
 		a.T("Failed")

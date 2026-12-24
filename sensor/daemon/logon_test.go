@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +178,74 @@ func TestAccountEvents(t *testing.T) {
 	}
 }
 
+// RHEL's tools give the number where Debian's give the name. The name is looked up, a deleted one in
+// what the files said before.
+func TestAccountByNumber(t *testing.T) {
+	dir := t.TempDir()
+	oldP, oldG := passwdFile, groupFile
+	defer func() { passwdFile, groupFile = oldP, oldG }()
+	passwdFile, groupFile = dir+"/passwd", dir+"/group"
+	write := func(passwd, group string, age time.Duration) {
+		t.Helper()
+		for f, c := range map[string]string{passwdFile: passwd, groupFile: group} {
+			if err := os.WriteFile(f, []byte(c), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-age) // another time each: a rewrite within the clock's step would not be noticed
+			os.Chtimes(f, at, at)
+		}
+	}
+	const root, mallory = "root:x:0:0::/root:/bin/sh\n", "mallory:x:1002:1003::/home/mallory:/bin/sh\n"
+	write(root, "root:x:0:\n", 3*time.Hour)
+	s, c := logonSensor(t)
+	s.users = users{}
+	s.users.load()
+	h := func(ms string) string { return "audit(1790000100." + ms + ":1): pid=80 uid=0 auid=1000 ses=4 msg='" }
+	write(root+mallory, "root:x:0:\nmallory:x:1003:\n", 2*time.Hour)
+	s.onAudit(auditFrame(audAddGroup, h("001")+`op=add-group id=1003 exe="/usr/sbin/groupadd" hostname=? addr=? terminal=pts/0 res=success'`))
+	s.onAudit(auditFrame(audChauthtok, h("002")+`op=change password id=1002 exe="/usr/bin/passwd" hostname=? addr=? terminal=pts/0 res=success'`))
+	s.onAudit(auditFrame(audUserMgmt, h("003")+`op=add-user-to-group id=1002 grp="wheel" exe="/usr/sbin/usermod" hostname=? addr=? terminal=pts/0 res=success'`))
+	write(root, "root:x:0:\n", time.Hour)
+	s.onAudit(auditFrame(audDelUser, h("004")+`op=delete-user id=1002 exe="/usr/sbin/userdel" hostname=? addr=? terminal=pts/0 res=success'`))
+	s.onAudit(auditFrame(audDelGroup, h("005")+`op=delete-group id=1003 exe="/usr/sbin/groupdel" hostname=? addr=? terminal=pts/0 res=success'`))
+	s.onAudit(auditFrame(audDelGroup, h("006")+`op=delete-group id=4711 exe="/usr/sbin/groupdel" hostname=? addr=? terminal=pts/0 res=success'`))
+	ev := c.events(t)
+	want := []struct {
+		action, account, group string
+		uid, gid               any
+	}{
+		{"SecurityGroupCreated", "mallory", "mallory", nil, 1003.0}, {"PasswordChangeAttempt", "mallory", "", 1002.0, nil},
+		{"UserAccountAddedToLocalGroup", "mallory", "wheel", 1002.0, nil}, {"UserAccountDeleted", "mallory", "", 1002.0, nil},
+		{"SecurityGroupDeleted", "mallory", "mallory", nil, 1003.0}, {"SecurityGroupDeleted", "", "", nil, 4711.0},
+	}
+	if len(ev) != len(want) {
+		t.Fatalf("%d events, want %d: %v", len(ev), len(want), ev)
+	}
+	str := func(v any) string { s, _ := v.(string); return s }
+	for i, w := range want {
+		a := ev[i]["_af"].(map[string]any)
+		if ev[i]["ActionType"] != w.action || str(ev[i]["AccountName"]) != w.account || str(a["GroupName"]) != w.group || ev[i]["AccountUid"] != w.uid || a["GroupId"] != w.gid {
+			t.Errorf("event %d: %v\nwant %+v", i, ev[i], w)
+		}
+	}
+}
+
+// A number from a container is not looked up in the host's files: there it is somebody else's.
+func TestAuditNumbersInContainer(t *testing.T) {
+	s, c := logonSensor(t)
+	feed(t, s, newRec(YE_K_EXEC, 0, 5, 700, 5, 0).ids(1, unsetID, unsetID, credSet{}).path(YE_F_EXE_PATH, "/usr/sbin/userdel", 0).
+		ino(YE_F_EXE_INO, 1, 1, 1, 0xef53, 0o100755).field(YE_F_ARGV, argv("userdel")).bytes())
+	s.cache.pid(700).ContainerID = strings.Repeat("ab", 32)
+	c.lines = nil
+	for _, id := range []string{"1000", "1001"} {
+		s.onAudit(auditFrame(audDelUser, `audit(1790000100.200:73): pid=700 uid=0 auid=4294967295 ses=4294967295 msg='op=delete-user id=`+id+` exe="/usr/sbin/userdel" hostname=x addr=? terminal=? res=success'`))
+	}
+	ev := c.events(t)
+	if len(ev) != 2 || ev[0]["AccountName"] != nil || ev[0]["AccountUid"] != 1000.0 || ev[1]["AccountUid"] != 1001.0 {
+		t.Errorf("%v", ev)
+	}
+}
+
 func TestParseAudit(t *testing.T) {
 	m, ok := parseAudit([]byte(`audit(1.500:3): user pid=1 uid=0 auid=0 ses=1 msg='op=adding user to group acct=6120622263 grp="beef" exe="/a b" hostname=? res=success'`))
 	if !ok || m.msg["op"] != "adding user to group" || m.msg["acct"] != `a b"c` || m.msg["grp"] != "beef" || m.msg["exe"] != "/a b" || m.msg["hostname"] != "" || m.msg["res"] != "success" {
@@ -292,5 +362,76 @@ func TestSamePlace(t *testing.T) {
 	}
 	if systemProgram("/usr/local/sbin/sshd") || systemProgram("/tmp/usr/sbin/sshd") || !systemProgram("/sbin/agetty") {
 		t.Error("systemProgram")
+	}
+}
+
+// sshd and sudo switch between root and a user many times. A step from one set of ids to another is
+// reported when the program makes it for the first time, and one it had no right to every time; what
+// later events say about the account follows every switch.
+func TestCredentialsOncePerStep(t *testing.T) {
+	s, c := logonSensor(t)
+	ids := func(uid, euid uint32) credSet { return credSet{uid, 0, uid, 0, euid, 0, euid, 0} }
+	rec := func(kind uint8, at uint64, pid uint32) *rec { return newRec(kind, 0, at, pid, 5e9, 0) }
+	exec := func(at uint64, pid uint32) []byte {
+		return rec(YE_K_EXEC, at, pid).ids(1, unsetID, unsetID, ids(0, 0)).path(YE_F_EXE_PATH, "/usr/sbin/sshd", 0).
+			ino(YE_F_EXE_INO, 1, 1, 1, 0xef53, 0o100755).field(YE_F_ARGV, argv("sshd")).bytes()
+	}
+	at := uint64(6e9)
+	switchTo := func(pid uint32, now credSet) int {
+		at += 1e6
+		b := make([]byte, 0, 32)
+		for _, v := range now {
+			b = binary.LittleEndian.AppendUint32(b, v)
+		}
+		feed(t, s, rec(YE_K_CRED, at, pid).field(YE_F_CREDS, b).bytes())
+		n := 0
+		for _, e := range c.events(t) {
+			if e["ActionType"] == "CredentialsChanged" {
+				n++
+			}
+		}
+		return n
+	}
+	feed(t, s, exec(6e9, 100))
+	for i, step := range []struct {
+		now  credSet
+		want int // events so far
+	}{
+		{ids(0, 1000), 1}, {ids(0, 0), 2}, {ids(0, 1000), 2}, {ids(0, 0), 2}, {ids(0, 1001), 3}, {ids(0, 0), 4},
+		{ids(33, 33), 5}, {ids(0, 0), 6}, // it gave up root for good, and is root again
+		{ids(33, 33), 6}, {ids(0, 0), 7},
+	} {
+		if n := switchTo(100, step.now); n != step.want {
+			t.Fatalf("step %d: %d events, want %d", i, n, step.want)
+		}
+		if p := s.cache.pid(100); p.Creds != step.now {
+			t.Fatalf("step %d: the table has %v, the process %v", i, p.Creds, step.now)
+		}
+	}
+	at += 1e6
+	feed(t, s, exec(at, 100)) // another program in the same process: it starts over
+	if n := switchTo(100, ids(0, 1000)); n != 8 {
+		t.Errorf("after an exec: %d events, want 8", n)
+	}
+	// The fallback without BPF, and the process is gone: only the real and the effective id are known.
+	none := uint32(unsetID)
+	feed(t, s, exec(at+1e6, 101))
+	at += 2e6
+	switchTo(101, credSet{33, none, none, none, 33, none, 33, none})
+	if p := s.cache.pid(101); p.Creds != (credSet{33, 0, 0, 0, 33, 0, 33, 0}) {
+		t.Errorf("unknown ids: the table has %v", p.Creds)
+	}
+	ev := c.events(t)
+	e := ev[len(ev)-1]
+	b, _ := json.Marshal(e["AdditionalFields"])
+	if e["ActionType"] != "CredentialsChanged" || !strings.Contains(strings.ReplaceAll(string(b), "\\", ""), `"New":{"uid":33,"euid":33,"fsuid":33}`) {
+		t.Errorf("unknown ids: %s", b)
+	}
+	// A program that goes through ids without end is reported every time, and does not fill the memory.
+	for i := uint32(0); i < 200; i++ {
+		switchTo(100, ids(0, 5000+i))
+	}
+	if n := switchTo(100, ids(0, 9999)); n != 210 || len(s.cache.pid(100).steps) > maxCreds {
+		t.Errorf("%d events, want 210; %d steps remembered", n, len(s.cache.pid(100).steps))
 	}
 }

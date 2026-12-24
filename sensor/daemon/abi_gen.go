@@ -33,6 +33,7 @@ const (
 	YE_K_BPF_LOAD       = 33    // a BPF program was loaded: BpfProgramLoaded
 	YE_K_KMOD           = 34    // a kernel module was loaded: KernelModuleLoaded
 	YE_K_SYSOP          = 35    // one of the rare calls in the YE_SC_* list from YE_SC_OP_FIRST on: struct ye_op says which
+	YE_K_AUDIT          = 39    // what a program reports to the kernel's audit system: struct ye_rec_audit, for ye-kern alone
 	YE_K_NOTICE         = 40    // the sensor reporting on a process: struct ye_notice
 	YE_K_MAX            = 64    // every kind is below this; also the distance between the counter groups
 	YE_FL_ARGV_TRUNC    = 0x1   // argv was longer than the capture limit
@@ -158,6 +159,8 @@ const (
 	YE_FR_HELLO         = 3      // JSON text: what was attached
 	YE_FR_SNAPDONE      = 4      // the startup process snapshot has ended; the payload is empty, or says "incomplete"
 	YE_FR_FATAL         = 5      // JSON text: ye-kern cannot start; code, reason and hint
-	YE_FR_AUDIT         = 6      // one message of the kernel's audit multicast group: u32 type, then its text
+	YE_FR_AUDIT         = 6      // one audit message, from the kernel's multicast group or from ye_audit: u32 type, then its text
+	YE_AUDIT_TEXT       = 16384  // the longest message libaudit sends is 8970 bytes: sudo's, with the command in hex
+	YE_AUDIT_SHORT      = 1024   // room for the text in the records of nearly all
 	YE_NAME_WORDS       = 64
 )

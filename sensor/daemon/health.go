@@ -205,6 +205,9 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	a.S("ModulesMissing", s.missing)        // asked for, and none of its programs runs on this kernel: no events of it at all
 	a.S("ProgramsMissing", s.missingProgs)  // the kernel programs asked for that are not running
 	a.S("ActionsMissing", s.missingActions) // the event types that cannot arrive because of it; all three are empty when all is as asked
+	if s.needAuditing != "" {
+		a.S("ActionsNeedAuditing", s.needAuditing) // these arrive only while the host's auditing is on; the sensor cannot tell whether it is
+	}
 	if s.sw != nil {
 		a.S("Profile", s.sw.profile)
 		a.S("ActionsOff", s.sw.off(s.modules)) // switched off on purpose, by the profile or the configuration

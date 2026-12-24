@@ -57,6 +57,8 @@ echo "journalctl $*" >> "$d/calls"
 cat "$d/journal"
 EOF
 printf '#!/bin/sh\necho "systemd-analyze $*" >> "$(dirname "$0")/calls"\n' > "$T/stubs/systemd-analyze"
+# systemd-run is asked one question, whether an account gets CAP_AUDIT_READ: yes, unless "noaudit" is there.
+printf '#!/bin/sh\nd=$(dirname "$0")\necho "systemd-run $*" >> "$d/calls"\n[ ! -e "$d/noaudit" ]\n' > "$T/stubs/systemd-run"
 # shellcheck disable=SC2016
 { printf '#!/bin/sh\necho "groupadd $*" >> "$(dirname "$0")/calls"\n[ -z "$YE_STAGED" ] || echo "yelloweye-logreaders:x:64990:" >> /etc/group\n' > "$T/stubs/groupadd"
   printf '#!/bin/sh\necho "useradd $*" >> "$(dirname "$0")/calls"\n[ -z "$YE_STAGED" ] || echo "yelloweye:x:64991:64990::/nonexistent:/usr/sbin/nologin" >> /etc/passwd\n' > "$T/stubs/useradd"; }
@@ -128,6 +130,64 @@ out=$(inns bash -c 'mkdir /etc/yelloweye && printf "{\"profile\": \"minimal\"}\n
 row "$([[ $rc -eq 0 && $out == *'KEPT: {"profile": "minimal"}'* && $out == *"kept /etc/yelloweye/yelloweyed.json as it is"* && $out == *"CONFIG: yelloweyed.json:0:0:600 yelloweyed.json.new:0:64990:640 "* ]] && echo PASS || echo FAIL)" \
   "a configuration of the host's own: not touched, the default of this version is next to it" "exit $rc; $(echo "$out" | grep KEPT); $(echo "$out" | grep CONFIG)"
 
+# 3c. The options that make the configuration. SETTINGS is what the installed file says.
+# conf <what is there before, or nothing> <options...>
+conf() {
+  local before=$1; shift
+  answer 255 active 0 "yelloweyed: started: (stand-in)"
+  # shellcheck disable=SC2016
+  out=$(BEFORE=$before inns bash -c '[ -z "$BEFORE" ] || { mkdir /etc/yelloweye; echo "$BEFORE" > /etc/yelloweye/yelloweyed.json; }
+    bash "$@"; rc=$?
+    echo "SETTINGS: $(tr -d " \n" < /etc/yelloweye/yelloweyed.json 2>/dev/null)"; echo "BACKUP: $(cat /etc/yelloweye/yelloweyed.json.bak-* 2>/dev/null)"; exit $rc' _ "$INSTALL" "$@" 2>&1); rc=$?
+}
+brief() { echo "exit $rc; $(echo "$out" | grep -E "$1" | cut -c1-150 | head -n2 | tr '\n' ' ')"; }
+conf "" --enable --profile minimal --keep-hours 48
+row "$([[ $rc -eq 0 && $out == *'SETTINGS: '*'"profile":"minimal"'*'"keep-hours":48'* && $out == *"yelloweyed.json:0:64990:640"* ]] && echo PASS || echo FAIL)" \
+  "--profile and --keep-hours: both are in the configuration that is installed" "$(brief CONFIG)"
+conf '{"profile": "verbose"}' --enable --profile minimal
+row "$([[ $rc -eq 0 && $out == *'SETTINGS: {"profile":"verbose"}'* && $out == *"--replace-config puts the new one in its place"* ]] && echo PASS || echo FAIL)" \
+  "--profile where there is a configuration already: that one stays, and it says how to replace it" "$(brief 'kept /etc')"
+conf '{"profile": "verbose"}' --enable --profile minimal --replace-config
+row "$([[ $rc -eq 0 && $out == *'SETTINGS: '*'"profile":"minimal"'* && $out == *'BACKUP: {"profile": "verbose"}'* ]] && echo PASS || echo FAIL)" \
+  "--replace-config: the new one is in its place, the old one is kept beside it" "$(brief 'is now')"
+echo '{"output": {"files": {"format": "ecs"}}, "options": {"keep-hours": 24}}' > "$T/own.json"
+conf "" --enable --config "$T/own.json"
+row "$([[ $rc -eq 0 && $out == *'SETTINGS: {"output":{"files":{"format":"ecs"}},"options":{"keep-hours":24}}'* && $out == *"yelloweyed.json:0:64990:640"* ]] && echo PASS || echo FAIL)" \
+  "--config: that file is installed, for the sensor's group" "$(brief CONFIG)"
+echo '{"output": {"files": {"format": "ecs", "drop": ["SHA256"]}}}' > "$T/bad.json"
+conf '{"profile": "verbose"}' --enable --config "$T/bad.json" --replace-config
+row "$([[ $rc -eq 1 && $out == *"Nothing was installed"* && -z $(installed "$out") && $out == *'SETTINGS: {"profile":"verbose"}'* ]] && echo PASS || echo FAIL)" \
+  "--config with a mistake in it: nothing is installed, and the configuration that was there stays" "$(brief 'drop|mistake')"
+wrong=""
+for bad in "--profile loud" "--keep-hours soon" "--keep-hours" "--config /nonexistent" "--config $T/own.json --profile minimal"; do
+  # shellcheck disable=SC2086  # two words are two arguments
+  conf "" --enable $bad
+  [[ $rc -eq 1 && -z $(installed "$out") ]] || wrong+=" '$bad'"
+done
+row "$([[ -z $wrong ]] && echo PASS || echo FAIL)" "five wrong uses of these options: refused before anything is done" "accepted:${wrong:- none}"
+
+# 3d. A kernel whose programs are partly kprobes (arm64 before 6.4) on a distribution that leaves
+# kprobes to root. ye-kern is a stand-in that adds the word to the real answer; the setting is staged.
+KP=$T/kprobes; KSUB=bin; [[ $(uname -m) != aarch64 ]] || KSUB=bin/aarch64
+mkdir -p "$KP/$KSUB"
+cp "$KIT"/sensor/install.sh "$KIT"/sensor/yelloweyed*.service "$KIT"/sensor/yelloweyed*.conf "$KIT"/sensor/yelloweyed*.json "$KP/"
+cp "$KIT/sensor/$KSUB/yelloweyed" "$KP/$KSUB/"; cp "$KIT/sensor/$KSUB/ye-kern" "$KP/$KSUB/real"
+printf '#!/bin/sh\ncase "$*" in *--json*) "$(dirname "$0")/real" "$@" | sed "s/\\"kprobes\\":false/\\"kprobes\\":true/" ;; *) exec "$(dirname "$0")/real" "$@" ;; esac\n' > "$KP/$KSUB/ye-kern"
+chmod 0755 "$KP/$KSUB"/*
+for level in 4 2; do
+  echo "$level" > "$T/paranoid"
+  answer 255 active 0 "yelloweyed: started: (stand-in)"
+  # shellcheck disable=SC2016
+  out=$(inns bash -c 'mount --bind "$1" /proc/sys/kernel/perf_event_paranoid && bash "$2" --enable' _ "$T/paranoid" "$KP/install.sh" 2>&1); rc=$?
+  if [[ $level -gt 2 ]]; then
+    row "$([[ $rc -eq 0 && $out == *"gives kprobes to root only (kernel.perf_event_paranoid is 4)"* && $out == *"DROPINS: 10-as-root.conf "* ]] && echo PASS || echo FAIL)" \
+      "a kernel with kprobes for some programs, perf_event_paranoid 4: the service starts as root, and it says why" "$(brief 'DROPINS|note:')"
+  else
+    row "$([[ $rc -eq 0 && $out != *"kprobes to root"* && $out == *"DROPINS: "$'\n'* ]] && echo PASS || echo FAIL)" \
+      "the same with perf_event_paranoid 2: the service has its own account" "$(brief DROPINS)"
+  fi
+done
+
 # 4. Install and enable, the service fails with each exit code that has a meaning.
 # Each pair is an exit code and what the installer has to say about it. The stand-in systemctl
 # reports the service as failed with that code, and the stand-in journal holds a line of the
@@ -164,6 +224,13 @@ answer 245 active 0 "yelloweyed: started: (stand-in)"
 out=$(FAKELIB=$T/lib-rebuilt inns bash "$INSTALL" --enable 2>&1); rc=$?
 row "$([[ $rc -eq 0 && $out != *"cannot give an account"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service "* && $out != *"yelloweyed.service.d"* && $out == *"ignores the unit settings it does not know"* ]] && echo PASS || echo FAIL)" \
   "systemd 245 whose library knows the two (rebuilt with newer headers): the account yelloweye as usual, and the note on ignored settings" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep -c 'cannot give') line(s) about capabilities"
+# The same systemd with a libcap that does not know CAP_AUDIT_READ, as on Ubuntu 18.04.
+answer 245 active 0 "yelloweyed: started: (stand-in)"
+: > "$T/stubs/noaudit"
+out=$(FAKELIB=$T/lib-rebuilt inns bash "$INSTALL" --enable 2>&1); rc=$?
+rm -f "$T/stubs/noaudit"
+row "$([[ $rc -eq 0 && $out == *"cannot give an account CAP_AUDIT_READ"* && $out == *"DROPINS: 10-as-root.conf "* ]] && echo PASS || echo FAIL)" \
+  "the same, but it cannot give an account CAP_AUDIT_READ: the service starts as root, and it says why" "exit $rc; $(echo "$out" | grep DROPINS)"
 # systemd 219 (RHEL 7): it does not know the names in SystemCallFilter=, ProtectSystem=strict or
 # LogsDirectory=, and does without them.
 answer 219 active 0 "yelloweyed: started: (stand-in)"
@@ -214,7 +281,7 @@ row "$([[ $rc -eq 1 && $out == *"installing anyway because of --force"* && $out 
 # check must not refuse it, installer and doctor must say whose files these are, and what gets
 # installed is root's. The copy lies in $T, which nobody but root can reach.
 UK=$T/userkit
-mkdir -m 0755 -p "$UK/$SUB"
+mkdir -p "$UK/$SUB"
 cp "${KITFILES[@]}" "$UK/" && cp "$BINS/yelloweyed" "$BINS/ye-kern" "$BINS/SHA256SUMS" "$UK/$SUB/"
 chown -R 65534:65534 "$UK"
 if [[ $(stat -c %u "$UK/$SUB/yelloweyed" "$UK/$SUB/ye-kern" 2>/dev/null | tr '\n' ' ') == "65534 65534 " ]]; then

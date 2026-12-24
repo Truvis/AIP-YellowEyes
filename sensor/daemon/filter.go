@@ -40,7 +40,7 @@ var knownColumn = func() map[string]bool {
 var memberNames = []string{
 	"ArgCount", "ArgvBytes", "ArgvEmpty", "ArgvTruncated", "ArgvUnavailable", "Attempts", "ClaimedExe", "Clock", "Command", "Compat32", "CoreDumped",
 	"Effective", "EffectiveUid", "Entries", "Errno", "Error", "ExitCode", "Failed", "FailureReason", "Family", "FamilyId", "FileOwnerUid",
-	"FileSystemType", "Flags", "FromBoundPort", "GroupName", "HardLinkOf", "ImageUnavailable", "Inheritable", "KernelControl", "Lazy", "LinkCount",
+	"FileSystemType", "Flags", "FromBoundPort", "GroupId", "GroupName", "HardLinkOf", "ImageUnavailable", "Inheritable", "KernelControl", "Lazy", "LinkCount",
 	"MalformedName", "ModuleName", "MountApi", "MountFlags", "MountSource", "NameTruncated", "Namespaces", "New", "NewHostname", "NewOwnerGid",
 	"NewOwnerName", "NewOwnerUid", "NewRoot", "NonUtf8", "ObjectMismatch", "Old", "Operation", "PamModules", "PathSource", "PathTruncated",
 	"PathUnreadable", "PathUnresolved", "Permitted", "PreviousFileName", "PreviousProcessUniqueId", "ProgId", "ProgName", "ProgType", "ProgTypeId",

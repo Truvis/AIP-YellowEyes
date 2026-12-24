@@ -20,7 +20,8 @@
 
   // Single event types on or off, on top of the profile. What is off costs nothing: the kernel
   // programs are loaded without it. --check-config lists all names. Two of them have a half for
-  // UDP of its own: "ConnectionSuccess.Udp" and "ListeningConnectionCreated.Udp".
+  // UDP of its own, "ConnectionSuccess.Udp" and "ListeningConnectionCreated.Udp"; without the
+  // ending the name is the half for TCP.
   //   "events": { "DnsQuery": false, "FileOwnerChanged": true }
   "events": {},
 
@@ -49,8 +50,8 @@
 
   // read: the files whose opening for reading is a SensitiveFileRead. write: the controls in /proc
   // and /sys whose opening for writing is a FileModified (other files are there without a list).
-  // "default" is the built-in list, a pattern with ! in front an exception. A pattern has to end in
-  // a name without a star, or be a directory with a star behind it: "/srv/keys/*".
+  // "default" is the built-in list, a pattern with ! in front an exception. The name of the
+  // file has to be written out, or that of the directory it is in: "/srv/*/id.key", "/srv/keys/*".
   //   "read": ["default", "/etc/myapp/secret.key", "!/home/backup/*"]
   "watch": { "read": ["default"], "write": ["default"] },
 

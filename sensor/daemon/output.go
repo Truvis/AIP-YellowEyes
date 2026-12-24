@@ -329,6 +329,15 @@ func newSyslogSink(target string, max int, host string, queue int) (*syslogSink,
 	if !ok || (network != "unixgram" && network != "udp" && network != "tcp") {
 		return nil, fmt.Errorf("syslog target must be unixgram:/path, udp:host:port or tcp:host:port")
 	}
+	if network == "unixgram" {
+		if !strings.HasPrefix(addr, "/") {
+			return nil, fmt.Errorf("syslog target %s: the path of the socket has to begin with /", target)
+		}
+	} else if _, port, err := net.SplitHostPort(addr); err != nil || port == "" {
+		return nil, fmt.Errorf("syslog target %s: it has to end in the port, as in %s:192.0.2.1:514", target, network)
+	} else if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return nil, fmt.Errorf("syslog target %s: the port has to be a number from 1 to 65535", target)
+	}
 	if max < 480 {
 		return nil, fmt.Errorf("--syslog-max must be at least 480 bytes")
 	}
