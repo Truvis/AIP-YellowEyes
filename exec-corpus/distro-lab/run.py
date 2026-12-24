@@ -101,6 +101,10 @@ class Guest:
             f.write(f"instance-id: yelab-{self.name}\nlocal-hostname: {self.name}\n")
         with open(f"{seed}/user-data", "w") as f:
             f.write("#cloud-config\n" + json.dumps({
+                # Arch starts sshd only once the clock is set from the network, and the lab has none. And an emulator
+                # under load can need more than systemd's 90 seconds to find the disks at a restart.
+                "bootcmd": ["mkdir -p /run/systemd/timesync && touch /run/systemd/timesync/synchronized",
+                            "mkdir -p /etc/systemd/system.conf.d && printf '[Manager]\\nDefaultDeviceTimeoutSec=900\\n' > /etc/systemd/system.conf.d/lab.conf"],
                 "users": [{"name": "lab", "sudo": "ALL=(ALL) NOPASSWD:ALL", "shell": "/bin/bash", "lock_passwd": False, "ssh_authorized_keys": [pub]}],
                 "chpasswd": {"list": f"lab:{PASSWORD}\n", "expire": False}, "ssh_pwauth": True, "package_update": False, "package_upgrade": False}) + "\n")
         subprocess.run(["genisoimage", "-quiet", "-output", f"{self.d}/seed.iso", "-volid", "cidata", "-joliet", "-rock", f"{seed}/user-data", f"{seed}/meta-data"], check=True, capture_output=True)
