@@ -262,7 +262,7 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 		a.I("SyscallsSkipped", int64(s.prev[YE_ST_SKIPPED]))
 		a.I("ObjectMismatches", int64(s.prev[YE_ST_MISMATCH]))
 		a.I("KernelRepeats", int64(s.prev[YE_ST_SEEN])+s.cnt.ownFlows) // the same process and file or peer again within the window (--seen)
-		a.I("UdpReplies", int64(s.prev[YE_ST_REPLY]))   // datagrams of UDP servers to their clients beyond the sample that is reported
+		a.I("UdpReplies", int64(s.prev[YE_ST_REPLY]))                  // datagrams of UDP servers to their clients beyond the sample that is reported
 	}
 	if s.logon != nil && s.logon.on {
 		// 0 on a host where somebody has logged on means that auditing is switched off there

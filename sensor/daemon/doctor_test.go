@@ -52,6 +52,9 @@ func fakeHost(t *testing.T, files map[string]string) doctorOpts {
 	}
 	for k, v := range files {
 		base[k] = v
+		if cmd := strings.Replace(k, "/comm", "/cmdline", 1); cmd != k && files[cmd] == "" {
+			base[cmd] = "/usr/local/lib/yelloweye/" + v + "\x00--config\x00/etc/yelloweye/yelloweyed.json\x00"
+		}
 	}
 	for name, content := range base {
 		if content == "-" { // absent on this host
@@ -243,7 +246,12 @@ func TestDoctorFindings(t *testing.T) {
 		{"container", nil, map[string]string{"/proc/1/cgroup": "0::/kubepods/besteffort/pod1"}, want{"container", "warn", "host", 3}},
 		{"bad syslog target", func(o *doctorOpts) { o.syslog = "pipe:/x" }, nil, want{"syslog target", "fail", "", 1}},
 		{"syslog target absent", func(o *doctorOpts) { o.syslog = "unixgram:/nonexistent/log" }, nil, want{"syslog target", "warn", "starts anyway", 3}},
-		{"sensor already running", nil, map[string]string{"/proc/4242/comm": "ye-kern"}, want{"running sensor", "info", "", 0}},
+		{"sensor already running", nil, map[string]string{"/proc/4242/comm": "ye-kern", "/proc/4242/status": "Name:\tye-kern\nPPid:\t1540\n"}, want{"running sensor", "info", "", 0}},
+		{"a sensor that is ending", nil, map[string]string{"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "\n"}, want{"running sensor", "", "", 0}},
+		{"a loader whose sensor has ended", nil, map[string]string{"/proc/4242/comm": "ye-kern", "/proc/4242/status": "Name:\tye-kern\nPPid:\t1\nPPid:\t0\n"}, want{"running sensor", "", "", 0}},
+		{"a loader whose parent's number begins with 1", nil, map[string]string{"/proc/4242/comm": "ye-kern", "/proc/4242/status": "PPid:\t15\n"}, want{"running sensor", "info", "", 0}},
+		{"another doctor", nil, map[string]string{"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "yelloweyed\x00--json\x00-doctor=true\x00"}, want{"running sensor", "", "", 0}},
+		{"a sensor with its events in a directory called check", nil, map[string]string{"/proc/4242/comm": "yelloweyed", "/proc/4242/cmdline": "yelloweyed\x00--out-dir\x00check\x00"}, want{"running sensor", "info", "", 0}},
 		{"descriptor limit too low", func(o *doctorOpts) { o.nofile = 20 }, nil, want{"open file limit", "warn", "ulimit -n", 3}},
 		{"descriptor limit as usual", func(o *doctorOpts) { o.nofile = 1024 }, nil, want{"open file limit", "", "", 0}},
 		{"no startup snapshot", func(o *doctorOpts) {

@@ -123,7 +123,7 @@ func (d *doctor) findSensor() {
 		if err != nil || pid == os.Getpid() {
 			continue
 		}
-		if comm := d.read("/proc/" + e.Name() + "/comm"); comm == "yelloweyed" || comm == "ye-kern" {
+		if d.isSensor("/proc/" + e.Name()) {
 			d.otherPid = pid
 			if st, err := os.Stat(d.path("/proc/" + e.Name())); err == nil {
 				if sys, ok := st.Sys().(*syscall.Stat_t); ok {
@@ -138,6 +138,29 @@ func (d *doctor) findSensor() {
 	if slices.Contains(args, "--fallback") || d.otherPid == 0 && strings.Contains(unit, "--fallback") {
 		d.o.fallback = true
 	}
+}
+
+// isSensor reports whether a process is a sensor that is running, and not one that is just ending:
+// taking its programs out of the kernel keeps a loader busy for a moment after its sensor is gone.
+func (d *doctor) isSensor(proc string) bool {
+	comm := d.read(proc + "/comm")
+	if comm != "yelloweyed" && comm != "ye-kern" {
+		return false
+	}
+	args := d.read(proc + "/cmdline")
+	if args == "" { // its memory is gone already
+		return false
+	}
+	for _, a := range strings.Split(args, "\x00")[1:] {
+		switch name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name {
+		case "doctor", "check-config", "version", "check", "check-btf", "self-test": // it looks and ends
+			if strings.HasPrefix(a, "-") {
+				return false
+			}
+		}
+	}
+	// A loader without its sensor: whoever started it has ended, and it is about to.
+	return comm == "yelloweyed" || !strings.Contains("\n"+d.read(proc+"/status")+"\n", "\nPPid:\t1\n")
 }
 
 // path and read look at the host through the root prefix, which is empty outside tests. read

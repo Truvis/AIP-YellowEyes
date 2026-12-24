@@ -182,24 +182,24 @@ Files are the output that must not lose events. Syslog is the convenient one, an
 | Unit tests | `cd daemon && go test .` | 101 tests pass, also with `-race` |
 | Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 170 of 170 caught |
 | Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 2.5 million executions, 20 s for each target |
-| Loader decisions | `./bin/ye-kern --self-test` | 4,181 of 4,181: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
-| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 25 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
+| Loader decisions | `./bin/ye-kern --self-test` | 4,185 of 4,185: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
+| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 27 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
 | System call numbers | `python3 -I ../exec-corpus/dev/syscall_tables.py KERNEL_SOURCE` | 193 rows in three tables, no difference from the kernel's own files |
 | Tracepoint arguments, three statements compared | `python3 -I ../exec-corpus/dev/btf_tracepoints.py --sources .` | the programs, the loader and the tool agree on all seven |
 | Distribution kernels | `python3 -I ../exec-corpus/kernel-lab/run.py` | 35 kernels, no failure (`../exec-corpus/results/v11/kernel-lab.md`) |
 | Diagnostics and fallbacks | `sudo ../exec-corpus/sensor-security/sensor-diagnostics.sh` | 68 of 68: every start failure, every forced fallback, a closed and a stalled log, every signal, the doctor in each situation, a kit unpacked by another account, a PID namespace of its own, system-call filters that answer for the kernel |
 | Planted bugs, loader and diagnostics | `sudo python3 -I ../exec-corpus/dev/diagnostics_mutations.py` | 12 of 12 tried, of 63 |
 | Installer logic | `sudo ../exec-corpus/dev/install_selftest.sh` | 24 of 24, against a stand-in `systemctl` and stand-ins for older systemd |
-| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,237 expectations, 0 failures, in three configurations: as installed, as a non-root account, with `--verify-entry` |
+| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,246 expectations, 0 failures, in three configurations: as installed, as a non-root account, with `--verify-entry` |
 | Loss accounting | `sudo ../exec-corpus/telemetry/stress.sh` | 27 of 27 |
 | Syslog outages | `sudo ../exec-corpus/telemetry/outage.sh` | 53 of 53: the files stay complete whatever the receiver does |
-| Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 57 checks: 54 pass, 0 fail, 2 blind by design, 1 informational |
+| Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 59 checks: 56 pass, 0 fail, 2 blind by design, 1 informational |
 | Hardening | `sudo ../exec-corpus/sensor-security/sensor-hardening.sh` | 17 of 17 |
 | Lifecycle | `sudo ../exec-corpus/sensor-security/sensor-lifecycle.sh` | 5 of 5: 40 random starts and stops, then a soak |
 | Unit and installer under a real systemd | `sudo ../exec-corpus/sensor-security/sensor-systemd.sh` | 46 of 46 under systemd 255 started for the test |
 | Syslog through real receivers | `sudo ../exec-corpus/telemetry/receivers.sh` | 50 of 50 with rsyslog 8.2312 |
 
-The raw output of all of these is in `../exec-corpus/results/v11/`, whose README also says what was not run again. On a kernel that refuses the UDP programs, as the sandbox's does, the tests that are not about UDP switch those events off and say so.
+The raw output of all of these is in `../exec-corpus/results/v11/`, whose README also says what was not run again. On a kernel that refuses the UDP programs, as the sandbox's does, the tests that are about something else switch UDP events, and some of them the logon module, off and say so.
 
 Lab VMs only: the tests run as root and load BPF programs. The diagnostics, hardening, health, lifecycle and systemd tests refuse to run while another sensor is running on the host (`sudo systemctl stop yelloweyed` first); the others warn. Details and numbers are in `../REVIEW-V4.md` (cost, threat model, queries), `../REVIEW-V5.md` (the bug and security pass), `../REVIEW-V6.md` (fallbacks, diagnostics), `../REVIEW-V7.md` (systemd, containers, receivers) and `../REVIEW-V10.md` (kernels, two security reviews, new event types, configuration). The systemd test starts systemd in namespaces of its own and needs the systemd package installed, not systemd as the host's init.
 

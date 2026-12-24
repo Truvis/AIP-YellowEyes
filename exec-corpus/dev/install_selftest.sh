@@ -27,9 +27,10 @@ KIT=$(cd "$HERE/../.." && pwd)
 INSTALL=$KIT/sensor/install.sh
 [[ -x $KIT/sensor/bin/yelloweyed ]] || xc_die "sensor/bin/yelloweyed not found: run sensor/build.sh"
 [[ -d /usr/local/lib && -d /etc/systemd/system && -d /run ]] || xc_die "this host lacks /usr/local/lib, /etc/systemd/system or /run to mount over"
-# row <PASS|FAIL|SKIPPED> <check> <detail>: one line of the result table.
+# row <PASS|FAIL|SKIPPED> <check> <detail>: one line of the result table. When a check fails, all that
+# the installer said goes to stderr.
 FAILS=0
-row() { local s=$1; shift; printf '| %s | %s | %s |\n' "$1" "$s" "${2//|//}"; [[ $s == FAIL ]] && FAILS=$((FAILS + 1)); return 0; }
+row() { local s=$1; shift; printf '| %s | %s | %s |\n' "$1" "$s" "${2//|//}"; [[ $s == FAIL ]] && { FAILS=$((FAILS + 1)); printf '%s\n--- the output of the check that failed:\n%s\n---\n' "$1" "${out:-}" >&2; }; return 0; }
 
 # The stand-ins. systemctl and journalctl note how they were called (the file "calls") and
 # answer from four small files next to them: the version of systemd, the state of the service,

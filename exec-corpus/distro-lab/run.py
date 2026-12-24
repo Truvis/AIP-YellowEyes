@@ -226,8 +226,11 @@ def test(name, o, key, port, sha):
     try:
         g.boot()
         boot = g.wait(o.boot_timeout)
+        if not boot and g.qemu.poll() is not None:      # the emulator ended, not the guest: once more
+            info["emulator"] = f"ended by itself, exit {g.qemu.returncode}"
+            shutil.rmtree(f"{g.d}/seed"); g.boot(); boot = g.wait(o.boot_timeout)
         if not boot:
-            row("the guest starts and lets us in", False, f"no ssh after {time.time() - t0:.0f} s: see console.log")
+            row("the guest starts and lets us in", False, f"no ssh after {time.time() - t0:.0f} s, emulator {g.qemu.poll()}: see console.log")
             return name, info, rows
         info["boot_seconds"] = round(time.time() - t0)
         if o.hook:

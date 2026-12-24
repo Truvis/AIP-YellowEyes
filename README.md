@@ -966,11 +966,11 @@ Every measurement in this README comes from a test in this repository, and the r
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | @@ONELINE@@ |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
 | What the documentation shows | `exec-corpus/dev/docs_check.py` | @@DOCS-CHECK@@ |
-| Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,237 expectations, 0 failures, in each of three configurations (as installed, non-root account, `--verify-entry`) |
+| Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,246 expectations, 0 failures, in each of three configurations (as installed, non-root account, `--verify-entry`) |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |
 | Syslog through real rsyslog | `sudo exec-corpus/telemetry/receivers.sh` | 50 of 50 with rsyslog 8.2312 (syslog-ng: v9) |
-| Health queries (as models over real sensor output) | `sudo exec-corpus/telemetry/health.sh` | 57 checks: 54 pass, 0 fail, 2 blind by design, 1 informational |
+| Health queries (as models over real sensor output) | `sudo exec-corpus/telemetry/health.sh` | 59 checks: 56 pass, 0 fail, 2 blind by design, 1 informational |
 | Diagnostics and fallbacks | `sudo exec-corpus/sensor-security/sensor-diagnostics.sh` | 68 of 68 |
 | Unit and installer under a real systemd 255 | `sudo exec-corpus/sensor-security/sensor-systemd.sh` | 46 of 46 |
 | Hardening | `sudo exec-corpus/sensor-security/sensor-hardening.sh` | 17 of 17 |
@@ -978,7 +978,7 @@ Every measurement in this README comes from a test in this repository, and the r
 | Daemon unit tests | `cd sensor/daemon && go test .` | Pass, also with `-race` |
 | Planted bugs (mutation testing) | `python3 -I sensor/tools/mutation_check.py`, `exec-corpus/dev/diagnostics_mutations.py` | 170 of 170 caught (daemon), 12 of 12 tried of 63 (loader and diagnostics) |
 | Fuzzing | `go test -fuzz` over 12 targets | No failure in 2.5 million executions |
-| Loader decisions for other kernels | `./bin/ye-kern --self-test` | 4,181 of 4,181 |
+| Loader decisions for other kernels | `./bin/ye-kern --self-test` | 4,185 of 4,185 |
 
 Most of these ran on one machine whose kernel refuses the two UDP programs; UDP and DNS events were tested on the lab's kernels. What was not run again for v11 is listed in [`exec-corpus/results/v11/README.md`](exec-corpus/results/v11/README.md).
 
