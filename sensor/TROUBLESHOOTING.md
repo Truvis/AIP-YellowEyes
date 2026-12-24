@@ -428,7 +428,7 @@ sudoedit /etc/yelloweye/yelloweyed.json      # add:  "options": { "syslog": "uni
 sudo systemctl restart yelloweyed
 ```
 
-fish: the same lines. Check the configuration with `sudo rsyslogd -N1` before the restart. Some RHEL 9 releases read `/etc/rsyslog.d` before the module lines of `rsyslog.conf` (Red Hat bug 2165899, https://bugzilla.redhat.com/show_bug.cgi?id=2165899); if the check complains there, put the line into `rsyslog.conf` after them. Both ways, this one and TCP below, were run on AlmaLinux 8 and 9 with SELinux enforcing (`exec-corpus/distro-lab/syslog.sh`).
+fish: the same lines. Check the configuration with `sudo rsyslogd -N1` before the restart. On Ubuntu 24.04 and later the AppArmor profile of rsyslog does not let it make this socket (`journalctl -u rsyslog` has `Permission denied`), until `/etc/apparmor.d/rsyslog.d/yelloweye` has the line `/run/yelloweye-syslog.sock rwl,` and `sudo apparmor_parser -r /etc/apparmor.d/usr.sbin.rsyslogd` has read it; then restart rsyslog. Some RHEL 9 releases read `/etc/rsyslog.d` before the module lines of `rsyslog.conf` (Red Hat bug 2165899, https://bugzilla.redhat.com/show_bug.cgi?id=2165899); if the check complains there, put the line into `rsyslog.conf` after them. Both ways, this one and TCP below, were run on every distribution of the lab, with its SELinux or AppArmor as it comes (`exec-corpus/results/v11/distributions.md`).
 
 TCP to a listener on the same host needs the unit's network sandbox opened for the loopback address, and nothing else:
 

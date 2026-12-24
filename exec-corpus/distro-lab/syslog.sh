@@ -1,9 +1,9 @@
 #!/bin/bash
 # syslog.sh: the sensor's own syslog output, by the two ways the documentation has: rsyslog on a
 # socket of its own, and TCP to this host with the drop-in that opens the sandbox for it. SELinux
-# has a say in both. Runs in a guest of the lab, as root, and puts everything back.
+# and AppArmor have a say in both. Runs in a guest of the lab, as root, and puts everything back.
 #     sudo bash syslog.sh        prints "tcp N of 3" and "rsyslog N of 3", or "rsyslog absent"
-C=/etc/yelloweye/yelloweyed.json; D=/etc/systemd/system/yelloweyed.service.d/50-lab.conf; R=/etc/rsyslog.d/20-yelloweye.conf
+C=/etc/yelloweye/yelloweyed.json; D=/etc/systemd/system/yelloweyed.service.d/50-lab.conf; R=/etc/rsyslog.d/20-yelloweye.conf; A=/etc/apparmor.d
 W=$(mktemp -d); cp "$C" "$W/config"
 there=$(ls -d "$(dirname "$D")" 2>/dev/null)
 PY=$(command -v python3 || command -v python2 || command -v python || echo /usr/libexec/platform-python)
@@ -39,8 +39,11 @@ rm -f "$D"; [[ -n $there ]] || rmdir "$(dirname "$D")"; systemctl daemon-reload
 
 if command -v rsyslogd >/dev/null && systemctl is-active -q rsyslog; then
   echo 'input(type="imuxsock" Socket="/run/yelloweye-syslog.sock")' > "$R"
+  if [[ -d $A/rsyslog.d ]]; then echo '/run/yelloweye-syslog.sock rwl,' > "$A/rsyslog.d/yelloweye"; apparmor_parser -r "$A/usr.sbin.rsyslogd"; fi
   systemctl restart rsyslog; sleep 2
   target unixgram:/run/yelloweye-syslog.sock; act rsyslog; echo "rsyslog $(until_seen rsyslog /var/log/messages /var/log/syslog)"
-  rm -f "$R"; systemctl restart rsyslog
+  rm -f "$R"
+  if [[ -d $A/rsyslog.d ]]; then rm -f "$A/rsyslog.d/yelloweye"; apparmor_parser -r "$A/usr.sbin.rsyslogd"; fi
+  systemctl restart rsyslog
 else echo "rsyslog absent"; fi
 kill "$L"; wait "$L" 2>/dev/null; cat "$W/config" > "$C"; systemctl restart yelloweyed; rm -rf "${W:?}"

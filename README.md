@@ -506,6 +506,13 @@ echo 'input(type="imuxsock" Socket="/run/yelloweye-syslog.sock")' | sudo tee /et
 sudo rsyslogd -N1 && sudo systemctl restart rsyslog
 ```
 
+Ubuntu 24.04 and later confine rsyslog with AppArmor, and that has to allow the socket. There, first:
+
+```bash
+echo '/run/yelloweye-syslog.sock rwl,' | sudo tee /etc/apparmor.d/rsyslog.d/yelloweye
+sudo apparmor_parser -r /etc/apparmor.d/usr.sbin.rsyslogd
+```
+
 ```jsonc
 // /etc/yelloweye/yelloweyed.json
 "options": { "syslog": "unixgram:/run/yelloweye-syslog.sock" }
