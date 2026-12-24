@@ -1403,7 +1403,8 @@ static void net_udp(void)
         if (recvfrom(s, b, sizeof b, 0, (void *)&from, &fl) != 2 || sendto(s, "yo", 2, 0, (void *)&from, fl) != 2) die("answer");
         /* A server answers from the port it chose, to a higher one. Any program can look like that, so
          * a sample of the peers is reported, and marked. */
-        ex("expect", "ConnectionSuccess", me); mi("RemotePort", cp); ms("Protocol", "Udp"); af(); mb("FromBoundPort", 1); end_n(1, "the server's answer");
+        /* With the address: the client's port of the other half, which is for the other kind of address, can be the same. */
+        ex("expect", "ConnectionSuccess", me); ms("RemoteIP", ip); mi("RemotePort", cp); ms("Protocol", "Udp"); af(); mb("FromBoundPort", 1); end_n(1, "the server's answer");
         pid_t kid = fork();
         if (!kid) {     /* a connected socket: the address is not an argument of the send */
             int c = socket(fams[f], SOCK_DGRAM, 0);
@@ -1692,7 +1693,7 @@ static void logon_session(void)
         int fd = open("/proc/self/loginuid", O_WRONLY);
         if (fd < 0 || write(fd, "65534", 5) != 5) _exit(77);
         close(fd);
-        execl(SELF, "ye-acts", W, "id_child", "session", "0", (char *)NULL);
+        execl("/bin/sleep", "sleep", "1", (char *)NULL);    /* long enough for the fallback, which looks into /proc */
         _exit(9);
     }
     waitpid(kid, &st, 0);
