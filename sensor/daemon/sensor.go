@@ -9,6 +9,10 @@
 //   - File deletes, renames and path-based chmods carry AdditionalFields.PathSource =
 //     "syscall_arg": the name is what the process passed, made absolute. Creates, fchmod and
 //     everything about processes and sockets come from kernel objects.
+//   - FileModified means: an existing file was opened for writing. Whether and what was written
+//     is not looked at, and the same process opening the same file again within a minute is not
+//     reported again.
+//   - A UDP "connection" is the first datagram of a process to an address and port.
 package main
 
 import (
@@ -28,11 +32,12 @@ import (
 //   process   onSnapshot and onFork (both only update the process cache), onExec, onExit
 //   file      onFile
 //   network   onNet
-//   kernel    onKernel
+//   kernel    onKernel, and onSysop (ops.go) for the rare system calls
+//   logon     onAudit (logon.go), from audit messages and not from records
 //   notice    onNotice
 // A handler that writes an event calls begin() for the columns every event has, adds its own,
-// adds the acting process with addActor() and hands the event to emit(), which numbers it and
-// gives it to every output.
+// adds the acting process with addActor() and hands the event to emit(), which asks the filters
+// (filter.go), numbers the event and gives it to every output.
 //
 // Who did it: a record names a process by its id and start time. The cache (proc.go) maps
 // that pair to the image and command line seen when the process was started, so an event says
@@ -45,7 +50,7 @@ import (
 
 // sensorVersion goes into every event (SensorVersion). The loader has a number of its own
 // (YE_KERN_VERSION) and the wire format a third (YE_ABI_VERSION).
-const sensorVersion = "ref-0.5.0"
+const sensorVersion = "ref-0.6.0"
 
 // The file name of a dynamic loader: ld-linux-x86-64.so.2, ld-2.31.so, ld-musl-x86_64.so.1,
 // ld64.so.2. When the image that was executed is the loader itself, the program that really
@@ -58,17 +63,25 @@ var kindName = map[uint8]string{
 	YE_K_FILE_CREATE: "FileCreated", YE_K_FILE_DELETE: "FileDeleted", YE_K_FILE_RENAME: "FileRenamed",
 	YE_K_FILE_CHMOD: "FileModeChanged", YE_K_FILE_LINK: "FileLinked", YE_K_FILE_SYMLINK: "FileSymlinked", YE_K_TCP_CONNECT: "ConnectionSuccess", YE_K_TCP_FAIL: "ConnectionFailed",
 	YE_K_TCP_LISTEN: "ListeningConnectionCreated", YE_K_TCP_ACCEPT: "InboundConnectionAccepted",
+	YE_K_FILE_WRITE: "FileModified", YE_K_FILE_CHOWN: "FileOwnerChanged", YE_K_FILE_CAPS: "FileCapabilitiesChanged", YE_K_FILE_SENS: "SensitiveFileRead",
+	YE_K_UDP: "UdpFlow", YE_K_DNS: "DnsQuery", YE_K_UDP_BIND: "UdpBind", YE_K_SYSOP: "SystemChange",
 	YE_K_MEMFD: "MemfdCreated", YE_K_PTRACE: "ProcessTraced", YE_K_CRED: "CredentialsChanged",
 	YE_K_BPF_LOAD: "BpfProgramLoaded", YE_K_KMOD: "KernelModuleLoaded", YE_K_NOTICE: "Notice",
 }
 
 // actionOf is the ActionType an event of this kind is written with. kindName is how the kind
 // is called in loss accounting (ByKind in SensorDropped). The two agree, except that a hard
-// link and a symlink are both written as FileCreated, and that Fork, Snapshot and Notice never
-// appear as an ActionType.
+// link and a symlink are both written as FileCreated, that UDP shares the two event types of
+// TCP, that a rare system call has the event type of its class (opAction), and that Fork,
+// Snapshot and Notice never appear as an ActionType.
 func actionOf(kind uint8) string {
-	if kind == YE_K_FILE_LINK || kind == YE_K_FILE_SYMLINK {
+	switch kind {
+	case YE_K_FILE_LINK, YE_K_FILE_SYMLINK:
 		return "FileCreated"
+	case YE_K_UDP:
+		return "ConnectionSuccess"
+	case YE_K_UDP_BIND:
+		return "ListeningConnectionCreated"
 	}
 	return kindName[kind]
 }
@@ -78,7 +91,8 @@ func actionOf(kind uint8) string {
 // short list.
 var className = map[uint32]string{YE_SC_UNLINK: "unlink", YE_SC_UNLINKAT: "unlinkat", YE_SC_RENAME: "rename",
 	YE_SC_RENAMEAT: "renameat", YE_SC_CHMOD: "chmod", YE_SC_FCHMOD: "fchmod", YE_SC_FCHMODAT: "fchmodat", YE_SC_PTRACE: "ptrace",
-	YE_SC_LINK: "link", YE_SC_LINKAT: "linkat", YE_SC_SYMLINK: "symlink", YE_SC_SYMLINKAT: "symlinkat"}
+	YE_SC_LINK: "link", YE_SC_LINKAT: "linkat", YE_SC_SYMLINK: "symlink", YE_SC_SYMLINKAT: "symlinkat",
+	YE_SC_CHOWN: "chown", YE_SC_FCHOWN: "fchown", YE_SC_FCHOWNAT: "fchownat", YE_SC_SETXATTR: "setxattr", YE_SC_FSETXATTR: "fsetxattr", YE_SC_SETXATTRAT: "setxattrat"}
 
 // Why a connection attempt failed, for the error numbers a connect ends with in practice. 0 is
 // a socket that went to CLOSE with no error set. Any other number is written as Errno.
@@ -96,9 +110,10 @@ var progTypes = []string{"unspec", "socket_filter", "kprobe", "sched_cls", "sche
 // decodeErr: records that could not be decoded or that made a handler fail (DecodeErrors).
 // unknownActor: events from a process the cache had no history of (UnknownActors). suppressed:
 // events of the daemon's own self-check that were recognized and not written (health.go).
-// panics: records whose handler panicked; each is also counted in decodeErr.
+// panics: records whose handler panicked; each is also counted in decodeErr. unwatched: opens
+// of a file that only has the name of a watched one.
 type counters struct {
-	written, decodeErr, unknownActor, suppressed, panics int64
+	written, decodeErr, unknownActor, suppressed, panics, unwatched int64
 }
 
 // Sensor is the state of the daemon between records: who we are (host), how to turn kernel
@@ -115,6 +130,13 @@ type Sensor struct {
 	sinks          []Sink
 	seq            int64
 	ev             Event
+	sw             *switches        // which event types are on; nil: all
+	filt           *filters         // the rules; nil: none
+	reps           *repeats         // repeats counted instead of written; nil: none
+	watch          *watchList       // the files whose reading is reported
+	logon          *logons          // nil or off: the logon module was not asked for
+	config         string           // where the settings come from: "builtin", or the start of the file's SHA-256
+	written        map[string]int64 // events written, by event type
 	cnt            counters
 	started        time.Time
 	hello          string
@@ -134,10 +156,14 @@ type Sensor struct {
 	prev        []uint64 // last kernel counters seen
 	prevMiss    uint64
 	missUnknown bool // the kernel would not report recursion misses
+	missAtMost  bool // the programs can be preempted (Linux 7.0 on) and have second copies: the number is the most it can be
 	prevUnacct  uint64
 	prevCnt     counters
 	prevLost    int64
-	ringHigh    uint64
+	ringHigh    uint64 // the fullest the ring has been, in bytes: since the start, for the log
+	ringPeak    uint64 // and since the last heartbeat
+	stampMs     int64  // the last time stamp written, and the millisecond it stands for
+	stamp       string
 	ringSize    uint64
 	lastBeat    time.Time
 	beatEvery   time.Duration
@@ -157,34 +183,93 @@ type Sensor struct {
 func (s *Sensor) begin(action string, t time.Time) *Event {
 	e := &s.ev
 	e.Reset()
-	e.S("TimeGenerated", isoTime(t))
+	if ms := t.UnixMilli(); ms != s.stampMs || s.stamp == "" { // a burst has many events in one millisecond
+		s.stampMs, s.stamp = ms, isoTime(t)
+	}
+	e.S("TimeGenerated", s.stamp)
 	e.S("DeviceName", s.host.Name)
 	e.S("DeviceId", s.host.DeviceID)
 	e.S("SensorBootId", s.host.Session)
 	e.S("SensorVersion", sensorVersion)
 	e.S("ActionType", action)
+	e.rid = len(e.f)   // S leaves an empty string out, so the place is counted and not assumed
 	e.I("ReportId", 0) // numbered in emit, so suppressed events leave no gap
 	return e
 }
 
-// The position of ReportId among the columns begin() adds. It is 6 as long as none of the
-// strings in front of it is empty, because Event.S leaves an empty string out; the host name
-// and the device id are the two that come from outside (loadHost in host.go). output.go uses
-// the same position (see there).
-const reportIDField = 6
-
-// emit numbers the event and gives it to every output. ReportId counts up by one per event
-// written, across all event types, since the daemon started; together with SensorBootId it
-// lets a reader of the table see that events are missing. An output that cannot deliver does
-// not stop the others: it counts what it lost (outputLost).
+// emit decides whether the event is written, numbers it and gives it to every output. ReportId
+// counts up by one per event written, across all event types, since the daemon started; together
+// with SensorBootId it lets a reader of the table see that events are missing. What is left out
+// on purpose (a type that is off, a filter, a repeat) gets no number and leaves no gap. The
+// sensor's reports on itself pass all of that by. An output that cannot deliver does not stop the
+// others: it counts what it lost (outputLost).
 func (s *Sensor) emit(e *Event, t time.Time) {
+	action := e.f[e.rid-1].s // begin puts ActionType right in front of ReportId
+	t = t.UTC()              // sinks name files and stamp messages from this: never local time
+	var first *repeatEntry
+	if !neverFiltered(action) {
+		if s.sw != nil && !s.switchedOn(action, e) {
+			return
+		}
+		if s.filt.drop(action, e) {
+			return
+		}
+		var again bool
+		if again, first = s.reps.check(action, e, t); again {
+			return
+		}
+	}
+	s.write(action, e, t)
+	if first != nil {
+		first.report = s.seq
+	}
+}
+
+// write numbers an event and gives it to the outputs.
+func (s *Sensor) write(action string, e *Event, t time.Time) {
 	s.seq++
-	e.f[reportIDField].n = s.seq
-	t = t.UTC() // sinks name files and stamp messages from this: never local time
+	e.f[e.rid].n = s.seq
 	for _, k := range s.sinks {
 		k.Write(e, t) // a sink counts what it could not deliver: see Lost
 	}
 	s.cnt.written++
+	if s.written == nil {
+		s.written = map[string]int64{}
+	}
+	s.written[action]++
+}
+
+// switchedOn looks an event type up. The two halves of an event type with a name of its own
+// (actionTable: ConnectionSuccess.Udp) are told apart by the Protocol column.
+func (s *Sensor) switchedOn(action string, e *Event) bool {
+	if action == "ConnectionSuccess" || action == "ListeningConnectionCreated" {
+		if v, _ := e.Get("Protocol"); v == "Udp" {
+			action += ".Udp"
+		}
+	}
+	return s.sw.on[action]
+}
+
+// writeRepeats writes the count of every repeat whose window has ended (all of them when the
+// sensor stops): the first event once more, with the time of the last repeat.
+func (s *Sensor) writeRepeats(now time.Time, all bool) {
+	s.reps.expired(now, all, func(x *repeatEntry) {
+		e := &x.ev
+		var a af
+		a.I("RepeatCount", x.n)
+		a.I("RepeatOfReportId", x.report)
+		if v, ok := e.Get("TimeGenerated"); ok {
+			a.S("RepeatFirstSeen", v)
+		}
+		text := a.String()
+		if v, ok := e.Get("AdditionalFields"); ok { // two objects into one
+			e.Set("AdditionalFields", v[:len(v)-1]+","+text[1:])
+		} else {
+			e.S("AdditionalFields", text)
+		}
+		e.Set("TimeGenerated", isoTime(x.last))
+		s.write(x.action, e, x.last.UTC())
+	})
 }
 
 // outputLost is the number of events the sinks could not deliver, over all sinks.
@@ -219,6 +304,7 @@ func (s *Sensor) addActor(e *Event, p *Proc) {
 	e.S("InitiatingProcessCreationTime", p.CreationTime)
 	e.S("InitiatingProcessUniqueId", p.UniqueID)
 	e.S("InitiatingProcessAccountName", p.Account)
+	e.S("InitiatingProcessSHA256", p.SHA256)
 	if p.Known {
 		e.I("InitiatingProcessParentId", int64(p.PPid))
 		if pp := s.cache.pid(p.PPid); pp != nil {
@@ -230,6 +316,40 @@ func (s *Sensor) addActor(e *Event, p *Proc) {
 	}
 	if p.Session != unsetID {
 		e.I("LoginSessionId", int64(p.Session))
+	}
+	e.S("ContainerId", p.ContainerID)
+	e.S("UnitName", p.Unit)
+}
+
+// flagsAndActor ends an event about a system call: what the record's flags say about it, the
+// acting process, and out.
+func (s *Sensor) flagsAndActor(r *Record, e *Event, a *af, p *Proc, t time.Time) {
+	if r.Flags&YE_FL_COMPAT != 0 {
+		a.T("Compat32")
+	}
+	if r.Flags&YE_FL_UFAULT != 0 {
+		a.T("PathUnreadable")
+	}
+	if r.Flags&YE_FL_FILTERED != 0 {
+		// The process runs under a seccomp filter or a tracer, and either can make a syscall
+		// report success without it having happened. Run with --verify-entry to know.
+		a.T("SyscallFiltered")
+	}
+	if r.Flags&YE_FL_BOUND != 0 {
+		a.T("FromBoundPort") // looks like the answer of a server: a sample of its peers
+	}
+	e.ownNS(r, a)
+	s.addActor(e, p)
+	e.S("AdditionalFields", a.String())
+	s.emit(e, t)
+}
+
+// ownNS marks an event of a process in a user namespace of its own (a rootless container, a
+// sandbox, unshare -U): its paths are the ones of a file system it may have put together itself.
+func (e *Event) ownNS(r *Record, a *af) {
+	if r.Flags&YE_FL_USERNS != 0 {
+		e.ns = true
+		a.T("UserNamespace")
 	}
 }
 
@@ -243,11 +363,7 @@ func (s *Sensor) uniqueID(pid uint32, ts uint64) string {
 
 // octal formats the permission bits of a mode (the low 12) as at least four octal digits.
 func octal(mode uint32) string {
-	o := strconv.FormatUint(uint64(mode&07777), 8)
-	for len(o) < 4 {
-		o = "0" + o
-	}
-	return o
+	return string([]byte{'0' + byte(mode>>9&7), '0' + byte(mode>>6&7), '0' + byte(mode>>3&7), '0' + byte(mode&7)})
 }
 
 // joinArgv turns the NUL-separated argument area into one line. ambiguous reports that the
@@ -321,6 +437,9 @@ func (s *Sensor) image(r *Record, p *Proc) (exe Path, ino inoInfo, argvAmbiguous
 	}
 	exe, _ = r.path(YE_F_EXE_PATH)
 	ino, _ = r.inode(YE_F_EXE_INO)
+	if cg, err := r.path(YE_F_CGROUP); err == nil && cg.Full != "" {
+		p.ContainerID, p.Unit = containerOf(cg.Full)
+	}
 	p.FolderPath = exe.Full
 	p.FileName = exe.Name
 	if exe.Full != "" && ino.Nlink == 0 {
@@ -361,6 +480,7 @@ func (s *Sensor) onSnapshot(r *Record) {
 	p.CreationTime = isoTime(s.clock.wall(r.Start))
 	p.UniqueID = s.uniqueID(r.Tgid, r.Start)
 	s.cache.put(p)
+	s.sessionSeen(p, false, time.Time{})
 }
 
 // onFork learns a new process from its parent's fork. No event is written (the event for a
@@ -397,20 +517,33 @@ func (s *Sensor) onExec(r *Record) {
 	old := s.cache.get(r.Tgid, r.Start)
 	p := &Proc{Pid: r.Tgid, Start: r.Start, Execd: true}
 	exe, ino, ambiguous, nargs := s.image(r, p)
+	if _, ok := r.bytes(YE_F_IDS); !ok && old != nil { // the fallback without BPF came too late: all this outlives an exec
+		p.PPid, p.LoginUID, p.Session, p.Creds, p.Account = old.PPid, old.LoginUID, old.Session, old.Creds, old.Account
+		p.ContainerID, p.Unit = old.ContainerID, old.Unit
+	} else if !ok { // no user id 0 by default: that would be a claim
+		p.LoginUID, p.Session, p.Account = unsetID, unsetID, unknown
+		for i := range p.Creds {
+			p.Creds[i] = unsetID
+		}
+	}
 	p.CreationTime = isoTime(t)
 	p.UniqueID = s.uniqueID(r.Tgid, r.TS)
+	p.SHA256 = s.hasher.sum(exe.Full, ino)
 	s.cache.put(p)
+	s.sessionSeen(p, true, t)
 
 	filename := r.str(YE_F_FILENAME)
 	interp := r.str(YE_F_INTERP)
 	cwd, _ := r.path(YE_F_CWD)
 
 	e := s.begin("ProcessCreated", t)
+	gone := r.Flags&YE_FL_PROCFS != 0 && p.FolderPath == "" // ended before the fallback without BPF could look at it
+	if gone {
+		p.FileName, p.FolderPath = unknown, unknown
+	}
 	e.S("FileName", p.FileName)
 	e.S("FolderPath", p.FolderPath)
-	if sum := s.hasher.sum(exe.Full, ino); sum != "" {
-		e.S("SHA256", sum)
-	}
+	e.S("SHA256", p.SHA256)
 	e.I("FileSize", int64(ino.Size))
 	e.S("FileMode", octal(ino.Mode))
 	e.I("ProcessId", int64(p.Pid))
@@ -435,6 +568,8 @@ func (s *Sensor) onExec(r *Record) {
 	if p.Session != unsetID {
 		e.I("LoginSessionId", int64(p.Session))
 	}
+	e.S("ContainerId", p.ContainerID)
+	e.S("UnitName", p.Unit)
 	e.I("InitiatingProcessId", int64(p.PPid))
 	if pp := s.cache.pid(p.PPid); pp != nil {
 		e.S("InitiatingProcessFileName", pp.FileName)
@@ -443,12 +578,15 @@ func (s *Sensor) onExec(r *Record) {
 		e.S("InitiatingProcessCreationTime", pp.CreationTime)
 		e.S("InitiatingProcessUniqueId", pp.UniqueID)
 		e.S("InitiatingProcessAccountName", pp.Account)
+		e.S("InitiatingProcessSHA256", pp.SHA256)
 		if pp.Known {
 			e.I("InitiatingProcessParentId", int64(pp.PPid))
 			if gp := s.cache.pid(pp.PPid); gp != nil {
 				e.S("InitiatingProcessParentFileName", gp.FileName)
 			}
 		}
+	} else if b, ok := s.cache.proc.read(p.PPid, "/comm"); ok && p.PPid != 0 {
+		e.S("InitiatingProcessFileName", strings.TrimSpace(string(b))) // at start, before the snapshot has come to the parent
 	}
 	var a af
 	if p.Creds[4] != p.Creds[0] {
@@ -485,6 +623,13 @@ func (s *Sensor) onExec(r *Record) {
 	if exe.Trunc || cwd.Trunc {
 		a.T("PathTruncated")
 	}
+	e.ownNS(r, &a)
+	if r.Flags&YE_FL_PROCFS != 0 {
+		a.S("Source", "procfs") // read from /proc a moment after the exec, by the fallback without BPF
+		if gone {
+			a.T("ImageUnavailable")
+		}
+	}
 	e.S("AdditionalFields", a.String())
 	s.emit(e, t)
 }
@@ -519,8 +664,11 @@ func (s *Sensor) onExit(r *Record) {
 		e.S("ProcessCreationTime", p.CreationTime)
 		e.S("ProcessUniqueId", p.UniqueID)
 		e.I("InitiatingProcessId", int64(p.PPid))
+		e.S("ContainerId", p.ContainerID)
+		e.S("UnitName", p.Unit)
 		s.cache.exit(p, r.TS)
 	}
+	e.ownNS(r, &a)
 	e.S("AdditionalFields", a.String())
 	s.emit(e, t)
 }
@@ -560,20 +708,52 @@ func (s *Sensor) onFile(r *Record) {
 	var p *Proc
 	e := s.begin(actionOf(r.Kind), t)
 	switch r.Kind {
-	case YE_K_FILE_CREATE:
+	case YE_K_FILE_CREATE, YE_K_FILE_WRITE, YE_K_FILE_SENS:
 		pt, err := r.path(YE_F_PATH)
 		if err != nil || pt.Full == "" {
 			s.cnt.decodeErr++
 			return
 		}
-		if s.isCanary(r.Tgid, pt.Name, 1) {
+		if r.Kind == YE_K_FILE_CREATE && s.isCanary(r.Tgid, pt.Name, 1) {
 			return
 		}
-		p = s.actor(r)
+		// The kernel side compares one name and this the path. A path is what the process sees, and
+		// in a user namespace of its own anybody can mount a file to where they like. There the name
+		// is enough, unless it is one that every other program has a file of.
+		if r.Kind == YE_K_FILE_SENS && !s.watch.reads(pt.Full) {
+			if r.Flags&YE_FL_USERNS == 0 || !s.watch.telling(pt) {
+				s.cnt.unwatched++
+				return
+			}
+			a.T("WatchedNameOnly")
+		}
 		ino, _ := r.inode(YE_F_PATH_INO)
+		if r.Kind == YE_K_FILE_WRITE && controlFS[ino.Magic] {
+			if !s.watch.writes(pt.Full) {
+				// Where these file systems belong the path decides. One that is mounted anywhere else
+				// is worth a line by itself.
+				if strings.HasPrefix(pt.Full, "/proc/") || strings.HasPrefix(pt.Full, "/sys/") {
+					s.cnt.unwatched++
+					return
+				}
+				a.T("WatchedNameOnly")
+			}
+			a.T("KernelControl") // not a file: a switch of the running kernel
+		}
+		p = s.actor(r)
 		e.S("FileName", pt.Name)
 		e.S("FolderPath", pt.Full)
 		e.S("FileMode", octal(ino.Mode))
+		if r.Kind != YE_K_FILE_CREATE {
+			e.I("FileSize", int64(ino.Size))
+			a.I("FileOwnerUid", int64(ino.UID))
+			if ino.Nlink > 1 {
+				a.I("LinkCount", int64(ino.Nlink)) // it has other names than this one
+			}
+		}
+		if r.Flags&YE_FL_TRUNCATED != 0 {
+			a.T("Truncated") // the open emptied the file
+		}
 		if pt.Trunc {
 			a.T("PathTruncated")
 		}
@@ -611,7 +791,7 @@ func (s *Sensor) onFile(r *Record) {
 		if nonUTF8(newp, target) {
 			a.T("NonUtf8")
 		}
-	case YE_K_FILE_DELETE, YE_K_FILE_CHMOD:
+	case YE_K_FILE_DELETE, YE_K_FILE_CHMOD, YE_K_FILE_CHOWN, YE_K_FILE_CAPS:
 		full, src := "", "syscall_arg"
 		if pt, err := r.path(YE_F_PATH); err == nil && pt.Full != "" { // fchmod: named by the file object
 			full, src = pt.Full, ""
@@ -634,6 +814,27 @@ func (s *Sensor) onFile(r *Record) {
 			mode, _ := r.u32(YE_F_MODE)
 			e.S("FileMode", octal(mode))
 		}
+		if b, ok := r.bytes(YE_F_OWNER); ok && len(b) >= 8 {
+			// 0xffffffff is how a program says: leave this one as it is.
+			if v := le.Uint32(b[0:4]); v != unsetID {
+				a.I("NewOwnerUid", int64(v))
+				a.S("NewOwnerName", s.users.name(v))
+			}
+			if v := le.Uint32(b[4:8]); v != unsetID {
+				a.I("NewOwnerGid", int64(v))
+			}
+		}
+		if b, ok := r.bytes(YE_F_CAPS); ok {
+			if per, inh, eff, ok := fileCaps(b); ok {
+				a.S("Permitted", capList(per))
+				if inh != 0 {
+					a.S("Inheritable", capList(inh))
+				}
+				if eff {
+					a.T("Effective")
+				}
+			}
+		}
 		if src != "" {
 			a.S("PathSource", src)
 		}
@@ -653,20 +854,7 @@ func (s *Sensor) onFile(r *Record) {
 			a.T("PathUnresolved")
 		}
 	}
-	if r.Flags&YE_FL_COMPAT != 0 {
-		a.T("Compat32")
-	}
-	if r.Flags&YE_FL_UFAULT != 0 {
-		a.T("PathUnreadable")
-	}
-	if r.Flags&YE_FL_FILTERED != 0 {
-		// The process runs under a seccomp filter or a tracer, and either can make a syscall
-		// report success without it having happened. Run with --verify-entry to know.
-		a.T("SyscallFiltered")
-	}
-	s.addActor(e, p)
-	e.S("AdditionalFields", a.String())
-	s.emit(e, t)
+	s.flagsAndActor(r, e, &a, p, t)
 }
 
 // ipString formats a socket address. fam is the socket family (2: IPv4, in the first four
@@ -679,8 +867,9 @@ func ipString(fam uint16, b [16]byte) string {
 	return net.IP(b[:]).String()
 }
 
-// onNet writes the four TCP events. A listening socket has no remote end, so those two columns
-// are left out for it. The acting process comes from the record's header, which for an
+// onNet writes the connection events of TCP and UDP. A listening socket has no remote end, so those
+// two columns are left out for it. A UDP socket that nobody bound has no local address yet when
+// the program looks at it, and the columns are left out as well. The acting process comes from the record's header, which for an
 // outgoing connection is the process that started the connect (the kernel side keeps it for
 // the outcome).
 func (s *Sensor) onNet(r *Record) {
@@ -691,15 +880,38 @@ func (s *Sensor) onNet(r *Record) {
 	}
 	t := s.clock.wall(r.TS)
 	p := s.actor(r)
-	e := s.begin(kindName[r.Kind], t)
+	e := s.begin(actionOf(r.Kind), t)
 	var a af
-	if r.Kind != YE_K_TCP_LISTEN {
+	if r.Kind == YE_K_DNS {
+		b, _ := r.bytes(YE_F_DNS)
+		name, qtype, cut, ok := dnsQuestion(b)
+		if !ok {
+			a.T("MalformedName") // it went to port 53 and looks like a query, and its name is not one
+		}
+		e.S("RemoteUrl", name)
+		if qtype != "" {
+			a.S("QueryType", qtype)
+		}
+		if cut {
+			a.T("NameTruncated")
+		}
+	}
+	if r.Kind != YE_K_TCP_LISTEN && r.Kind != YE_K_UDP_BIND {
 		e.S("RemoteIP", ipString(sk.Family, sk.RAddr))
 		e.I("RemotePort", int64(sk.RPort))
 	}
-	e.S("LocalIP", ipString(sk.Family, sk.LAddr))
-	e.I("LocalPort", int64(sk.LPort))
-	e.S("Protocol", "Tcp")
+	udp := r.Kind == YE_K_UDP || r.Kind == YE_K_DNS || r.Kind == YE_K_UDP_BIND
+	if (r.Kind != YE_K_UDP && r.Kind != YE_K_DNS) || sk.LAddr != [16]byte{} {
+		e.S("LocalIP", ipString(sk.Family, sk.LAddr))
+	}
+	if !udp || sk.LPort != 0 {
+		e.I("LocalPort", int64(sk.LPort))
+	}
+	if udp {
+		e.S("Protocol", "Udp")
+	} else {
+		e.S("Protocol", "Tcp")
+	}
 	if r.Kind == YE_K_TCP_FAIL {
 		code, _ := r.u32(YE_F_ERR)
 		if n, ok := errnoName[int32(code)]; ok {
@@ -708,12 +920,7 @@ func (s *Sensor) onNet(r *Record) {
 			a.I("Errno", int64(int32(code)))
 		}
 	}
-	if r.Flags&YE_FL_COMPAT != 0 {
-		a.T("Compat32")
-	}
-	s.addActor(e, p)
-	e.S("AdditionalFields", a.String())
-	s.emit(e, t)
+	s.flagsAndActor(r, e, &a, p, t)
 }
 
 // onKernel writes the events of the kernel module: memfd, ptrace, credential changes, BPF
@@ -807,15 +1014,7 @@ func (s *Sensor) onKernel(r *Record) {
 	case YE_K_KMOD:
 		a.S("ModuleName", r.str(YE_F_NAME))
 	}
-	if r.Flags&YE_FL_COMPAT != 0 {
-		a.T("Compat32")
-	}
-	if r.Flags&YE_FL_FILTERED != 0 {
-		a.T("SyscallFiltered")
-	}
-	s.addActor(e, p)
-	e.S("AdditionalFields", a.String())
-	s.emit(e, t)
+	s.flagsAndActor(r, e, &a, p, t)
 }
 
 // credJSON formats the eight ids as a JSON object, for the Old and New members of
@@ -853,6 +1052,10 @@ func (s *Sensor) onNotice(r *Record) {
 		a.S("Reason", "object_mismatch")
 		a.I("Count", 1)
 		a.S("About", kindName[uint8(about)])
+	case YE_N_BLOCKED:
+		a.S("Reason", "proc_read_blocked")
+		a.I("Count", 1)
+		a.S("About", kindName[uint8(about)])
 	default:
 		s.cnt.decodeErr++
 		return
@@ -873,6 +1076,21 @@ func (s *Sensor) handle(r *Record) {
 			s.cnt.decodeErr++
 		}
 	}()
+	s.dispatch(r)
+}
+
+// audit is handle for an audit message: the same rule about a panic.
+func (s *Sensor) audit(data []byte) {
+	defer func() {
+		if recover() != nil {
+			s.cnt.panics++
+			s.cnt.decodeErr++
+		}
+	}()
+	s.onAudit(data)
+}
+
+func (s *Sensor) dispatch(r *Record) {
 	switch r.Kind {
 	case YE_K_SNAP:
 		s.onSnapshot(r)
@@ -882,12 +1100,15 @@ func (s *Sensor) handle(r *Record) {
 		s.onExec(r)
 	case YE_K_EXIT:
 		s.onExit(r)
-	case YE_K_FILE_CREATE, YE_K_FILE_DELETE, YE_K_FILE_RENAME, YE_K_FILE_CHMOD, YE_K_FILE_LINK, YE_K_FILE_SYMLINK:
+	case YE_K_FILE_CREATE, YE_K_FILE_DELETE, YE_K_FILE_RENAME, YE_K_FILE_CHMOD, YE_K_FILE_LINK, YE_K_FILE_SYMLINK,
+		YE_K_FILE_WRITE, YE_K_FILE_CHOWN, YE_K_FILE_CAPS, YE_K_FILE_SENS:
 		s.onFile(r)
-	case YE_K_TCP_CONNECT, YE_K_TCP_FAIL, YE_K_TCP_LISTEN, YE_K_TCP_ACCEPT:
+	case YE_K_TCP_CONNECT, YE_K_TCP_FAIL, YE_K_TCP_LISTEN, YE_K_TCP_ACCEPT, YE_K_UDP, YE_K_DNS, YE_K_UDP_BIND:
 		s.onNet(r)
 	case YE_K_MEMFD, YE_K_PTRACE, YE_K_CRED, YE_K_BPF_LOAD, YE_K_KMOD:
 		s.onKernel(r)
+	case YE_K_SYSOP:
+		s.onSysop(r)
 	case YE_K_NOTICE:
 		s.onNotice(r)
 	default:

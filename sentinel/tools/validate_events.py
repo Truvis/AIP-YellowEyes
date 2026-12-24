@@ -146,7 +146,7 @@ def check_record(rec, now):
     # The resolved columns are the ones a detection joins on, so those must be absolute.
     for k in ("FolderPath", "InitiatingProcessFolderPath", "PreviousFolderPath"):
         v = rec.get(k)
-        if isinstance(v, str) and v and not v.startswith("/"):
+        if isinstance(v, str) and v not in ("", "unknown") and not v.startswith("/"):    # "unknown": gone before the sensor could look
             warns.append(f"{k}={v!r} is not absolute: resolve it from the kernel file object, not the exec argument")
     t = parse_dt(rec.get("TimeGenerated"))
     if t and t > now + timedelta(minutes=5):

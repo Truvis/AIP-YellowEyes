@@ -43,13 +43,13 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement, how often th
     ("--strict is ignored for the snapshot", C, "            if (strict)\n                fatal(EX_KERNEL, \"without --strict the sensor starts without the snapshot",
      "            if (0)\n                fatal(EX_KERNEL, \"without --strict the sensor starts without the snapshot", 1),
     ("running out of descriptors gets no hint", C, "    case EMFILE:\n    case ENFILE:\n", "    case EXDEV:\n    case EISDIR:\n", 1),
-    ("the network module is reported missing although accepted connections arrive", C, "(set & (P_TCP | P_SYS_EXIT))) act |= M_NETWORK;", "(set & P_TCP)) act |= M_NETWORK;", 1),
+    ("the network module is reported missing although accepted connections arrive", C, "(set & (P_TCP | P_UDP4 | P_UDP6 | P_SYS_EXIT))) act |= M_NETWORK;", "(set & P_TCP)) act |= M_NETWORK;", 1),
     ("the kernel module is reported missing although module loads arrive", C, "(set & (P_SYS_EXIT | P_KMOD))) act |= M_KERNEL;", "(set & P_SYS_EXIT)) act |= M_KERNEL;", 1),
-    ("no module support is counted as a gap", C, "        if (bit == P_KMOD && !strcmp(pl->why[i], NO_KMOD))\n            continue;\n", "", 1),
+    ("no module support is counted as a gap", C, "(bit == P_KMOD && !strcmp(pl->why[i], NO_KMOD)) || ", "", 1),
     ("entry marking stays loaded without its consumer", C, "        set &= ~(unsigned)P_SYS_ENTER;\n", "", 1),
-    ("the syscall programs are thought to run without task storage", C, "        if (!f->task_btf || !f->task_storage)\n", "        if (0)\n", 1),
+    ("the current variant of the syscall programs is chosen without task storage", C, "!(f->task_btf && f->task_storage)", "0", 1),
     ("--check says ready when a program is missing", C, "    int all = core && !gone && (run & (P_SNAP | P_SNAP_LITE));", "    int all = core && (run & (P_SNAP | P_SNAP_LITE));", 1),
-    ("--check-btf does not count what does not resolve", C, "                relo_bad++;\n", "", 1),
+    ("--check-btf does not count what does not resolve", C, "    r->bad++;\n", "", 1),
     ("a snapshot that cannot run is reported like one not asked for", C, 'snap_mode = snap_fd < 0 ? "unavailable" :', 'snap_mode = snap_fd < 0 ? "none" :', 1),
     ("ye-kern's last word does not reach the daemon", C, "            out_frame(YE_FR_FATAL, j, (size_t)n);\n", "", 1),
     ("the hello does not list the missing programs", C, 'snprintf(missing + l, sizeof(missing) - l, "%s\\"%s\\":\\"%.150s\\"", l ? "," : "", PROGS[i].name, pl.why[i]);', "(void)l;", 1),
@@ -89,7 +89,7 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement, how often th
     ("the log is written by whoever logs, so a full stderr stops the sensor", GO + "log.go",
      "\tselect {\n\tcase l.q <- l.format(level, msg):\n\tdefault:\n\t\tl.dropped.Add(1)\n\t\tl.lost.Add(1)\n\t}", "\tio.WriteString(l.w, l.format(level, msg))", 1),
     ("ye-kern's exit code is not passed on", GO + "main.go", "\t\t\t\tcode = ee.ExitCode() // ye-kern's exit codes name the cause: pass them on", "\t\t\t\tcode = 1", 1),
-    ("an unknown module name is accepted", GO + "main.go", '\t\t\tusage("--modules: unknown module %q (the modules are %s)", m, strings.Join(moduleOrder, ", "))', "\t\t\t_ = m", 1),
+    ("an unknown module name is accepted", GO + "config.go", '\treturn fmt.Errorf("unknown module %q (the modules are %s)", m, strings.Join(moduleOrder, ", "))', "\treturn nil", 1),
     ("ye-kern starts with the diagnostic signals at their default", GO + "main.go", "\t\tsignal.Ignore(syscall.SIGUSR1, syscall.SIGUSR2)\n", "", 1),
     # whose ye-kern may be started
     ("a kit unpacked by a user is refused when started with sudo", GO + "main.go", "\tif beside && uid == self {", "\tif false {", 1),
@@ -123,7 +123,8 @@ def sh(cmd, cwd, env=None):
 # static libbpf.
 def build_kern(src, out):
     """ye-kern as build.sh links it, from the copy."""
-    base = ["gcc", "-O2", "-Wall", "-Wextra", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", "-o", str(out / "ye-kern"), "kern/ye-kern.c"]
+    base = ["gcc", "-O2", "-Wall", "-Wextra", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", "-o", str(out / "ye-kern"),
+            "kern/ye-kern.c", "kern/audit.c", "kern/procrung.c"]
     for mode, libs in (("-static-pie", ["-lbpf", "-lelf", "-lz", "-lzstd"]), ("-static", ["-lbpf", "-lelf", "-lz", "-lzstd"]), ("", ["-lbpf", "-lelf", "-lz"])):
         rc, out_text = sh(base + ([mode] if mode else []) + libs, src)
         if rc == 0:

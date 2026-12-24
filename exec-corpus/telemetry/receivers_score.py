@@ -56,7 +56,7 @@ for path in sorted(glob.glob(os.path.join(o.events, "events-*.json"))):
         except ValueError:
             continue
         own[e.get("ReportId")] = e
-        if e.get("ActionType") in ("SensorHeartbeat", "SensorStopped"):
+        if e.get("ActionType") == "SensorHeartbeat":
             try:
                 af = json.loads(e.get("AdditionalFields") or "{}")
             except ValueError:

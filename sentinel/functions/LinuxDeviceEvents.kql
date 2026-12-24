@@ -1,0 +1,22 @@
+// Defender-shaped view of everything else (mirrors DeviceEvents column names): changes of accounts
+// and groups, and what programs asked of the kernel that few programs ask for.
+// Accounts: UserAccountCreated, UserAccountDeleted, UserAccountModified, PasswordChangeAttempt,
+// UserAccountAddedToLocalGroup, UserAccountRemovedFromLocalGroup, SecurityGroupCreated,
+// SecurityGroupDeleted. They are what useradd, usermod, passwd and the like report; an edit of
+// /etc/passwd by hand is a file event. AccountName is the account that was changed.
+// Kernel: loaded and unloaded modules, BPF programs, kexec, ptrace and writes into another
+// process, memfd, changed credentials, mounts, namespaces, chroot, raw sockets, io_uring, the
+// clock and the host name, a login id that a process gave itself.
+// The details are in AdditionalFields; README.md lists the members for each event type.
+LinuxSensorEvents_CL
+| where ActionType !in ("ProcessCreated", "ProcessExited", "FileCreated", "FileModified", "FileDeleted", "FileRenamed",
+                        "FileModeChanged", "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead",
+                        "ConnectionRequest", "ConnectionSuccess", "ConnectionFailed", "InboundConnectionAccepted",
+                        "ListeningConnectionCreated", "DnsQuery", "LogonSuccess", "LogonFailed", "LogonSessionEnded",
+                        "SensorHeartbeat", "SensorDropped")
+| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, FileName, FolderPath, ProcessId, ProcessCommandLine,
+          AccountName, AccountUid, RemoteIP, ContainerId, UnitName,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA256, InitiatingProcessId,
+          InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
+          InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
+          LoginUid, LoginSessionId, AdditionalFields, SensorVersion, SensorBootId, ReportId

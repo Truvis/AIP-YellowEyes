@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -36,6 +37,9 @@ type doctorOpts struct {
 	live, json                          bool
 	kernArgs                            []string // extra arguments for ye-kern (--kern-args; testing)
 	procfs                              string   // --procfs: where the host's /proc is mounted, if this is a container
+	config                              string   // --config: the configuration file; "" looks at the place install.sh puts it
+	fallback                            bool     // --fallback: process events without BPF are good enough
+	sw                                  *switches
 
 	// Replaceable in tests.
 	root    string                                    // prefix for /proc, /sys and /etc
@@ -68,14 +72,16 @@ type finding struct {
 // priv says that the capabilities to load programs are there, canLoad that the programs
 // really loaded, and otherPid is a sensor that is already running (0: none).
 type doctor struct {
-	o        doctorOpts
-	f        []finding
-	kern     *kernCheck
-	priv     bool
-	canLoad  bool
-	otherPid int
-	pidNs    string // host, own or unknown, by the namespace link
-	procSelf int    // this process's id in --procfs, when that was given and is a proc filesystem
+	o           doctorOpts
+	f           []finding
+	kern        *kernCheck
+	priv        bool
+	canLoad     bool
+	procOnly    bool // no BPF here, and the fallback was asked for
+	otherPid    int
+	pidNs       string // host, own or unknown, by the namespace link
+	filesShaped bool   // the configuration renames or leaves out columns in the files
+	procSelf    int    // this process's id in --procfs, when that was given and is a proc filesystem
 }
 
 // kernCheck is what "ye-kern --check --json" prints.
@@ -153,17 +159,15 @@ func (d *doctor) checkKernel() {
 			rel = string(b)
 		}
 	}
-	if runtime.GOARCH != "amd64" {
-		d.add("fail", "architecture", runtime.GOARCH+": the file and kernel modules read x86-64 registers", "only x86_64 is supported; on another architecture at most the process and network modules can load, and that is untested")
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		d.add("fail", "architecture", runtime.GOARCH+": the programs know the registers of x86-64 and arm64 only", "x86_64 and aarch64 are supported")
 	}
 	major, minor, ok := kernelVersion(rel)
 	switch {
 	case !ok:
 		d.add("info", "kernel", "Linux "+rel+" (version not understood; the loader check below decides)", "")
 	case major < 5 || (major == 5 && minor < 8):
-		d.add("warn", "kernel", "Linux "+rel+": older than 5.8, where the BPF ring buffer arrived", "a distribution kernel with backports (RHEL 8) may still work: the loader check below decides. Otherwise this host needs another collector, for example auditd")
-	case major == 5 && minor < 11:
-		d.add("warn", "kernel", "Linux "+rel+": older than 5.11, where task storage for BPF arrived", "only the process and network modules can run here; file and kernel events, and accepted connections, need 5.11")
+		d.add("info", "kernel", "Linux "+rel+": older than 5.8, where the BPF ring buffer arrived. A distribution kernel with backports (RHEL 8.4 and later) works all the same: the loader check below decides", "")
 	case major == 5 && minor < 18:
 		d.add("ok", "kernel", "Linux "+rel+" (before 5.18: the command lines of processes already running at start are read from /proc)", "")
 	default:
@@ -171,11 +175,15 @@ func (d *doctor) checkKernel() {
 	}
 }
 
-// checkBTF looks for the kernel's type information. Without it nothing can be loaded, and the
-// sensor has no fallback.
+// checkBTF looks for the kernel's type information. Without it no program can be loaded, and only
+// the fallback is left (--fallback: process events from the proc connector).
 func (d *doctor) checkBTF() {
 	if _, err := os.Stat(d.path("/sys/kernel/btf/vmlinux")); err != nil {
-		d.add("fail", "kernel BTF", "/sys/kernel/btf/vmlinux is missing", "the kernel must be built with CONFIG_DEBUG_INFO_BTF=y. This sensor has no fallback for kernels without BTF; use another collector on this host")
+		if d.o.fallback {
+			d.add("info", "kernel BTF", "/sys/kernel/btf/vmlinux is missing: no BPF programs on this kernel", "")
+			return
+		}
+		d.add("fail", "kernel BTF", "/sys/kernel/btf/vmlinux is missing", "the BPF programs need a kernel built with CONFIG_DEBUG_INFO_BTF=y. Without it --fallback gives process events and logons, and nothing else (install.sh sets that up)")
 		return
 	}
 	d.add("ok", "kernel BTF", "/sys/kernel/btf/vmlinux", "")
@@ -258,7 +266,12 @@ func (d *doctor) checkLoader() {
 			return out, code, err
 		}
 	}
-	out, code, err := run(append([]string{"--check", "--json", "--modules", normModules(d.o.modules)}, d.o.kernArgs...)...)
+	args := []string{"--check", "--json", "--modules", normModules(d.o.modules)}
+	if d.o.sw != nil { // what is switched off is not loaded and not missed
+		kinds, skip := d.o.sw.kernMasks()
+		args = append(args, "--kinds", strconv.FormatUint(kinds, 10), "--skip-classes", strconv.FormatUint(skip, 10))
+	}
+	out, code, err := run(append(args, d.o.kernArgs...)...)
 	var k kernCheck
 	if err != nil || json.Unmarshal(out, &k) != nil {
 		d.add("fail", "loader", fmt.Sprintf("%s --check did not answer (exit %d, %v)", d.o.kern, code, err), "the file may be damaged or built for another machine: compare it with bin/SHA256SUMS or rebuild (sensor/build.sh)")
@@ -278,11 +291,15 @@ func (d *doctor) checkLoader() {
 	var no []string
 	// The reasons of the programs that cannot run. A host without module support is left out:
 	// there is nothing to miss.
-	for _, name := range []string{"ye_exec", "ye_fork", "ye_exit", "ye_sys_exit", "ye_tcp_state", "ye_kmod"} {
-		if p, ok := k.Programs[name]; ok && !p.OK && p.Reason != "" && p.Reason != "kernel has no module support" {
+	for name, p := range k.Programs {
+		if !p.OK && p.Reason != "" && k.gone(name) {
 			no = append(no, name+": "+p.Reason)
 		}
 	}
+	if k.gone("audit") {
+		no = append(no, "audit messages cannot be read, so failed logons and account changes stay unseen")
+	}
+	sort.Strings(no)
 	what := "the kernel's BTF says every program can run (nothing was loaded: needs root)"
 	if k.Loaded {
 		what = "every program loads on this kernel (nothing was attached)"
@@ -293,7 +310,7 @@ func (d *doctor) checkLoader() {
 		d.add("ok", "kernel programs", what+"; startup snapshot: "+k.Snapshot, "")
 	case "degraded":
 		d.canLoad = k.Loaded
-		acts := actionsMissing(d.o.modules, k.gone)
+		acts := actionsMissing(d.o.modules, d.o.sw, 0, k.gone)
 		if acts == "" {
 			acts = "none"
 		}
@@ -302,6 +319,13 @@ func (d *doctor) checkLoader() {
 		}
 		d.add("warn", "kernel programs", "not everything can run here: "+strings.Join(no, "; ")+". Event types that will not arrive: "+acts,
 			"the sensor starts without them and says so in every heartbeat (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). --strict refuses to start instead")
+	case "proc_only":
+		if d.o.fallback {
+			d.add("warn", "kernel programs", "this kernel cannot run the BPF programs: "+strings.Join(no, "; "), "with --fallback the sensor starts all the same and reports process events, changed credentials and logons, through the proc connector and the audit messages. File, network and other kernel events are not possible here")
+			d.procOnly = d.priv
+			return
+		}
+		d.add("fail", "kernel programs", "this kernel cannot run the BPF programs: "+strings.Join(no, "; "), "--fallback gives process events and logons without them (install.sh sets that up)")
 	case "not_verified":
 		d.add("warn", "kernel programs", "the kernel's BTF says the programs can run, but they were not loaded", "run the doctor as root to load them for real")
 	default:
@@ -396,8 +420,9 @@ func (d *doctor) checkHost() {
 		}
 		d.add("ok", "service manager", "systemd; "+unit, "")
 	} else {
+		caps := "+bpf,+perfmon,+audit_read"
 		d.add("info", "service manager", "PID 1 is "+strconv.Quote(comm)+", not systemd: install.sh and the unit do not apply",
-			"start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs "+d.o.self+" --out-dir /var/log/yelloweye")
+			"start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps "+caps+" --ambient-caps "+caps+" --bounding-set -all,"+caps+" --no-new-privs "+d.o.self+" --out-dir /var/log/yelloweye")
 	}
 	// limits the sensor would inherit from this shell
 	nofile := d.o.nofile
@@ -568,9 +593,9 @@ func (d *doctor) act(dir string) liveActs {
 		}
 		ln.Close()
 	}
-	if runtime.GOARCH == "amd64" { // the number differs per architecture, and so far the syscall programs are x86-64 only
+	if nr := map[string]uintptr{"amd64": 319, "arm64": 279}[runtime.GOARCH]; nr != 0 { // memfd_create
 		name, _ := syscall.BytePtrFromString(a.mark)
-		if fd, _, e := syscall.Syscall(319 /* memfd_create */, uintptr(unsafe.Pointer(name)), 0, 0); e == 0 {
+		if fd, _, e := syscall.Syscall(nr, uintptr(unsafe.Pointer(name)), 0, 0); e == 0 {
 			syscall.Close(int(fd))
 			a.memfd = true
 		}
@@ -688,13 +713,15 @@ func (a liveActs) seen(evs []map[string]any) map[string]bool {
 // judge turns what was seen into findings. gone says which programs are known not to run;
 // their modules are skipped, not failed.
 func (d *doctor) judge(a liveActs, seen map[string]bool, gone func(prog string) bool, how string) {
-	for _, t := range []struct{ module, prog, what string }{
-		{"process", "ye_exec", "started a program"}, {"file", "ye_sys_exit", "created and deleted a file"},
-		{"network", "ye_tcp_state", "opened a TCP connection on loopback"}, {"kernel", "ye_sys_exit", "created a memfd"},
+	for _, t := range []struct{ module, prog, action, what string }{
+		{"process", "ye_exec", "ProcessCreated", "started a program"}, {"file", "ye_sys_exit", "FileDeleted", "created and deleted a file"},
+		{"network", "ye_tcp_state", "ConnectionSuccess", "opened a TCP connection on loopback"}, {"kernel", "ye_sys_exit", "MemfdCreated", "created a memfd"},
 	} {
 		check := "live test: " + t.module
 		switch {
 		case !strings.Contains(normModules(d.o.modules), t.module):
+		case d.otherPid != 0 && d.o.sw != nil && !d.o.sw.on[t.action]:
+			d.add("skip", check, t.action+" is switched off in the configuration", "")
 		case gone(t.prog):
 			d.add("skip", check, t.prog+" cannot run on this kernel (see kernel programs)", "")
 		case t.module == "network" && a.port == 0:
@@ -734,7 +761,7 @@ func (d *doctor) liveTest() {
 	case d.otherPid != 0:
 		d.liveRunning()
 		return
-	case !d.priv || !d.canLoad:
+	case !d.priv || !d.canLoad && !d.procOnly:
 		d.add("skip", "live test", "needs root and programs that load", "")
 		return
 	}
@@ -755,6 +782,9 @@ func (d *doctor) liveTest() {
 	}
 	if d.o.procfs != "" {
 		args = append(args, "--procfs", d.o.procfs)
+	}
+	if d.procOnly {
+		args = append(args, "--fallback")
 	}
 	c := exec.Command(d.o.self, args...)
 	c.Env = []string{}
@@ -793,7 +823,12 @@ func (d *doctor) liveTest() {
 		d.add("warn", "live test", "the sensor did not stop within 8 s of SIGTERM and was killed", "")
 	}
 	evs := readEvents(events, nil, append(a.texts(), "SensorHeartbeat")...)
-	gone := func(prog string) bool { return d.kern != nil && d.kern.gone(prog) }
+	gone := func(prog string) bool {
+		if d.procOnly {
+			return prog != "ye_exec" // process events come another way
+		}
+		return d.kern != nil && d.kern.gone(prog)
+	}
 	d.judge(a, a.seen(evs), gone, "")
 	d.measuredPidNs(a.kernelPid(evs))
 	if !hasEvent(evs, "SensorHeartbeat", func(e map[string]any) bool { return strings.Contains(evStr(e, "AdditionalFields"), `"Reason":"stop"`) }) {
@@ -866,6 +901,10 @@ func (d *doctor) liveRunning() {
 		d.add("skip", "live test", "a sensor is running and --out-dir is empty: its files are what this test reads", "")
 		return
 	}
+	if d.filesShaped {
+		d.add("skip", "live test", "a sensor is running and its configuration gives the files another form than the one this test reads", "")
+		return
+	}
 	before := eventSizes(dir)
 	if before == nil {
 		d.add("skip", "live test", "a sensor is running, but "+dir+" cannot be read by this account",
@@ -936,6 +975,35 @@ func (d *doctor) liveRunning() {
 	d.measuredPidNs(a.kernelPid(evs))
 }
 
+// defaultConfig is where install.sh puts the configuration file and the unit reads it.
+const defaultConfig = "/etc/yelloweye/yelloweyed.json"
+
+// checkConfig reads the configuration file the way a start does.
+func (d *doctor) checkConfig() {
+	p := d.o.config
+	if p == "" {
+		p = d.path(defaultConfig)
+		if _, err := os.Lstat(p); err != nil {
+			return // no file: the built-in settings
+		}
+	}
+	st, err := loadSettings(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			d.add("warn", "configuration", err.Error(), "the sensor starts with its built-in settings and says \"Config\":\"missing\" in every heartbeat")
+			return
+		}
+		if errors.Is(err, os.ErrPermission) {
+			d.add("skip", "configuration", err.Error(), "run the doctor as root to have it checked")
+			return
+		}
+		d.add("fail", "configuration", err.Error(), "the sensor does not start with a mistake in its configuration. '"+d.o.self+" --config "+p+" --check-config' checks it by itself")
+		return
+	}
+	d.o.sw, d.filesShaped = st.sw, st.shapeFor("files") != nil
+	d.add("ok", "configuration", p+" (profile "+st.sw.profile+", "+st.source+")", "")
+}
+
 // runDoctor makes the checks in an order in which each can use what the earlier ones found,
 // prints the report as a table or as JSON and returns the exit code: 0 ready, 3 can run with
 // warnings, 1 cannot run as it is.
@@ -953,6 +1021,7 @@ func runDoctor(o doctorOpts) int {
 	d.checkLockdown()
 	d.checkPrivileges()
 	d.checkPidNs()
+	d.checkConfig()
 	d.checkLoader()
 	d.checkOutDir()
 	d.checkSyslog()

@@ -1,15 +1,22 @@
 // Defender-shaped view of Linux sensor network events (mirrors DeviceNetworkEvents column names).
-// TCP only. ConnectionSuccess and ConnectionFailed are outgoing connections and name the
-// process that started the connect. InboundConnectionAccepted is written when a process
-// accepts a connection, ListeningConnectionCreated when a socket starts to listen (it has no
-// remote columns). A failed connection has the reason in AdditionalFields (Error or Errno).
+// ConnectionSuccess and ConnectionFailed are outgoing connections and name the process that
+// started the connect. InboundConnectionAccepted is written when a process accepts a connection,
+// ListeningConnectionCreated when a socket starts to listen (it has no remote columns). A failed
+// connection has the reason in AdditionalFields (Error or Errno).
+// Protocol is Tcp or Udp. UDP has no connections: ConnectionSuccess with Protocol "Udp" is the
+// first datagram a process sent to that address, which says nothing about an answer, and
+// ListeningConnectionCreated with "Udp" is a bind to a port.
+// DnsQuery is a DNS question sent over UDP port 53: RemoteUrl is the name that was asked for, and
+// the remote end is the resolver. Names resolved over TCP, TLS or HTTPS are not seen. On a host
+// with systemd-resolved most programs ask 127.0.0.53, and resolved repeats the question outside.
 // ConnectionRequest is one of Defender's action types and part of the table's contract. The
 // reference sensor does not write it.
 LinuxSensorEvents_CL
-| where ActionType in ("ConnectionRequest", "ConnectionSuccess", "ConnectionFailed", "InboundConnectionAccepted", "ListeningConnectionCreated")
-| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, RemoteIP, RemotePort, LocalIP, LocalPort,
-          Protocol, ContainerId,
-          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessId,
+| where ActionType in ("ConnectionRequest", "ConnectionSuccess", "ConnectionFailed", "InboundConnectionAccepted",
+                       "ListeningConnectionCreated", "DnsQuery")
+| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP, LocalPort,
+          Protocol, ContainerId, UnitName,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA256, InitiatingProcessId,
           InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
           InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
           LoginUid, LoginSessionId, AdditionalFields, SensorVersion, SensorBootId, ReportId

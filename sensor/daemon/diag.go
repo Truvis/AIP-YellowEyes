@@ -26,6 +26,7 @@ import (
 // kernHello is the part of ye-kern's hello message the daemon acts on.
 type kernHello struct {
 	Kern     string            `json:"kern"`
+	Preempt  bool              `json:"preempt_guard"`
 	ABI      int               `json:"abi"`
 	Release  string            `json:"release"`
 	Active   string            `json:"active"`
@@ -33,6 +34,8 @@ type kernHello struct {
 	Skipped  map[string]string `json:"skipped"`
 	Snapshot string            `json:"snapshot"`
 	Programs []string          `json:"programs"`
+	Rung     string            `json:"rung"`  // "proc": the fallback without BPF
+	Kinds    uint64            `json:"kinds"` // the record kinds the programs were loaded with, one bit each
 }
 
 // kernFatal is ye-kern's last word when it cannot start.
@@ -51,35 +54,28 @@ var kernExit = map[int]string{
 }
 
 // The modules, in the order every list of them is written in.
-var moduleOrder = []string{"process", "file", "network", "kernel"}
+var moduleOrder = []string{"process", "file", "network", "kernel", "logon"}
 
-// actionNeeds says, for every event type beyond the process module, which module must be
-// asked for and which kernel program produces it. From it and the loader's report the
-// heartbeat names the event types this host cannot send right now (ActionsMissing), in the
-// words detections are written in. A hard link and a symlink are written as FileCreated.
-var actionNeeds = []struct{ action, module, prog string }{
-	{"FileCreated", "file", "ye_sys_exit"}, {"FileDeleted", "file", "ye_sys_exit"},
-	{"FileRenamed", "file", "ye_sys_exit"}, {"FileModeChanged", "file", "ye_sys_exit"},
-	{"ConnectionSuccess", "network", "ye_tcp_state"}, {"ConnectionFailed", "network", "ye_tcp_state"},
-	{"ListeningConnectionCreated", "network", "ye_tcp_state"}, {"InboundConnectionAccepted", "network", "ye_sys_exit"},
-	{"MemfdCreated", "kernel", "ye_sys_exit"}, {"ProcessTraced", "kernel", "ye_sys_exit"},
-	{"CredentialsChanged", "kernel", "ye_sys_exit"}, {"BpfProgramLoaded", "kernel", "ye_sys_exit"},
-	{"KernelModuleLoaded", "kernel", "ye_kmod"},
-}
-
-// actionsMissing lists the event types of the modules asked for whose program is not running.
-// gone is tested per program name, so it takes the loader's "missing" list and nothing else:
-// a program left out because the host cannot do the thing at all (no module support) is not
-// in it, and its event type is not missing.
-func actionsMissing(asked string, gone func(prog string) bool) string {
-	want := map[string]bool{}
-	for _, m := range strings.Split(normModules(asked), ",") {
-		want[m] = true
-	}
+// actionsMissing lists the event types that were asked for and cannot arrive: their kernel
+// program is not running, or (the fallback without BPF) their record kind is not made at all.
+// sw is nil for: everything is asked for. gone is tested per program name, so it takes the
+// loader's "missing" list and nothing else: a program left out because the host cannot do the
+// thing at all (no module support, no IPv6) is not in it, and its event type is not missing.
+// kinds is 0 when the loader did not say.
+func actionsMissing(asked string, sw *switches, kinds uint64, gone func(prog string) bool) string {
+	want := moduleSet(asked)
 	var out []string
-	for _, a := range actionNeeds {
-		if want[a.module] && gone(a.prog) {
-			out = append(out, a.action)
+	for i := range actionTable {
+		a := &actionTable[i]
+		if a.prog == "" || !want[a.module] || (sw != nil && !sw.on[a.name]) {
+			continue
+		}
+		miss := gone(a.prog) || a.name == "FileCreated" && (gone("ye_create") || gone("ye_create_n")) // before Linux 4.19 the two do it together
+		if kinds != 0 && len(a.kinds) > 0 && kinds&(1<<a.kinds[0]) == 0 {
+			miss = true
+		}
+		if miss {
+			out = append(out, a.name)
 		}
 	}
 	return strings.Join(out, ",")
@@ -140,8 +136,9 @@ func (s *Sensor) onHello(data []byte) {
 	}
 	sort.Strings(progs)
 	s.missingProgs = strings.Join(progs, ",")
-	s.missingActions = actionsMissing(s.asked, func(prog string) bool { _, gone := h.Missing[prog]; return gone })
+	s.missingActions = actionsMissing(s.asked, s.sw, h.Kinds, func(prog string) bool { _, gone := h.Missing[prog]; return gone })
 	s.snapshot = h.Snapshot
+	s.missAtMost = h.Preempt
 	lg.Debugf("loader: %s", s.hello)
 	outs := make([]string, 0, len(s.sinks))
 	for _, k := range s.sinks {
@@ -150,6 +147,9 @@ func (s *Sensor) onHello(data []byte) {
 	// One line that says what is running, for whoever reads the journal first.
 	lg.Infof("started: yelloweyed %s, ye-kern %s, Linux %s, modules %s, snapshot %s, output to %s", sensorVersion, h.Kern, h.Release, s.modules, s.snapshot,
 		strings.Join(outs, " and "))
+	if h.Rung == "proc" {
+		lg.Warnf("DEGRADED: this kernel cannot run the BPF programs. Process events come from the kernel's proc connector and are read from /proc a moment later: a program that ends at once can have no command line, and there are no file, network or kernel events")
+	}
 	if s.snapshot == "unavailable" {
 		lg.Warnf("DEGRADED: no startup snapshot on this kernel: processes older than the sensor stay unknown until they exec or fork (UnknownActors counts their events). Every heartbeat says so (Snapshot); --strict makes this fatal")
 	}

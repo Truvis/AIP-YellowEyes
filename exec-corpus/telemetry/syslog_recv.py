@@ -12,9 +12,6 @@ path, out = sys.argv[1], sys.argv[2]
 if os.path.lexists(path):
     os.unlink(path)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-# Asks for a large receive buffer. unix(7) says that SO_RCVBUF has no effect on a Unix domain
-# socket, so this line changes nothing here. It is harmless.
-s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
 # The socket is created private. run.sh opens it up when the sensor runs as another account.
 old = os.umask(0o077)
 s.bind(path)

@@ -7,6 +7,8 @@
 //	no_owner    a TCP outcome had no recorded connector
 //	decode      a record failed to parse (or made a handler panic)
 //	output      a sink could not deliver events (count = events)
+//	audit       the kernel could not deliver audit messages to the logon module (count = times)
+//	logon_table_full   more sessions or attempts were open at a time than the logon module follows
 //	unaccounted the kernel programs submitted records that never came out of the ring buffer:
 //	            something else read the ring. This must stay 0; it is not a load problem.
 //	selfcheck_failed   the sensor's own test file event did not come back
@@ -15,7 +17,9 @@
 //
 //	rate_limit_started the process that ran into the file-event rate limit
 //	syscall_skipped    a syscall reported success without having run (--verify-entry)
-//	object_mismatch    the descriptor a syscall returned held something else when looked at
+//	object_mismatch    the descriptor a syscall returned held something else when looked at, or an
+//	                   argument was gone
+//	proc_read_blocked  fallback without BPF: reading about this process in /proc did not come back
 package main
 
 import (
@@ -35,13 +39,15 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 		s.cnt.decodeErr++
 		return
 	}
+	// Tables of one slot per counter: a frame from a loader with more of them is read as far as known.
 	ringAvail, ringSize, misses, unacct := le.Uint64(b[0:8]), le.Uint64(b[8:16]), le.Uint64(b[16:24]), le.Uint64(b[24:32])
 	st := make([]uint64, YE_ST_MAX)
 	for i := range st {
 		st[i] = le.Uint64(b[32+i*8:])
 	}
-	// The largest backlog since the daemon started. ye-kern reports the largest of each period;
-	// the heartbeat shows the largest of all of them.
+	// ye-kern reports the largest backlog of each of its periods (one second). The heartbeat shows
+	// the largest since the one before it.
+	s.ringPeak = max(s.ringPeak, ringAvail)
 	if ringAvail > s.ringHigh {
 		s.ringHigh = ringAvail
 	}
@@ -59,7 +65,12 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 	if misses == ^uint64(0) {
 		s.missUnknown = true
 	} else if misses > s.prevMiss {
-		s.dropped("recursion", int64(misses-s.prevMiss), "", now)
+		// Where a program can be preempted the kernel counts every system call that passed it by,
+		// nearly all of them of no interest here, and the second copy saw most of the others. That
+		// is no loss anybody could name, so it goes into the heartbeat and not into an event.
+		if !s.missAtMost {
+			s.dropped("recursion", int64(misses-s.prevMiss), "", now)
+		}
 		s.prevMiss = misses
 	}
 	if unacct > s.prevUnacct {
@@ -84,8 +95,13 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 			}
 		}
 	}
+	if d := st[YE_ST_AUDITLOST] - s.prev[YE_ST_AUDITLOST]; d > 0 {
+		s.dropped("audit", int64(d), "", now) // the kernel could not hand over messages of the logon module; it does not say how many
+	}
 	copy(s.prev, st)
 	s.prevCnt = s.cnt
+	s.logonTick(now, false)
+	s.writeRepeats(now, false)
 
 	// The periodic work: a self-check that is overdue; the process cache (once a minute a sweep
 	// against /proc, otherwise only the exited entries whose time is up); and the heartbeat when
@@ -130,6 +146,27 @@ func (s *Sensor) reportDrops(reason string, st []uint64, base int, now time.Time
 	}
 }
 
+// withheld counts the events that outputs were configured not to get, in all and by output.
+func (s *Sensor) withheld() (n int64, by string) {
+	var a af
+	for _, k := range s.sinks {
+		name, sh := "", (*shape)(nil)
+		switch v := k.(type) {
+		case *fileSink:
+			name, sh = "files", v.shape
+		case *syslogSink:
+			name, sh = "syslog", v.shape
+		case *stdoutSink:
+			name, sh = "stdout", v.shape
+		}
+		if sh != nil && sh.held > 0 {
+			n += sh.held
+			a.I(name, sh.held)
+		}
+	}
+	return n, a.String()
+}
+
 // dropped writes a SensorDropped event: the reason (one of the list at the top of this file),
 // the count and, where there is one, the count by record kind as JSON. It names no process;
 // the notices in sensor.go are the events that do.
@@ -168,7 +205,12 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	a.S("ModulesMissing", s.missing)        // asked for, and none of its programs runs on this kernel: no events of it at all
 	a.S("ProgramsMissing", s.missingProgs)  // the kernel programs asked for that are not running
 	a.S("ActionsMissing", s.missingActions) // the event types that cannot arrive because of it; all three are empty when all is as asked
-	a.S("Snapshot", s.snapshot)             // how processes older than the sensor were learned: full, lite (command lines from /proc), none (not asked for), unavailable (asked for, cannot run here)
+	if s.sw != nil {
+		a.S("Profile", s.sw.profile)
+		a.S("ActionsOff", s.sw.off(s.modules)) // switched off on purpose, by the profile or the configuration
+	}
+	a.S("Config", s.config)     // where the settings come from: builtin, missing (the file given is not there), or the start of the file's SHA-256
+	a.S("Snapshot", s.snapshot) // how processes older than the sensor were learned: full, lite (command lines from /proc), none (not asked for), unavailable (asked for, cannot run here)
 	if reason == "kern_exit" {
 		a.I("KernExitCode", int64(s.kernCode))
 		if s.kernErr != nil {
@@ -182,11 +224,29 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 		}
 	}
 	a.I("Written", s.cnt.written)
+	if len(s.written) > 0 {
+		a.Raw("WrittenByAction", countsJSON(s.written))
+	}
+	if n := s.filt.dropped(); n > 0 {
+		a.I("Filtered", n)
+		a.Raw("FilteredByRule", s.filt.json())
+	}
+	if s.reps != nil {
+		a.I("RepeatsCounted", s.reps.total)
+	}
+	if n, by := s.withheld(); n > 0 {
+		a.Raw("WithheldByOutput", by) // events an output is not to get: the holes in its ReportId
+	}
+	if s.cnt.unwatched > 0 {
+		a.I("OpensNotWatched", s.cnt.unwatched) // the name was on the watch list and the path was not
+	}
 	a.I("KernelSubmitted", int64(sub))
 	a.I("KernelDropped", int64(drop))
 	a.I("RateLimited", int64(rate))
 	if s.missUnknown {
 		a.I("RecursionMisses", -1) // this kernel does not let an unprivileged process ask
+	} else if s.missAtMost {
+		a.I("RecursionMissesAtMost", int64(s.prevMiss))
 	} else {
 		a.I("RecursionMisses", int64(s.prevMiss))
 	}
@@ -198,11 +258,19 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 		a.I("NoOwner", int64(s.prev[YE_ST_NOOWNER]))
 		a.I("SyscallsSkipped", int64(s.prev[YE_ST_SKIPPED]))
 		a.I("ObjectMismatches", int64(s.prev[YE_ST_MISMATCH]))
+		a.I("KernelRepeats", int64(s.prev[YE_ST_SEEN])) // the same process and file or peer again within the window (--seen)
+		a.I("UdpReplies", int64(s.prev[YE_ST_REPLY]))   // datagrams of UDP servers to their clients beyond the sample that is reported
+	}
+	if s.logon != nil && s.logon.on {
+		// 0 on a host where somebody has logged on means that auditing is switched off there
+		// ("auditctl -s"): LogonSuccess then comes from session numbers and LogonFailed not at all.
+		a.I("AuditMessages", s.logon.messages)
 	}
 	a.I("CacheSize", int64(s.cache.size()))
 	a.I("CacheEvictions", s.cache.evictions)
 	a.I("RingBytes", int64(s.ringSize))
-	a.I("RingHighWater", int64(s.ringHigh))
+	a.I("RingHighWater", int64(s.ringPeak)) // the highest since the last heartbeat
+	s.ringPeak = 0
 	a.S("PidNamespace", s.pidNs)
 	a.S("ProcLookups", s.procLookups())
 	// The sensor's own log, for whoever reads only the events: lines that did not get out since
@@ -232,15 +300,31 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 		reason, s.cnt.written, sub, drop, rate, s.prevUnacct, s.cache.size(), s.ringHigh, s.canary.state(now))
 }
 
+// countsJSON writes counts by name, sorted.
+func countsJSON(m map[string]int64) string {
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var a af
+	for _, k := range names {
+		a.I(k, m[k])
+	}
+	return a.String()
+}
+
 // The self-check: the daemon creates and deletes one file and expects to see its own two
 // events come back through the kernel. That exercises the syscall table, the FMODE_CREATED
 // constant (not in BTF, so it cannot be relocated), the path walk, the ring buffer and the
 // pipe. It runs at start and again after every heartbeat, so a sensor that has stopped
 // seeing file events says so within one interval instead of looking healthy. The two events
-// are consumed here and never written out.
+// are consumed here and never written out. Where one of the two event types is switched off in the
+// kernel the other one is waited for alone, and with both off there is no check.
 type canary struct {
 	dir     string    // where the test file is made; "": the temporary directory
 	enabled bool      // set once the file module runs with a live kernel side
+	want    int       // what has to be seen: the bits of seen (0: both)
 	name    string    // file name of the round in flight ("" if none)
 	at      time.Time // when the round in flight started
 	seen    int       // bit 0: create seen, bit 1: delete seen
@@ -248,6 +332,18 @@ type canary struct {
 	last    string    // result of the last round: file:ok, file:FAILED or file:cannot_run
 	passed  int64     // rounds that came back, since start
 	failed  int64     // rounds that did not
+}
+
+// canaryWants says which of the two events the check can wait for.
+func (s *Sensor) canaryWants() int {
+	want := 0
+	if s.sw == nil || s.sw.on["FileCreated"] {
+		want |= 1
+	}
+	if s.sw == nil || s.sw.on["FileDeleted"] {
+		want |= 2
+	}
+	return want
 }
 
 // How long a round may take before it counts as failed: far longer than the way through the
@@ -300,7 +396,7 @@ func (s *Sensor) isCanary(pid uint32, name string, bit int) bool {
 	s.kpidFrom = "event" // the assumption held
 	c.seen |= bit
 	s.cnt.suppressed++
-	if c.seen == 3 {
+	if want := c.want; (want == 0 && c.seen == 3) || (want != 0 && c.seen&want == want) {
 		c.name, c.last = "", "file:ok"
 		c.passed++
 	}

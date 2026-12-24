@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dev/telemetry_mutations.py <telemetry-dir>: prove the telemetry scorer can fail.
 
-Takes the files of a passing telemetry run (expect.jsonl, events/, syslog.log), damages a copy
+Takes the files of a passing telemetry run without extra options (expect.jsonl, events/, syslog.log), damages a copy
 in one specific way per case, and checks that score_telemetry.py reports it. A test that has
 only ever passed proves nothing; each case here is a way a real sensor could be wrong.
 """
@@ -158,25 +158,57 @@ def _last_beat(lines):
     return max(j for j, x in enumerate(lines) if b'"SensorHeartbeat"' in x)
 
 
-def m_claims_missing_action(lines, expect, d):   # the heartbeat says an event type cannot arrive although every program runs
-    i = _last_beat(lines)
-    assert b'\\"ActionsMissing\\":\\"\\"' in lines[i]
-    lines[i] = lines[i].replace(b'\\"ActionsMissing\\":\\"\\"', b'\\"ActionsMissing\\":\\"FileCreated\\"')
+# _change_beat: change the AdditionalFields of one heartbeat. A kernel on which a program cannot run
+# has something in these fields already, so the damage is added to what is there.
+def _change_beat(lines, i, change):
+    e = json.loads(lines[i])
+    af = json.loads(e["AdditionalFields"])
+    change(af)
+    e["AdditionalFields"] = json.dumps(af, separators=(",", ":"))
+    lines[i] = json.dumps(e, separators=(",", ":")).encode()
+
+
+def _add(field, name):
+    def change(af):
+        af[field] = ",".join(filter(None, [af[field], name]))
+    return change
+
+
+def m_claims_missing_action(lines, expect, d):   # the heartbeat says an event type cannot arrive although its program runs
+    _change_beat(lines, _last_beat(lines), _add("ActionsMissing", "FileCreated"))
 
 
 def m_claims_missing_module(lines, expect, d):   # the heartbeat says a module sends nothing although its events are in the file
-    i = _last_beat(lines)
-    assert b'\\"ModulesMissing\\":\\"\\"' in lines[i]
-    lines[i] = lines[i].replace(b'\\"ModulesMissing\\":\\"\\"', b'\\"ModulesMissing\\":\\"network\\"')
+    _change_beat(lines, _last_beat(lines), _add("ModulesMissing", "network"))
 
 
 def m_hides_missing_program(lines, expect, d):   # the loader says a program is not running, the heartbeat fields say nothing
     n = 0
     for j, x in enumerate(lines):
-        if b'"SensorHeartbeat"' in x and b'\\"missing\\":{}' in x:
-            lines[j] = x.replace(b'\\"missing\\":{}', b'\\"missing\\":{\\"ye_tcp_state\\":\\"left out\\"}')
+        if b'"SensorHeartbeat"' in x:
+            _change_beat(lines, j, lambda af: af["Kern"]["missing"].update(ye_tcp_state="left out"))
             n += 1
     assert n
+
+
+def m_no_secret_read(lines, expect, d):  # somebody read a private key, and nothing says so
+    lines[:] = [x for x in lines if b'"ActionType":"SensitiveFileRead"' not in x]
+
+
+def m_modified_as_created(lines, expect, d):  # a file that was there before, reported as new
+    i = idx(lines, lambda e: e["ActionType"] == "FileModified" and e.get("InitiatingProcessFileName") == "ye-acts")
+    lines[i] = lines[i].replace(b'"FileModified"', b'"FileCreated"')
+
+
+def m_forged_logon(lines, expect, d):  # a process gave itself a login id, and that is reported as a logon
+    i = idx(lines, lambda e: e["ActionType"] == "LoginUidSet")
+    lines[i] = lines[i].replace(b'"LoginUidSet"', b'"LogonSuccess"')
+
+
+def m_mount_without_source(lines, expect, d):  # a mount that does not say what was mounted
+    i = idx(lines, lambda e: e["ActionType"] == "FileSystemMounted" and "MountSource" in e.get("AdditionalFields", ""))
+    e = json.loads(lines[i]); af = json.loads(e["AdditionalFields"]); del af["MountSource"]; e["AdditionalFields"] = json.dumps(af)
+    lines[i] = json.dumps(e).encode()
 
 
 def m_race_dup(lines, expect, d):       # a create the process raced for, logged twice
@@ -223,6 +255,10 @@ CASES = [
     ("a heartbeat that calls an arriving event type missing", m_claims_missing_action, True),
     ("a heartbeat that calls a working module missing", m_claims_missing_module, True),
     ("a missing program that the heartbeat fields do not mention", m_hides_missing_program, True),
+    ("a read of a watched file missing", m_no_secret_read, True),
+    ("a modified file reported as a new one", m_modified_as_created, True),
+    ("a login id a process gave itself, reported as a logon", m_forged_logon, True),
+    ("a mount without its source", m_mount_without_source, True),
     ("control: an event that closes a known gap is not a failure", m_gap_closed, False),
 ]
 

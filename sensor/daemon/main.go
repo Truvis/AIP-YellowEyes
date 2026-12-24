@@ -21,8 +21,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -189,6 +191,61 @@ func groupID(name string) (int, error) {
 	return -1, fmt.Errorf("group %q not found in /etc/group", name)
 }
 
+// checkNumbers checks the options that go to ye-kern, with the limits it has for them.
+func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve int) error {
+	for _, m := range strings.Split(modules, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			if err := checkModule(m); err != nil {
+				return fmt.Errorf("--modules: %v", err)
+			}
+		}
+	}
+	if ringMB < 1 || ringMB > 1024 || ringMB&(ringMB-1) != 0 {
+		return fmt.Errorf("--ring-mb must be a power of two between 1 and 1024")
+	}
+	for _, x := range []struct {
+		name   string
+		v, max int
+	}{{"wake-bytes", wake, 1 << 30}, {"rate", rate, 10000000}, {"burst", burst, 100000000}, {"seen", seen, 86400}, {"reserve-pct", reserve, 90}} {
+		if x.v < 0 || x.v > x.max {
+			return fmt.Errorf("--%s must be between 0 and %d", x.name, x.max)
+		}
+	}
+	return nil
+}
+
+// The account the unit runs the sensor as.
+const serviceAccount = "yelloweye"
+
+// serviceCannotRead is for --check-config, which is mostly run by root: root can read a file that
+// the sensor then cannot. It says so, or nothing when the account does not exist here.
+func serviceCannotRead(path, account string) []string {
+	u, err := user.Lookup(account)
+	st, err2 := os.Stat(path)
+	if err != nil || err2 != nil {
+		return nil
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	mode, can := st.Mode().Perm(), false
+	gids, _ := u.GroupIds()
+	member := slices.Contains(append(gids, u.Gid), strconv.Itoa(int(sys.Gid)))
+	switch {
+	case u.Uid == strconv.Itoa(int(sys.Uid)):
+		can = mode&0o400 != 0
+	case member:
+		can = mode&0o040 != 0
+	default:
+		can = mode&0o004 != 0
+	}
+	if can {
+		return nil
+	}
+	return []string{fmt.Sprintf("the account %s, which the service runs as, cannot read %s: it would start with the built-in settings (chgrp yelloweye-logreaders, chmod 0640)", account, path)}
+}
+
 func main() {
 	self, _ := os.Executable()
 	// The options. The text behind each one is its documentation, and --help prints them all.
@@ -196,7 +253,9 @@ func main() {
 	// every start, so ye-kern's own defaults matter only when it is run by hand.
 	var (
 		kern      = flag.String("kern", filepath.Join(filepath.Dir(self), "ye-kern"), "path to ye-kern")
-		modules   = flag.String("modules", "process,file,network,kernel", "modules to load")
+		config    = flag.String("config", "", "configuration file: event types, filters, watched files, output format (sensor/yelloweyed.json is a commented example)")
+		checkConf = flag.Bool("check-config", false, "read the configuration file, say what it amounts to and exit (64 when there is a mistake in it)")
+		modules   = flag.String("modules", strings.Join(moduleOrder, ","), "modules to load")
 		outDir    = flag.String("out-dir", "/var/log/yelloweye", `directory for events-YYYYMMDDHH.json ("" disables file output)`)
 		group     = flag.String("group", "", "group that may read the files (root runs only; under systemd use Group=)")
 		syslogTo  = flag.String("syslog", "", "also send events to syslog: unixgram:/dev/log, udp:host:514 or tcp:host:514")
@@ -206,8 +265,10 @@ func main() {
 		toStdout  = flag.Bool("stdout", false, "also write events to stdout")
 		ringMB    = flag.Int("ring-mb", 8, "kernel ring buffer size in MiB (power of two)")
 		wake      = flag.Int("wake-bytes", 65536, "wake the reader once this much is waiting (0: let the kernel decide per record)")
-		rate      = flag.Int("rate", 500, "file events per second allowed per process (0: unlimited)")
+		rate      = flag.Int("rate", 500, "events per second allowed per process, for each of these by itself: files, TCP, UDP, DNS, rare system calls, all others that can come in floods (0: unlimited). Process starts and ends, module loads and BPF programs have no limit")
 		burst     = flag.Int("burst", 2000, "burst allowed on top of --rate")
+		seen      = flag.Int("seen", 60, "seconds in which the same process opening the same file, or sending to the same UDP peer, is reported once (0: every time)")
+		fallback  = flag.Bool("fallback", false, "on a kernel that cannot run the BPF programs, report process events and logons through the proc connector and the audit messages instead of not starting (needs CAP_NET_ADMIN and CAP_SYS_PTRACE; yelloweyed-fallback.conf gives them)")
 		beat      = flag.Duration("heartbeat", time.Minute, "SensorHeartbeat interval")
 		redact    = flag.Bool("redact", true, "remove secrets from command lines")
 		hash      = flag.Bool("hash", false, "compute SHA256 of executed files the daemon can read")
@@ -236,6 +297,70 @@ func main() {
 		}
 		os.Exit(exitUsage) // the flag package has said what is wrong
 	}
+	// The configuration file. An option on the command line wins over the same option in the file.
+	// A file that is not there, or that this account may not read, does not stop a start: whoever
+	// removes it must not blind the sensor that way. The built-in settings apply, and every heartbeat
+	// says "missing" or "unreadable" (Config). A file with a mistake does stop it: half of what was
+	// meant is worse than a clear refusal.
+	st, err := loadSettings(*config)
+	configGone := ""
+	switch {
+	case *checkConf:
+	case errors.Is(err, os.ErrNotExist):
+		configGone = "missing"
+	case errors.Is(err, os.ErrPermission):
+		configGone = "unreadable"
+	}
+	if configGone != "" {
+		if st, err = loadSettings(""); err == nil {
+			st.source = configGone
+		}
+	}
+	if err != nil {
+		usage("configuration: %v", err)
+	}
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	for k, v := range st.options {
+		if !given[k] {
+			if err := flag.Set(k, v); err != nil {
+				usage("configuration: options: %s: %v", k, err)
+			}
+		}
+	}
+	if st.modules != "" && !given["modules"] {
+		*modules = st.modules
+	}
+	if *checkConf {
+		if *config == "" {
+			fmt.Println("no --config given: these are the built-in settings")
+		}
+		// What a start would trip over behind the file: the options it sets.
+		err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve)
+		if err == nil {
+			_, err = parseLevel(*logLevel)
+		}
+		if err == nil && *syslogTo != "" {
+			var sl *syslogSink
+			if sl, err = newSyslogSink(*syslogTo, *syslogMax, "", *syslogQ); err == nil {
+				err = sl.setFormat(*syslogFmt)
+			}
+		}
+		if err == nil && *group != "" {
+			_, err = groupID(*group)
+		}
+		if err == nil && *outDir == "" && *syslogTo == "" && !*toStdout {
+			err = errors.New("no output is left: give out-dir, syslog or stdout")
+		}
+		if err != nil {
+			usage("configuration: options: %v", err)
+		}
+		if *config != "" {
+			st.warn = append(st.warn, serviceCannotRead(*config, serviceAccount)...)
+		}
+		st.describe(os.Stdout, *modules)
+		return
+	}
 	dumpErr := noDump() // before the first record is read; reported once the log level is known
 	// A reader of stdout or stderr that goes away (a closed terminal, a log collector that
 	// died) must not end the sensor. A Go program that has not asked for SIGPIPE exits on a
@@ -246,6 +371,11 @@ func main() {
 	if *version {
 		fmt.Println("yelloweyed", sensorVersion, "abi", YE_ABI_VERSION)
 		return
+	}
+	// Checked here as well as in ye-kern, so that a typing error is a usage error of this program
+	// (64) and not a child that fails and is started again.
+	if err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve); err != nil {
+		usage("%v", err)
 	}
 	// The log level is known from here on. What was noticed before that (dumpErr) is said now.
 	level, err := parseLevel(*logLevel)
@@ -259,11 +389,17 @@ func main() {
 	if dumpErr != nil {
 		lg.Warnf("this process could not be made non-dumpable (%v): if it crashed, a core file of it would contain command lines of other processes", dumpErr)
 	}
+	if configGone != "" && !*doctor {
+		lg.Warnf("the configuration file %s is %s: starting with the built-in settings", *config, configGone)
+	}
+	for _, w := range st.warn {
+		lg.Warnf("configuration: %s", w)
+	}
 	// --doctor is a program of its own (doctor.go). It is given the options a start would use, so
 	// that it checks what a start would do.
 	if *doctor {
 		code := runDoctor(doctorOpts{kern: *kern, outDir: *outDir, modules: *modules, syslog: *syslogTo, live: !*noLive, json: *jsonOut, self: self,
-			kernArgs: strings.Fields(*kernArgs), procfs: *procfs})
+			kernArgs: strings.Fields(*kernArgs), procfs: *procfs, config: *config, fallback: *fallback, sw: st.sw})
 		lg.close(2 * time.Second)
 		os.Exit(code)
 	}
@@ -287,18 +423,12 @@ func main() {
 		return
 	}
 
-	// Module names are checked here as well as in ye-kern, so that a typing error is a usage
-	// error of this program (64) and not a child that fails.
-	for _, m := range strings.Split(*modules, ",") {
-		if m = strings.TrimSpace(m); m != "" && !strings.Contains(","+strings.Join(moduleOrder, ",")+",", ","+m+",") {
-			usage("--modules: unknown module %q (the modules are %s)", m, strings.Join(moduleOrder, ", "))
-		}
-	}
 	// The state of the sensor. asked and modules begin the same; onHello() corrects modules to
 	// what ye-kern could load.
 	start := time.Now()
 	s := &Sensor{host: loadHost(start), cache: newCache(*cacheMax), red: red, hasher: newHasher(*hash), started: start,
-		asked: normModules(*modules), modules: normModules(*modules), beatEvery: *beat, lastSweep: start, lastBeat: start}
+		asked: normModules(*modules), modules: normModules(*modules), beatEvery: *beat, lastSweep: start, lastBeat: start,
+		sw: st.sw, filt: st.filt, reps: newRepeats(st.reps), watch: st.watch, config: st.source, logon: newLogons(moduleSet(*modules)["logon"])}
 	lg.Debugf("starting %s: modules %s, files %q, syslog %q, heartbeat %v, rate %d/s burst %d, ring %d MiB, uid %d, host %s",
 		sensorVersion, s.asked, *outDir, *syslogTo, *beat, *rate, *burst, *ringMB, os.Geteuid(), s.host.Name)
 	// Process ids in events are the kernel's. Where can they be looked up? Four cases: a
@@ -346,6 +476,7 @@ func main() {
 		if err != nil {
 			fatal("output directory: %v%s", err, dirHint(err))
 		}
+		fs.shape = st.shapeFor("files")
 		s.sinks = append(s.sinks, fs)
 	}
 	if *syslogTo != "" {
@@ -363,11 +494,12 @@ func main() {
 		} else {
 			c.Close()
 		}
+		sl.shape = st.shapeFor("syslog")
 		sl.start()
 		s.sinks = append(s.sinks, sl)
 	}
 	if *toStdout {
-		s.sinks = append(s.sinks, &stdoutSink{w: bufio.NewWriterSize(os.Stdout, 256<<10)})
+		s.sinks = append(s.sinks, &stdoutSink{w: bufio.NewWriterSize(os.Stdout, 256<<10), shape: st.shapeFor("stdout")})
 	}
 	if len(s.sinks) == 0 {
 		usage("no output: give --out-dir, --syslog or --stdout")
@@ -395,7 +527,16 @@ func main() {
 		// goroutine keeps its thread for good.
 		runtime.LockOSThread() // the child's parent-death signal is tied to this thread
 		args := []string{"--modules", *modules, "--ring-mb", strconv.Itoa(*ringMB), "--wake-bytes", strconv.Itoa(*wake),
-			"--rate", strconv.Itoa(*rate), "--burst", strconv.Itoa(*burst), "--reserve-pct", strconv.Itoa(*reserve)}
+			"--rate", strconv.Itoa(*rate), "--burst", strconv.Itoa(*burst), "--reserve-pct", strconv.Itoa(*reserve), "--seen", strconv.Itoa(*seen)}
+		// What is switched off is switched off in the kernel, and the watch list goes there too.
+		kinds, skip := st.sw.kernMasks()
+		args = append(args, "--kinds", strconv.FormatUint(kinds, 10), "--skip-classes", strconv.FormatUint(skip, 10))
+		if st.sw.on["SensitiveFileRead"] || st.sw.on["FileModified"] {
+			args = append(args, st.watch.args()...)
+		}
+		if *fallback {
+			args = append(args, "--fallback")
+		}
 		if *noSnap {
 			args = append(args, "--no-snapshot")
 		}
@@ -521,15 +662,20 @@ func main() {
 			}
 		case YE_FR_HELLO:
 			s.onHello(data)
+		case YE_FR_AUDIT:
+			s.audit(data)
 		case YE_FR_FATAL:
 			s.onFatal(data)
 		case YE_FR_SNAPDONE:
+			if len(data) > 0 {
+				s.snapshot = string(data) // "incomplete": the kernel ended it early
+			}
 			lg.Debugf("startup snapshot done: %d processes known", s.cache.size())
 			s.heartbeat("start", time.Now())
 			sd.send("READY=1")
 			// The self-check needs the file module and a live kernel side. Its test file is made in the
 			// output directory, or in the temporary directory when there is none.
-			if strings.Contains(s.modules, "file") && child != nil {
+			if s.canary.want = s.canaryWants(); moduleSet(s.modules)["file"] && s.canary.want != 0 && child != nil {
 				s.canary.enabled, s.canary.dir = true, *outDir
 				s.startCanary()
 			}
@@ -581,6 +727,8 @@ func main() {
 		reason = "kern_exit"
 	}
 	s.kernCode = code
+	s.logonTick(time.Now(), true) // what was still waiting for something is written as it stands
+	s.writeRepeats(time.Now(), true)
 	s.heartbeat(reason, time.Now())
 	t0 := time.Now()
 	for _, k := range s.sinks {

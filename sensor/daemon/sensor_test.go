@@ -475,6 +475,7 @@ func bigEvent() *Event {
 	e.S("SensorBootId", "b-1")
 	e.S("SensorVersion", sensorVersion)
 	e.S("ActionType", "ProcessCreated")
+	e.rid = len(e.f)
 	e.I("ReportId", 7)
 	e.S("FolderPath", "/"+strings.Repeat("d/", 2000))
 	e.S("ProcessCommandLine", strings.Repeat("ü;x ", 3000))
@@ -854,6 +855,17 @@ func TestStatsFrame(t *testing.T) {
 	s.heartbeat("interval", now)
 	hb := c.events(t)[0]["_af"].(map[string]any)
 	if hb["RecursionMisses"] != float64(-1) || hb["Unaccounted"] != float64(3) || hb["KernelDropped"] != float64(5) {
+		t.Errorf("heartbeat counters: %v", hb)
+	}
+	// With programs that can be preempted the number is an upper bound: told, and not called a loss.
+	s.missUnknown, s.missAtMost, c.lines = false, true, nil
+	s.onStats(frame(3, 7, map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1}), now)
+	if len(c.lines) != 0 {
+		t.Errorf("an upper bound was reported as loss: %s", c.lines)
+	}
+	s.heartbeat("interval", now)
+	hb = c.events(t)[0]["_af"].(map[string]any)
+	if _, has := hb["RecursionMisses"]; has || hb["RecursionMissesAtMost"] != float64(7) {
 		t.Errorf("heartbeat counters: %v", hb)
 	}
 	if s.onStats(make([]byte, 10), now); s.cnt.decodeErr != 1 {

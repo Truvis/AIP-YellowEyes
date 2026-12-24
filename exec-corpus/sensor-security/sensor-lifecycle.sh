@@ -33,6 +33,9 @@ SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 gcc -O2 -Wall -pthread -DNO_URING -o "$T/ye-acts" "$HERE/../telemetry/acts.c" || xc_die "cannot build ye-acts"
 gcc -O2 -Wall -o "$T/maptamper" "$HERE/maptamper.c" -lbpf -lelf -lz || xc_die "cannot build maptamper (libbpf-dev?)"
+# On a kernel that refuses a program the loader first looks for the one at fault, and a start takes
+# about a second instead of a quarter: too long for rounds that end within 1.5 s.
+xc_host_args "$SENSOR_BIN" "$T/host.json"
 # RANDOM is seeded, so a run can be repeated: the same SEED gives the same ways of ending and
 # the same delays, in the same order.
 ROUNDS=${ROUNDS:-40}; SOAK=${SOAK:-60}; SEED=${SEED:-$(( $(date +%s) % 32768 ))}
@@ -73,7 +76,7 @@ for i in $(seq 1 "$ROUNDS"); do
   # The sensor is ended after a random 0 to 1.5 s. A round may end before ye-kern exists, or
   # before the start heartbeat is written. K is empty in the first case, and the ways that aim
   # at ye-kern then send SIGTERM to the daemon.
-  "$SENSOR_BIN" --out-dir "$D/events" --heartbeat 1s 2>"$D/sensor.err" & SPID=$!
+  "$SENSOR_BIN" ${HOST[@]+"${HOST[@]}"} --out-dir "$D/events" --heartbeat 1s 2>"$D/sensor.err" & SPID=$!
   sleep "$(printf '%d.%03d' $((ms / 1000)) $((ms % 1000)))"
   K=$(pgrep -P "$SPID" | head -n1)
   case $way in
@@ -107,7 +110,7 @@ log "part 2: one sensor under load for $SOAK seconds"
 # One sensor with a heartbeat every 5 s. The heartbeats carry CacheSize, which the scorer
 # follows through the load and after it.
 D=$T/soak; mkdir -p "$D"
-"$SENSOR_BIN" --out-dir "$D/events" --heartbeat 5s 2>"$D/sensor.err" & SPID=$!
+"$SENSOR_BIN" ${HOST[@]+"${HOST[@]}"} --out-dir "$D/events" --heartbeat 5s 2>"$D/sensor.err" & SPID=$!
 sleep 3
 K=$(pgrep -P "$SPID" | head -n1)
 # sample <label>: one line with the time, the number of open descriptors and the resident

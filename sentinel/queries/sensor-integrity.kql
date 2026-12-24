@@ -7,6 +7,8 @@
 //                     tracer supplied the result. Reported only with --verify-entry.
 //   object_mismatch   the descriptor a syscall returned held something else when the sensor
 //                     looked at it: another thread swapped it. The process is named.
+//   proc_read_blocked only on kernels without BPF programs (--fallback): reading about a process
+//                     in /proc did not come back, which a process can bring about for itself.
 // The other SensorDropped reasons are about capacity: see sensor-loss.kql.
 // The window is on arrival time (ingestion_time), the pattern Microsoft documents for ingestion
 // delay in scheduled rules. It also means a host clock set back before the tampering does not
@@ -21,7 +23,7 @@ LinuxSensorEvents_CL
 | where ingestion_time() > ago(lookback)
 | extend d = parse_json(AdditionalFields)
 | extend Reason = tostring(d.Reason)
-| where Reason in ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch")
+| where Reason in ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch", "proc_read_blocked")
 // One row per device, session, reason and process: the number of reports, the sum of their
 // counts and what they were about. Reports without a process have empty process columns.
 | summarize Reports = count(), Total = sum(tolong(d.Count)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
@@ -29,10 +31,11 @@ LinuxSensorEvents_CL
           by DeviceName, SensorBootId, Reason, InitiatingProcessUniqueId, InitiatingProcessId,
              InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessAccountName
 // High: events are missing without a trace (the ring buffer was read by someone else, or file
-// events no longer arrive). Medium: one forged result, which was caught. Low: one event that
+// events no longer arrive). Medium: one forged result or a process that hid from the sensor, which
+// was noticed. Low: one event that
 // could not be named.
 | extend Severity = case(Reason in ("unaccounted", "selfcheck_failed"), "High",
-                         Reason == "syscall_skipped", "Medium", "Low")
+                         Reason in ("syscall_skipped", "proc_read_blocked"), "Medium", "Low")
 | project LastSeen, DeviceName, Severity, Reason, Total, Reports, About, InitiatingProcessFileName,
           InitiatingProcessFolderPath, InitiatingProcessId, InitiatingProcessAccountName, CommandLine,
           FirstSeen, InitiatingProcessUniqueId, SensorBootId

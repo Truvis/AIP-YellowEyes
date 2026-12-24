@@ -184,6 +184,9 @@ def short(c_type):
 def sources(sensor):
     bpf = open(os.path.join(sensor, 'bpf', 'yelloweye.bpf.c')).read()
     kern = open(os.path.join(sensor, 'kern', 'ye-kern.c')).read()
+    # YE_REGS stands for struct pt_regs as the processor has it, in a flavour (___x86) that CO-RE
+    # takes for the same structure.
+    bpf = re.sub(r'\bYE_REGS\b', 'struct pt_regs', bpf)
     progs = {}
     for tp, args in re.findall(r'SEC\("tp_btf/(\w+)"\)\s*int BPF_PROG\(\w+((?:,[^,)]+)*)\)', bpf):
         progs[tp] = [short(re.sub(r'\w+$', '', a.strip())) for a in args.split(',')[1:]]      # drop the argument's name

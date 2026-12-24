@@ -1,0 +1,26 @@
+// What every sensor is told to log, and when that changed. A sensor can be made quiet by editing
+// its configuration file (as root) and restarting it, so a change that nobody planned is worth a
+// look. Every heartbeat carries the profile, the event types that are switched off, and Config:
+// the first 16 digits of the file's SHA-256, "builtin" (no file is used), or "missing" or
+// "unreadable" (the file the unit names is not there or not for the sensor to read, and it runs with
+// its built-in settings).
+// Changes is above 1 when the settings changed within the lookback. To list every change on a
+// host, drop the last summarize and filter on DeviceName.
+// Odd: hosts whose settings no other host has. One such host in a fleet is the first to look at.
+let lookback = 7d;
+let states = LinuxSensorEvents_CL
+| where TimeGenerated > ago(lookback)
+| where ActionType == "SensorHeartbeat"
+| extend h = parse_json(AdditionalFields)
+| extend Config = tostring(h.Config), Profile = tostring(h.Profile), ActionsOff = tostring(h.ActionsOff), Modules = tostring(h.Modules)
+| where isnotempty(Config)                              // sensors before ref-0.6.0 have no configuration file
+| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by DeviceName, Config, Profile, ActionsOff, Modules;
+let fleet = states
+| summarize arg_max(LastSeen, Config) by DeviceName
+| summarize HostsWithSameConfig = count() by Config;
+states
+| summarize Changes = count(), arg_max(LastSeen, FirstSeen, Config, Profile, ActionsOff, Modules) by DeviceName
+| join kind=leftouter fleet on Config
+| extend Odd = HostsWithSameConfig == 1
+| project DeviceName, Config, Profile, ActionsOff, Modules, Since = FirstSeen, LastSeen, Changes, HostsWithSameConfig, Odd
+| order by Changes desc, HostsWithSameConfig asc, DeviceName asc

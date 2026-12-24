@@ -1,0 +1,51 @@
+// yelloweyed-example.json: a configuration with every entry in use, to copy from. It is not
+// installed. yelloweyed.json explains the entries. The case: a web server whose events go to
+// Sentinel through files and, in the format of Elastic, to a second system over syslog.
+{
+  "profile": "balanced",
+  "modules": ["process", "file", "network", "kernel", "logon"],
+
+  "events": {
+    "ProcessExited": false,          // one for every process, those that only forked included; few detections use it
+    "FileOwnerChanged": true,        // not in the profile
+    "ListeningConnectionCreated.Udp": false,
+  },
+
+  "filters": [
+    // A rule that keeps has to come before the one it makes an exception to.
+    { "name": "keep: anything that touches authorized_keys", "action": "keep", "when": { "FileName": "authorized_keys*" } },
+    { "name": "monitoring agent's own checks", "action": "drop", "events": "ProcessCreated",
+      "when": { "InitiatingProcessFolderPath": "/opt/monitor/bin/agent", "FolderPath": ["/usr/bin/df", "/usr/bin/free", "/usr/bin/uptime"] } },
+    { "name": "health checks of the load balancer", "action": "drop", "events": "InboundConnectionAccepted",
+      "when": { "RemoteIP": ["10.0.3.0/24", "fd00:3::/64"], "LocalPort": 8080 } },
+    { "name": "session files of PHP", "action": "drop", "events": ["FileCreated", "FileModified", "FileDeleted"],
+      "when": { "FolderPath": "/var/lib/php/sessions/sess_*" }, "unless": { "InitiatingProcessFileName": ["sh", "bash", "dash"] } },
+    { "name": "io_uring of the database", "action": "drop", "events": "IoUringCreated", "when": { "UnitName": "mariadb.service" } },
+    { "name": "links to nowhere", "action": "drop", "events": "FileCreated", "when": { "AdditionalFields.SymlinkTarget": "/dev/null" } },
+  ],
+  "profile_filters": true,
+
+  "repeats": {
+    "DnsQuery": "30m",
+    "SensitiveFileRead": "1h",
+    "ConnectionSuccess": "5m",       // one line for each program, remote end and port in five minutes
+    "InboundConnectionAccepted": "off",
+  },
+
+  "watch": {
+    "read": ["default", "/etc/ssl/private/*", "/srv/app/config/secrets.yml", "!*/.ssh/id_deploy"],
+    "write": ["default", "/proc/sys/net/ipv4/conf/all/route_localnet"],
+  },
+
+  "output": {
+    "files": { "drop": ["ProcessComm", "ProcessTty"] },
+    "syslog": {
+      "format": "ecs",
+      "events": ["ProcessCreated", "ConnectionSuccess", "LogonSuccess", "LogonFailed", "SensitiveFileRead"],
+      "add": { "labels.environment": "production", "labels.role": "web" },
+    },
+    "stdout": { "columns": ["ActionType", "FileName", "FolderPath", "InitiatingProcessFileName"], "rename": { "DeviceName": "host" }, "additional_fields": "object" },
+  },
+
+  "options": { "keep-hours": 48, "rate": 1000, "burst": 4000 },
+}

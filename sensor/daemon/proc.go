@@ -111,6 +111,9 @@ type Proc struct {
 	UniqueID     string  // see Sensor.uniqueID
 	CreationTime string  // time of the exec; the start time for an entry from a fork or the snapshot
 	Account      string  // name for Creds[0], the real user id
+	SHA256       string  // of the executed file, with --hash
+	ContainerID  string  // the container its control group belongs to, "" on the host (container.go)
+	Unit         string  // the systemd unit of its control group
 	Creds        credSet // as of the last exec, snapshot or credential change
 	LoginUID     uint32  // audit login id, unsetID if none
 	Session      uint32  // audit session, unsetID if none

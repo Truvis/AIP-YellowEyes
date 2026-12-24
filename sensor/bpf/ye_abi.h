@@ -23,7 +23,7 @@
 #include <linux/types.h>
 
 /* The version every record carries in its header. ye-kern also reports it in the hello message. */
-#define YE_ABI_VERSION 2
+#define YE_ABI_VERSION 3
 #define YE_BUF 32768            /* largest record the kernel side can build */
 
 /* Record kinds: what happened. Each kind is written in one place of yelloweye.bpf.c and becomes
@@ -31,9 +31,9 @@
  * record produce no event (they feed the daemon's process table), a hard link and a symlink
  * are both written as FileCreated, and a notice becomes SensorDropped.
  *    1..4   process module
- *   10..15  file module
- *   20..23  network module
- *   30..34  kernel module
+ *   10..19  file module
+ *   20..26  network module
+ *   30..35  kernel module
  *   40      the sensor itself
  * The number of a kind is also its offset inside the counter groups (YE_ST_SUBMIT + kind and
  * so on). That is why the groups are 64 apart and why a kind has to stay below YE_K_MAX. */
@@ -47,16 +47,24 @@
 #define YE_K_FILE_CHMOD 13  /* FileModeChanged */
 #define YE_K_FILE_LINK 14         /* a new hard link: a file under a second name */
 #define YE_K_FILE_SYMLINK 15  /* a new symbolic link; written as FileCreated, like a hard link */
-#define YE_K_FILE_LAST 15         /* kinds 10..15 are the file class (rate limit, ring reserve) */
+#define YE_K_FILE_WRITE 16  /* an existing regular file was opened for writing: FileModified */
+#define YE_K_FILE_CHOWN 17  /* owner or group changed: FileOwnerChanged */
+#define YE_K_FILE_CAPS 18  /* the security.capability attribute was set: FileCapabilitiesChanged */
+#define YE_K_FILE_SENS 19  /* a file on the watch list was opened for reading: SensitiveFileRead */
+#define YE_K_FILE_LAST 19         /* kinds 10..19 are the file class (rate limit, ring reserve) */
 #define YE_K_TCP_CONNECT 20  /* an outgoing connection was established: ConnectionSuccess */
 #define YE_K_TCP_FAIL 21  /* an outgoing connection attempt failed, with YE_F_ERR: ConnectionFailed */
 #define YE_K_TCP_LISTEN 22  /* a socket started to listen: ListeningConnectionCreated */
 #define YE_K_TCP_ACCEPT 23  /* an incoming connection was accepted: InboundConnectionAccepted */
+#define YE_K_UDP 24  /* the first datagram (or the connect) of a UDP flow: ConnectionSuccess with Protocol Udp */
+#define YE_K_DNS 25  /* a DNS query was sent: DnsQuery */
+#define YE_K_UDP_BIND 26  /* a UDP socket was bound to a port of the caller's choice: ListeningConnectionCreated */
 #define YE_K_MEMFD 30  /* memfd_create: MemfdCreated */
 #define YE_K_PTRACE 31  /* a tracer relationship was set up: ProcessTraced */
 #define YE_K_CRED 32  /* a set*id call returned; CredentialsChanged if the ids differ from the ones known */
 #define YE_K_BPF_LOAD 33  /* a BPF program was loaded: BpfProgramLoaded */
 #define YE_K_KMOD 34  /* a kernel module was loaded: KernelModuleLoaded */
+#define YE_K_SYSOP 35  /* one of the rare calls in the YE_SC_* list from YE_SC_OP_FIRST on: struct ye_op says which */
 #define YE_K_NOTICE 40           /* the sensor reporting on a process: struct ye_notice */
 #define YE_K_MAX 64  /* every kind is below this; also the distance between the counter groups */
 
@@ -73,6 +81,11 @@
  * return success without running it, and entry checking was off: the result is as reported. */
 #define YE_FL_FILTERED 0x40
 #define YE_FL_UNNAMED 0x80      /* created with O_TMPFILE: the file has no name (yet) */
+#define YE_FL_PROCFS 0x100      /* made by the fallback without BPF: read from /proc after the event, not at it */
+#define YE_FL_TRUNCATED 0x200   /* YE_K_FILE_WRITE: the open also emptied the file (O_TRUNC) */
+#define YE_FL_USERNS 0x400      /* the process is in a user namespace of its own: anybody may make one and mount what they like in it */
+#define YE_FL_PIDNS 0x800       /* the process is in a PID namespace of its own: process ids it passes are not the host's */
+#define YE_FL_BOUND 0x1000      /* YE_K_UDP: sent from a port the program chose, below the peer's, which is what the answers of a server look like; a sample */
 
 /* Path flags: the first byte of a path field. The rest is segments, leaf first, each one
  * length byte and that many name bytes. Leaf first is the order in which the kernel programs
@@ -83,10 +96,10 @@
 
 /* Field ids. 0 is padding and is skipped. A field appears at most once in a record; if one
  * came twice, the reader would take the first.
- *    1..13  about a process: exec, snapshot, fork, exit and ptrace records
- *   20..28  about a file: paths read from kernel objects, and paths as the process passed them
- *   30, 31  about a connection
- *   40..45  kernel module events and notices
+ *    1..14  about a process: exec, snapshot, fork, exit and ptrace records
+ *   20..29  about a file: paths read from kernel objects, and paths as the process passed them
+ *   30..32  about a connection
+ *   40..48  kernel module events and notices
  * In the notes, "path" is the encoding described above and "string" is bytes up to a NUL.
  * Which kind carries which fields is decided where the record is built, in yelloweye.bpf.c. */
 #define YE_F_IDS 1              /* struct ye_ids */
@@ -102,6 +115,7 @@
 #define YE_F_CHILD 11           /* struct ye_child */
 #define YE_F_ARGV_LEN 12        /* u32: length of the whole argv area, so truncation can be measured */
 #define YE_F_PROC 13            /* struct ye_child naming another process (ptrace target), from its task */
+#define YE_F_CGROUP 14          /* path: the control group of the process, leaf first; names the container or the unit */
 #define YE_F_PATH 20            /* path read from a kernel object */
 #define YE_F_PATH_INO 21        /* struct ye_ino */
 #define YE_F_UPATH 22           /* string exactly as the process passed it */
@@ -111,14 +125,19 @@
 #define YE_F_ROOT 26            /* path of the process root, only when it is a chroot */
 #define YE_F_MODE 27            /* u32 */
 #define YE_F_FLAGS 28           /* u32 */
+#define YE_F_OWNER 29           /* two u32: the uid and gid passed to a chown; 0xffffffff leaves that one as it is */
 #define YE_F_SOCK 30            /* struct ye_sock */
 #define YE_F_ERR 31             /* s32 errno */
+#define YE_F_DNS 32             /* bytes: the start of a DNS message, as it was sent */
 #define YE_F_NAME 40            /* string or fixed bytes, NUL padded */
 #define YE_F_TARGET 41          /* u32 pid */
 #define YE_F_REQUEST 42         /* u32 */
 #define YE_F_PROG 43            /* struct ye_prog */
 #define YE_F_CREDS 44           /* struct ye_creds */
 #define YE_F_NOTICE 45          /* struct ye_notice */
+#define YE_F_OP 46              /* struct ye_op */
+#define YE_F_FSTYPE 47          /* string: file system type of a mount */
+#define YE_F_CAPS 48            /* bytes: the value of a security.capability attribute (struct vfs_ns_cap_data) */
 
 /* Syscall classes: the values of the ye_sys and ye_sys32 tables, filled in by ye-kern. A class
  * says which handler of the syscall-exit program deals with a call and where its arguments
@@ -146,6 +165,29 @@
 #define YE_SC_LINKAT 19  /* old dirfd, old path, new dirfd, new path */
 #define YE_SC_SYMLINK 20  /* target text in arg 0, path of the link in arg 1 */
 #define YE_SC_SYMLINKAT 21  /* target text in arg 0, dirfd in arg 1, path of the link in arg 2 */
+#define YE_SC_CHOWN 22  /* chown and lchown: path in arg 0, uid in arg 1, gid in arg 2 */
+#define YE_SC_FCHOWN 23  /* descriptor in arg 0, uid in arg 1, gid in arg 2 */
+#define YE_SC_FCHOWNAT 24  /* dirfd in arg 0, path in arg 1, uid in arg 2, gid in arg 3 */
+#define YE_SC_SETXATTR 25  /* setxattr and lsetxattr: path in arg 0, attribute in arg 1, value in arg 2, size in arg 3 */
+#define YE_SC_FSETXATTR 26  /* the same with a descriptor in arg 0 */
+#define YE_SC_SOCKETCALL 27  /* 32-bit x86 only: the number of the socket call in arg 0 */
+#define YE_SC_BIND 28  /* descriptor in arg 0; only UDP sockets bound to a port of the caller's choice */
+#define YE_SC_SETXATTRAT 29  /* setxattrat (Linux 6.13): dirfd in arg 0, path in arg 1, flags in arg 2, attribute in arg 3, value and size behind arg 4 */
+#define YE_SC_OP_FIRST 40  /* from here on: rare calls, one handler for all of them, reported as YE_K_SYSOP */
+#define YE_SC_MOUNT 40  /* source in arg 0, target in arg 1, type in arg 2, flags in arg 3 */
+#define YE_SC_MOVE_MOUNT 41  /* the new mount API (util-linux 2.39 and later): target dirfd in arg 2, target in arg 3 */
+#define YE_SC_UMOUNT 42  /* target in arg 0, flags in arg 1 */
+#define YE_SC_SETNS 43  /* descriptor in arg 0, kind of namespace in arg 1 */
+#define YE_SC_UNSHARE 44  /* CLONE_NEW* flags in arg 0 */
+#define YE_SC_SETTIME 45  /* clock_settime (clock in arg 0) and settimeofday */
+#define YE_SC_SETHOSTNAME 46  /* name in arg 0, length in arg 1 */
+#define YE_SC_KEXEC 47  /* kexec_load and kexec_file_load */
+#define YE_SC_URING 48  /* io_uring_setup: entries in arg 0 */
+#define YE_SC_DELMOD 49  /* delete_module: name in arg 0 */
+#define YE_SC_VMWRITE 50  /* process_vm_writev: process id in arg 0 */
+#define YE_SC_CHROOT 51  /* path in arg 0 */
+#define YE_SC_PIVOT 52  /* pivot_root: new root in arg 0, where the old one goes in arg 1 */
+#define YE_SC_RAWSOCK 53  /* socket: family in arg 0, type in arg 1, protocol in arg 2; only raw and packet sockets */
 
 /* Counters in ye_stats: one array of 64-bit numbers shared by all CPUs. The kernel programs
  * add to them atomically and ye-kern reads them through a read-only mapping. The first three
@@ -158,6 +200,9 @@
 #define YE_ST_NOOWNER 192       /* a TCP outcome with no recorded connector */
 #define YE_ST_SKIPPED 193       /* a syscall reported success without having been entered (--verify-entry) */
 #define YE_ST_MISMATCH 194      /* accept returned an fd that did not hold a socket when looked at */
+#define YE_ST_SEEN 195          /* the same process, file or UDP peer again within the window: not a loss */
+#define YE_ST_AUDITLOST 196     /* times the kernel could not deliver an audit message; written by ye-kern, not by a program */
+#define YE_ST_REPLY 197         /* datagrams a UDP server sent from its port, beyond the sample that is reported: not a loss */
 #define YE_ST_MAX 200  /* number of slots */
 
 /* Notice codes (struct ye_notice.code); about is a record kind or a syscall class. A notice
@@ -166,17 +211,31 @@
 #define YE_N_RATE_LIMIT 1       /* this process hit the file-event rate limit; about = record kind */
 #define YE_N_SKIPPED 2          /* a syscall result that did not come from the kernel; about = syscall class */
 #define YE_N_MISMATCH 3         /* the fd a syscall returned held something else; about = record kind */
+#define YE_N_BLOCKED 4          /* fallback without BPF: reading this process in /proc did not come back; about = record kind */
 
 /* ye_cfg.flags */
 #define YE_CFG_VERIFY_ENTRY 0x1 /* require a matching syscall entry for results that rest on the return value */
+#define YE_CFG_NOPREEMPT 0x2    /* programs can be preempted here: see ye_enter and ye_done_by_first in yelloweye.bpf.c */
+#define YE_CFG_WATCH 0x4        /* look the name of every opened file up in ye_watch */
+#define YE_CFG_MADE 0x8         /* the kernel does not mark a file it just created (before 4.19): ye_create does */
+#define YE_CFG_TWICE_UDP 0x10   /* the UDP programs can be preempted here and have a second copy: see ye_done_by_first */
+
+/* Values of the ye_watch map: what an entry means. The key is a file name or the name of the
+ * directory a file is in, cut to YE_WATCH_NAME bytes with its NUL. The kernel side only
+ * narrows down; the daemon compares the whole path with the list it was given. */
+#define YE_WATCH_NAME 32  /* bytes of a key */
+#define YE_W_READ_BASE 0x1  /* a file of this name opened for reading */
+#define YE_W_READ_DIR 0x2  /* a file in a directory of this name opened for reading */
+#define YE_W_WRITE_BASE 0x4  /* a file of this name on a kernel file system (/proc, /sys, cgroup) opened for writing */
 
 /* Frames on the pipe from ye-kern to yelloweyed: u32 len, u32 type, then len bytes. The reader
  * refuses a frame of more than 1 MiB (frames.go, maxFrame). */
 #define YE_FR_EVENT 1           /* one record */
 #define YE_FR_STATS 2           /* struct ye_stats_frame */
 #define YE_FR_HELLO 3           /* JSON text: what was attached */
-#define YE_FR_SNAPDONE 4        /* the startup process snapshot is complete */
+#define YE_FR_SNAPDONE 4        /* the startup process snapshot has ended; the payload is empty, or says "incomplete" */
 #define YE_FR_FATAL 5           /* JSON text: ye-kern cannot start; code, reason and hint */
+#define YE_FR_AUDIT 6           /* one message of the kernel's audit multicast group: u32 type, then its text */
 
 /* The start of every record. The daemon reads it by offset (frames.go, parseRecord): len 0,
  * abi 2, kind 3, flags 4, ts 8, tgid 16, tid 20, start 24, uid 32.
@@ -209,6 +268,7 @@ struct ye_hdr {                 /* 40 bytes */
  *              order, local and remote address in 16 bytes each, an IPv4 address in the first
  *              four (40 bytes; frames.go, sock)
  *   ye_prog    a loaded BPF program: its id and the number of its type
+ *   ye_op      a rare system call: YE_SC_* and its arguments (40 bytes; ops.go, onSysop)
  *   ye_notice  see the notice codes above */
 struct ye_tlv { __u16 id; __u16 len; };
 struct ye_creds { __u32 uid, gid, suid, sgid, euid, egid, fsuid, fsgid; };
@@ -217,16 +277,36 @@ struct ye_ino { __u64 ino; __u64 size; __u32 dev; __u32 nlink; __u32 magic; __u3
 struct ye_child { __u32 tgid; __u32 ppid; __u32 start_lo; __u32 start_hi; };   /* start is one LE u64 on the wire */
 struct ye_sock { __u16 family; __u16 lport; __u16 rport; __u16 pad; __u8 laddr[16]; __u8 raddr[16]; };
 struct ye_prog { __u32 id; __u32 type; };
+struct ye_op { __u32 cls; __u32 pad; __u64 a[4]; };   /* the class and the first four arguments as they were passed */
 struct ye_notice { __u32 code; __u32 about; };
-/* The settings. ye-kern writes them once into the one slot of the ye_cfg map before anything
- * is attached, and the kernel programs read them.
+/* The settings. ye-kern writes them into the constant data of the object (ye_c in
+ * yelloweye.bpf.c) before the programs are loaded, so the verifier knows the values and removes
+ * the code of everything that is switched off.
+ *   kinds       one bit per record kind (1 << YE_K_*): the kinds that are wanted
  *   wake_bytes  wake the reader only when this many bytes wait in the ring; 0: the ring's own rule
- *   rate        file events one process may write per second; 0: no limit
+ *   rate        records of the busy classes one process may write per second; 0: no limit
  *   burst       how many it may write in one go before the rate applies
  *   flags       YE_CFG_*
- *   file_limit  file-class records are not submitted while more than this many bytes wait in
- *               the ring; 0: no reserve */
-struct ye_cfg { __u32 wake_bytes; __u32 rate; __u32 burst; __u32 flags; __u32 file_limit; __u32 pad; };
+ *   file_limit  records of the busy classes are not submitted while more than this many bytes
+ *               wait in the ring; 0: no reserve
+ *   seen_s      the window in seconds in which the same process opening the same file, or sending
+ *               to the same UDP peer, is reported once; 0: every time
+ *   seed        a random number: which peers of a UDP server are in the sample must not be predictable
+ *   names       which names may be in ye_watch: one bit for each value of ye_name_bit. Every open
+ *               on the host is asked about, and this answers nearly all of them without a lookup */
+#define YE_NAME_WORDS 64
+struct ye_cfg { __u64 kinds; __u32 wake_bytes; __u32 rate; __u32 burst; __u32 flags; __u32 file_limit; __u32 seen_s; __u64 seed; __u64 names[YE_NAME_WORDS]; };
+/* The bit of a name in ye_cfg.names, 0 to 4095. len: its length. first: its first 8 bytes as a
+ * number; what lies behind the end of a shorter name does not matter. A name longer than a key of
+ * ye_watch counts as cut to one, as in the table. */
+static inline __attribute__((always_inline)) __u32 ye_name_bit(__u32 len, __u64 first)
+{
+    if (len < 8)
+        first &= (1ULL << (len * 8)) - 1;
+    if (len > YE_WATCH_NAME - 1)
+        len = YE_WATCH_NAME - 1;
+    return (__u32)(((first ^ len) * 0x9e3779b97f4a7c15ULL) >> 52);
+}
 /* The payload of a STATS frame, sent about once a second. The daemon reads it by offset
  * (health.go): ring_avail 0, ring_size 8, prog_misses 16, unaccounted 24, the counters from 32.
  * ring_avail is the most bytes seen waiting since the previous frame. prog_misses is ~0 when

@@ -24,6 +24,7 @@
 #include <linux/audit.h>
 #include <linux/bpf.h>
 #include <linux/filter.h>
+#include <linux/netlink.h>
 #include <linux/openat2.h>
 #include <linux/seccomp.h>
 #include <netinet/in.h>
@@ -43,8 +44,11 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
+#include <time.h>
 #include <unistd.h>
 #ifndef NO_URING
 #include <liburing.h>
@@ -957,7 +961,7 @@ static void net_mapped(void)
 }
 
 /* net_fail: a connect to a port nobody listens on gives ConnectionFailed with the reason, and
- * no ConnectionSuccess. A UDP datagram is a known gap. A connect on a unix socket is out of
+ * no ConnectionSuccess. A connect on a unix socket is out of
  * scope and must not disturb anything. */
 static void net_fail(void)
 {
@@ -973,11 +977,6 @@ static void net_fail(void)
     ex("expect", "ConnectionFailed", me); ms("RemoteIP", "127.0.0.1"); mi("RemotePort", port); af(); ms("Error", "ECONNREFUSED"); end();
     ex("forbid", "ConnectionSuccess", me); mi("RemotePort", port); end_n(0, "the connection was refused");
     close(c);
-
-    int u = socket(AF_INET, SOCK_DGRAM, 0);
-    sendto(u, "x", 1, 0, (void *)&ss, sl);
-    close(u);
-    ex("gap", "ConnectionSuccess", me); ms("Protocol", "Udp"); mi("RemotePort", port); end_n(1, "UDP is not covered: no TCP state to hook; planned as LSM socket_connect/sendmsg");
 
     int x = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un un = { .sun_family = AF_UNIX };
@@ -1227,6 +1226,432 @@ static void proc_setuid_exec(void)  /* an unprivileged user runs a setuid-root p
     af(); mi("EffectiveUid", 0); end_n(1, "the caller's real uid, effective uid 0, and the setuid bit in FileMode");
 }
 
+/* ---- what version 10 of the kit added ---------------------------------------------------- */
+
+/* file_modify: an existing file opened for writing is one FileModified for each process and file
+ * in a window of time, whatever number of opens follows. Creating a file is not modifying it, and
+ * neither is reading it. */
+static void file_modify(void)
+{
+    pid_t me = getpid();
+    char *a = P("fm-%d-a.conf", me), *b = P("fm-%d-b.conf", me), *c = P("fm-%d-c.conf", me), *d = P("fm-%d-d.conf", me);
+    int fd;
+
+    touch(a, 0644); touch(b, 0644); touch(c, 0644); touch(d, 0644);
+    for (int i = 0; i < 3; i++) {
+        if ((fd = open(a, O_WRONLY | O_APPEND)) < 0 || write(fd, "x\n", 2) != 2) die("append");
+        close(fd);
+    }
+    ex("expect", "FileModified", me); ms("FolderPath", a); ms("FileName", base(a)); end_n(1, "three appends by one process within the window");
+    if ((fd = open(b, O_RDWR | O_TRUNC)) < 0) die("truncate");
+    close(fd);
+    ex("expect", "FileModified", me); ms("FolderPath", b); af(); mb("Truncated", 1); end();
+    if ((fd = creat(c, 0600)) < 0) die("creat");
+    close(fd);
+    ex("expect", "FileModified", me); ms("FolderPath", c); end_n(1, "creat of a file that exists");
+    if ((fd = open(d, O_RDONLY)) < 0) die("open");
+    close(fd);
+    ex("forbid", "FileModified", me); ms("FolderPath", d); end_n(0, "created and then only read");
+    pid_t kid = fork();
+    if (!kid) { as_nobody(); _exit(open(a, O_WRONLY) >= 0); }
+    int st;
+    waitpid(kid, &st, 0);
+    if (st) die("EACCES expected");
+    ex("forbid", "FileModified", kid); end_n(0, "the open failed");
+}
+
+/* file_control: the files the kernel is told things through are reported from a list. Opened for
+ * writing is enough for the event, so nothing is written to them here. */
+static void file_control(void)
+{
+    pid_t me = getpid();
+    char mem[64];
+    int fd = open("/proc/sys/kernel/randomize_va_space", O_WRONLY);
+    if (fd < 0) skip("FileModified", "/proc/sys is read-only here");
+    else {
+        close(fd);
+        ex("expect", "FileModified", me); ms("FolderPath", "/proc/sys/kernel/randomize_va_space"); af(); mb("KernelControl", 1); end();
+    }
+    if ((fd = open("/proc/self/mem", O_RDWR)) >= 0) {
+        close(fd);
+        snprintf(mem, sizeof mem, "/proc/%d/mem", me);
+        ex("expect", "FileModified", me); ms("FolderPath", mem); end_n(1, "the way into a process's memory without ptrace");
+    }
+    if ((fd = open("/proc/self/oom_score_adj", O_RDWR)) >= 0) {
+        close(fd);
+        ex("forbid", "FileModified", me); ms("FileName", "oom_score_adj"); end_n(0, "a control that is not on the list");
+    }
+}
+
+static void file_chown(void)
+{
+    pid_t me = getpid();
+    char *a = P("fo-%d-a", me), *b = P("fo-%d-b", me), *c = P("fo-%d-c", me), *l = P("fo-%d-l", me);
+    int fd;
+
+    touch(a, 0644); touch(b, 0644); touch(c, 0644);
+    if (chown(a, 65534, 65534) || (fd = open(b, O_RDONLY)) < 0 || fchown(fd, 65534, -1) || symlink(c, l) || lchown(l, 65534, 65534)) die("chown");
+    close(fd);
+    ex("expect", "FileOwnerChanged", me); ms("FolderPath", a); af(); mi("NewOwnerUid", 65534); mi("NewOwnerGid", 65534); end();
+    ex("expect", "FileOwnerChanged", me); ms("FolderPath", b); af(); mi("NewOwnerUid", 65534); mnull("NewOwnerGid"); end_n(1, "fchown, the group left as it is");
+    ex("expect", "FileOwnerChanged", me); ms("FolderPath", l); end_n(1, "lchown: the link and not the file behind it");
+    pid_t kid = fork();
+    if (!kid) { as_nobody(); _exit(chown(c, 65534, 65534) == 0); }
+    waitpid(kid, NULL, 0);
+    ex("forbid", "FileOwnerChanged", kid); end_n(0, "EPERM");
+}
+
+/* file_caps: a capability on a file is a setuid bit by another name (ATT&CK T1548.001). The
+ * value is what setcap writes for cap_net_raw+ep. */
+static void file_caps(void)
+{
+    pid_t me = getpid();
+    char *a = P("fx-%d-a", me), *b = P("fx-%d-b", me);
+    struct { unsigned int magic, permitted, inheritable, permitted2, inheritable2; } v = { 0x02000001, 1u << 13, 0, 0, 0 };
+    int fd;
+
+    touch(a, 0755); touch(b, 0755);
+    if (setxattr(a, "security.capability", &v, sizeof v, 0)) { skip("FileCapabilitiesChanged", "no file capabilities on this filesystem"); return; }
+    ex("expect", "FileCapabilitiesChanged", me); ms("FolderPath", a); af(); ms("Permitted", "cap_net_raw"); mb("Effective", 1); end();
+    if ((fd = open(b, O_RDONLY)) < 0 || fsetxattr(fd, "security.capability", &v, sizeof v, 0)) die("fsetxattr");
+    close(fd);
+    ex("expect", "FileCapabilitiesChanged", me); ms("FolderPath", b); end_n(1, "fsetxattr");
+    setxattr(b, "trusted.yetest", "x", 1, 0);
+    /* setxattrat (Linux 6.13): the same with a directory and a structure of arguments */
+    char *c = P("fx-%d-c", me);
+    struct { unsigned long long value; unsigned int size, flags; } at = { (unsigned long)&v, sizeof v, 0 };
+    touch(c, 0755);
+    if (!syscall(463, AT_FDCWD, c, 0, "security.capability", &at, sizeof at)) {
+        ex("expect", "FileCapabilitiesChanged", me); ms("FolderPath", c); af(); ms("Permitted", "cap_net_raw"); end_n(1, "setxattrat");
+    }
+    ex("forbid", "FileCapabilitiesChanged", me); mnull("FolderPath"); end_n(0, "another attribute");
+}
+
+/* file_sensitive: reading a file with secrets in it. The names are looked at in the kernel and the
+ * whole path in the daemon, so a file that only shares the name is not reported. */
+static void file_sensitive(void)
+{
+    pid_t me = getpid();
+    char *dir = P("fs-%d", me), *ssh = P("fs-%d/.ssh", me), *etc = P("fs-%d/etc", me), *key = P("fs-%d/.ssh/id_ed25519", me),
+         *pub = P("fs-%d/.ssh/id_ed25519.pub", me), *shadow = P("fs-%d/etc/shadow", me), *name = P("fs-%d/shadow", me), *cloud = P("fs-%d/gcloud", me),
+         *adc = P("fs-%d/gcloud/application_default_credentials.json", me), *all[] = { key, pub, shadow, name, adc };
+    char buf[8];
+
+    if (mkdir(dir, 0755) || mkdir(ssh, 0700) || mkdir(etc, 0755) || mkdir(cloud, 0755)) die("mkdir");
+    for (int i = 0; i < 5; i++) touch(all[i], 0600);
+    for (int n = 0; n < 2; n++)
+        for (int i = 0; i < 5; i++) {
+            int fd = open(all[i], O_RDONLY);
+            if (fd < 0 || read(fd, buf, sizeof buf) < 0) die("read");
+            close(fd);
+        }
+    ex("expect", "SensitiveFileRead", me); ms("FolderPath", key); ms("FileName", "id_ed25519"); end_n(1, "read twice within the window");
+    ex("expect", "SensitiveFileRead", me); ms("FolderPath", shadow); end_n(1, "the shadow file of a container or a chroot");
+    ex("expect", "SensitiveFileRead", me); ms("FolderPath", adc); end_n(1, "a name longer than the kernel's table keeps");
+    ex("forbid", "SensitiveFileRead", me); ms("FolderPath", pub); end_n(0, "an exception of the list");
+    ex("forbid", "SensitiveFileRead", me); ms("FolderPath", name); end_n(0, "the name and not the path");
+}
+
+/* udp_bound gives a UDP socket on a loopback port. With fixed set the program chooses the port
+ * itself, the way a server does, another one for each value of fixed; otherwise the kernel does, as for a client that binds. */
+static int udp_bound(int fam, int fixed, int *port)
+{
+    struct sockaddr_storage ss; socklen_t sl = sizeof ss;
+    for (int try = 0; try < 20; try++) {
+        int s = socket(fam, SOCK_DGRAM, 0);
+        memset(&ss, 0, sizeof ss);
+        ss.ss_family = (sa_family_t)fam;
+        unsigned short want = fixed ? (unsigned short)(20000 + (getpid() * 7 + fixed * 53 + try * 131) % 9000) : 0;
+        if (fam == AF_INET) { ((struct sockaddr_in *)&ss)->sin_addr.s_addr = htonl(INADDR_LOOPBACK); ((struct sockaddr_in *)&ss)->sin_port = htons(want); }
+        else { ((struct sockaddr_in6 *)&ss)->sin6_addr = in6addr_loopback; ((struct sockaddr_in6 *)&ss)->sin6_port = htons(want); }
+        if (s < 0) return -1;
+        sl = fam == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+        if (!bind(s, (void *)&ss, sl) && !getsockname(s, (void *)&ss, &sl)) { *port = port_of(&ss); return s; }
+        close(s);
+    }
+    return -1;
+}
+
+/* net_udp: a flow is reported once for each process and remote end in a window. Of the peers a
+ * server answers a sample is, with a mark (FromBoundPort). */
+static void net_udp(void)
+{
+    pid_t me = getpid();
+    static const int fams[] = { AF_INET, AF_INET6 };
+    for (int f = 0; f < 2; f++) {
+        const char *ip = fams[f] == AF_INET ? "127.0.0.1" : "::1";
+        int port, s = udp_bound(fams[f], 1 + f, &port), cp, any;     /* a port of its own for each family: the sample of peers is one for each port */
+        char b[8];
+        if (s < 0) { skip("ConnectionSuccess", "no UDP on this address family"); continue; }
+        ex("expect", "ListeningConnectionCreated", me); ms("LocalIP", ip); mi("LocalPort", port); ms("Protocol", "Udp"); end();
+        any = udp_bound(fams[f], 0, &cp);
+        ex("forbid", "ListeningConnectionCreated", me); mi("LocalPort", cp); end_n(0, "the kernel chose the port: a client");
+        struct sockaddr_storage to = { 0 }, from; socklen_t tl = sizeof to, fl = sizeof from;
+        getsockname(s, (void *)&to, &tl);
+        for (int i = 0; i < 3; i++) if (sendto(any, "hi", 2, 0, (void *)&to, tl) != 2) die("sendto");
+        ex("expect", "ConnectionSuccess", me); ms("RemoteIP", ip); mi("RemotePort", port); ms("Protocol", "Udp"); end_n(1, "three datagrams, one flow");
+        if (recvfrom(s, b, sizeof b, 0, (void *)&from, &fl) != 2 || sendto(s, "yo", 2, 0, (void *)&from, fl) != 2) die("answer");
+        /* A server answers from the port it chose, to a higher one. Any program can look like that, so
+         * a sample of the peers is reported, and marked. */
+        ex("expect", "ConnectionSuccess", me); mi("RemotePort", cp); ms("Protocol", "Udp"); af(); mb("FromBoundPort", 1); end_n(1, "the server's answer");
+        pid_t kid = fork();
+        if (!kid) {     /* a connected socket: the address is not an argument of the send */
+            int c = socket(fams[f], SOCK_DGRAM, 0);
+            _exit(connect(c, (void *)&to, tl) || write(c, "x", 1) != 1);
+        }
+        waitpid(kid, NULL, 0);
+        ex("expect", "ConnectionSuccess", kid); ms("RemoteIP", ip); mi("RemotePort", port); ms("Protocol", "Udp"); end_n(1, "write on a connected UDP socket");
+        close(s); close(any);
+    }
+}
+
+/* dns_ask makes a query for name with the given type. */
+static int dns_ask(unsigned char *b, const char *name, int type)
+{
+    static const unsigned char head[12] = { 0x12, 0x34, 1, 0, 0, 1 };
+    int n = 12;
+    memcpy(b, head, 12);
+    while (*name) {
+        const char *dot = strchrnul(name, '.');
+        b[n++] = (unsigned char)(dot - name);
+        memcpy(b + n, name, (size_t)(dot - name));
+        n += (int)(dot - name);
+        name = *dot ? dot + 1 : dot;
+    }
+    b[n++] = 0; b[n++] = 0; b[n++] = (unsigned char)type; b[n++] = 0; b[n++] = 1;
+    return n;
+}
+
+/* net_dns: a query to port 53 is a DnsQuery with the name, however it is sent. Nobody listens on
+ * the loopback address used here, and nobody has to. */
+static void net_dns(void)
+{
+    pid_t me = getpid();
+    unsigned char q[300];
+    char name[64];
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = htonl(0x7f0000f3) };     /* 127.0.0.243 */
+    int s = socket(AF_INET, SOCK_DGRAM, 0), c = socket(AF_INET, SOCK_DGRAM, 0), n;
+
+    snprintf(name, sizeof name, "a%d.Lab.Example", me);
+    n = dns_ask(q, name, 1);
+    if (sendto(s, q, (size_t)n, 0, (void *)&to, sizeof to) != n) { skip("DnsQuery", "cannot send to loopback"); return; }
+    snprintf(name, sizeof name, "a%d.lab.example", me);
+    ex("expect", "DnsQuery", me); ms("RemoteUrl", name); ms("RemoteIP", "127.0.0.243"); mi("RemotePort", 53); af(); ms("QueryType", "A"); end_n(1, "sendto; the name in lower case");
+    snprintf(name, sizeof name, "b%d.lab.example", me);
+    n = dns_ask(q, name, 16);
+    struct iovec io = { q, (size_t)n };
+    struct msghdr mh = { .msg_name = &to, .msg_namelen = sizeof to, .msg_iov = &io, .msg_iovlen = 1 };
+    if (sendmsg(s, &mh, 0) != n) die("sendmsg");
+    ex("expect", "DnsQuery", me); ms("RemoteUrl", name); af(); ms("QueryType", "TXT"); end_n(1, "sendmsg");
+    /* glibc sends the two queries for A and AAAA with one call */
+    unsigned char q2[300];
+    char other[64];
+    snprintf(name, sizeof name, "c%d.lab.example", me);
+    snprintf(other, sizeof other, "d%d.lab.example", me);
+    struct iovec i1 = { q, (size_t)dns_ask(q, name, 1) }, i2 = { q2, (size_t)dns_ask(q2, other, 28) };
+    struct mmsghdr mm[2] = { { .msg_hdr = { .msg_iov = &i1, .msg_iovlen = 1 } }, { .msg_hdr = { .msg_iov = &i2, .msg_iovlen = 1 } } };
+    if (connect(c, (void *)&to, sizeof to)) die("connect");
+    if (sendmmsg(c, mm, 2, 0) < 1) die("sendmmsg");
+    ex("expect", "DnsQuery", me); ms("RemoteUrl", name); end_n(1, "sendmmsg on a connected socket, as glibc does it");
+    /* The first message may already have come back as "port unreachable", which ends the second. */
+    ex("bonus", "DnsQuery", me); ms("RemoteUrl", other); end_n(1, "the second message of the same call");
+    /* A query whose name is no name: a pointer to itself. Something was sent to a name server, and
+     * a way to hide it would be one worth knowing. */
+    n = dns_ask(q, "e.lab.example", 1);
+    q[12] = 0xc0; q[13] = 12;
+    sendto(s, q, (size_t)n, 0, (void *)&to, sizeof to);
+    ex("expect", "DnsQuery", me); ms("RemoteIP", "127.0.0.243"); af(); mb("MalformedName", 1); end_n(1, "a name that cannot be read");
+    sendto(s, "not a query", 11, 0, (void *)&to, sizeof to);
+    ex("expect", "ConnectionSuccess", me); ms("RemoteIP", "127.0.0.243"); mi("RemotePort", 53); ms("Protocol", "Udp"); end_n(1, "something else that goes to port 53");
+    close(s); close(c);
+}
+
+static void kern_mount(void)
+{
+    pid_t me = getpid();
+    char *m = P("km-%d", me), *b = P("km-%d-bind", me), *h = P("km-%d-high", me), *none = P("km-%d-none", me);
+    if (mkdir(m, 0755) || mkdir(b, 0755) || mkdir(h, 0755)) die("mkdir");
+    if (mount("yetest", m, "tmpfs", MS_NOSUID | MS_NODEV, "size=1m")) { skip("FileSystemMounted", "cannot mount"); return; }
+    ex("expect", "FileSystemMounted", me); ms("FolderPath", m); af(); ms("MountSource", "yetest"); ms("FileSystemType", "tmpfs"); ms("MountFlags", "nosuid,nodev"); end();
+    mount("none", m, NULL, MS_PRIVATE, NULL);
+    if (mount(m, b, NULL, MS_BIND, NULL)) die("bind mount");
+    ex("expect", "FileSystemMounted", me); ms("FolderPath", b); af(); ms("MountSource", m); ms("MountFlags", "bind"); end();
+    /* The kernel ignores the upper half of the flags, so the event must not be led astray by it. */
+    if (sizeof(long) == 8 && !syscall(SYS_mount, m, h, NULL, MS_BIND | (unsigned long)0x77 << 32, NULL)) {
+        ex("expect", "FileSystemMounted", me); ms("FolderPath", h); af(); ms("MountSource", m); ms("MountFlags", "bind"); end_n(1, "bits the kernel does not look at");
+        umount2(h, 0);
+    }
+    ex("expect", "FileSystemMounted", me); ms("FolderPath", m); end_n(1, "a call that only sets the propagation is not a mount");
+    if (!mount("yetest", none, "tmpfs", 0, NULL)) die("ENOENT expected");
+    ex("forbid", "FileSystemMounted", me); ms("FolderPath", none); end_n(0, "the mount failed");
+    umount2(b, 0); umount2(m, MNT_DETACH);
+    ex("expect", "FileSystemUnmounted", me); ms("FolderPath", b); end();
+    ex("expect", "FileSystemUnmounted", me); ms("FolderPath", m); af(); mb("Lazy", 1); end();
+}
+
+/* kern_ns: a new UTS namespace, a host name in it (the host's own does not change), the way back
+ * into the first one, and a chroot. */
+static void kern_ns(void)
+{
+    char *root = P("kn-%d", getpid());
+    int st;
+    if (mkdir(root, 0755)) die("mkdir");
+    pid_t kid = fork();
+    if (!kid) {
+        int ns = open("/proc/self/ns/uts", O_RDONLY);
+        if (unshare(CLONE_NEWUTS)) _exit(7);
+        if (sethostname("ye-lab-name", 11) || setns(ns, CLONE_NEWUTS)) _exit(8);
+        _exit(chroot(root) ? 9 : 0);
+    }
+    waitpid(kid, &st, 0);
+    if (st) { skip("NamespaceChanged", "unshare is not allowed here"); return; }
+    ex("expect", "NamespaceChanged", kid); af(); ms("Operation", "unshare"); ms("Namespaces", "uts"); end();
+    ex("expect", "HostnameChanged", kid); af(); ms("NewHostname", "ye-lab-name"); end();
+    ex("expect", "NamespaceChanged", kid); af(); ms("Operation", "setns"); ms("Namespaces", "uts"); end();
+    ex("expect", "RootDirectoryChanged", kid); ms("FolderPath", root); af(); ms("Operation", "chroot"); end();
+}
+
+static void kern_rawsock(void)
+{
+    pid_t me = getpid();
+    int a = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP), b = socket(AF_PACKET, SOCK_RAW, htons(3)), c = socket(AF_INET, SOCK_DGRAM, 0);
+    if (a < 0) skip("RawSocketCreated", "raw sockets are not allowed here");
+    else { ex("expect", "RawSocketCreated", me); af(); ms("Family", "AF_INET"); mi("SocketProtocol", 1); end(); }
+    if (b < 0) skip("RawSocketCreated", "this kernel has no packet sockets loaded");
+    else { ex("expect", "RawSocketCreated", me); af(); ms("Family", "AF_PACKET"); mi("SocketProtocol", 3); end(); }
+    ex("forbid", "RawSocketCreated", me); af(); mi("Type", 2); end_n(0, "an ordinary UDP socket");
+    close(a); close(b); close(c);
+    /* The arguments are int: the kernel does not see the upper half of the registers. */
+    if (sizeof(long) == 8 && a >= 0 && (a = (int)syscall(SYS_socket, AF_INET | (unsigned long)5 << 32, SOCK_RAW | (unsigned long)5 << 32, IPPROTO_UDP)) >= 0) {
+        ex("expect", "RawSocketCreated", me); af(); ms("Family", "AF_INET"); mi("SocketProtocol", 17); end_n(1, "bits the kernel does not look at");
+        close(a);
+    }
+}
+
+static void kern_uring(void)
+{
+    char params[256] = { 0 };       /* struct io_uring_params, 120 bytes: all zero asks for the defaults */
+    long fd = syscall(425, 4, params);
+    if (fd < 0) { skip("IoUringCreated", "io_uring is not available"); return; }
+    close((int)fd);
+    ex("expect", "IoUringCreated", getpid()); af(); mi("Entries", 4); end();
+}
+
+static void kern_vmwrite(void)      /* writing into another process without ptrace */
+{
+    static volatile int cell;
+    int one = 1, pfd[2];
+    pid_t me = getpid();
+    if (pipe(pfd)) die("pipe");
+    pid_t kid = fork();
+    if (!kid) { char x; close(pfd[1]); while (read(pfd[0], &x, 1) > 0) { } _exit(cell); }
+    struct iovec l = { &one, sizeof one }, r = { (void *)&cell, sizeof one };
+    ssize_t n = process_vm_writev(kid, &l, 1, &r, 1, 0);
+    close(pfd[1]); close(pfd[0]);
+    waitpid(kid, NULL, 0);
+    if (n != sizeof one) { skip("ProcessMemoryWritten", "not allowed here"); return; }
+    ex("expect", "ProcessMemoryWritten", me); af(); mi("TargetPidArgument", kid); end();
+}
+
+/* kern_time sets the clock to the time it has, which is a step of some microseconds. Only on a
+ * machine that says it is there for tests. */
+static void kern_time(void)
+{
+    struct timespec ts;
+    if (!getenv("YE_ACTS_LAB")) { skip("SystemTimeChanged", "only with YE_ACTS_LAB=1: it sets the clock"); return; }
+    clock_gettime(CLOCK_REALTIME, &ts);
+    if (clock_settime(CLOCK_REALTIME, &ts)) { skip("SystemTimeChanged", "not allowed here"); return; }
+    ex("expect", "SystemTimeChanged", getpid()); af(); ms("Clock", "CLOCK_REALTIME"); end();
+}
+
+/* audit_open gives a socket to the kernel's audit system, and in enabled whether it is on: the
+ * kernel passes messages of programs on only then. */
+static int audit_open(int *enabled)
+{
+    struct { struct nlmsghdr h; char b[1024]; } m = { .h = { .nlmsg_len = NLMSG_LENGTH(0), .nlmsg_type = AUDIT_GET, .nlmsg_flags = NLM_F_REQUEST, .nlmsg_seq = 1 } };
+    struct timeval tv = { 2, 0 };
+    int s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_AUDIT);
+    *enabled = 0;
+    if (s < 0) return -1;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    if (send(s, &m, m.h.nlmsg_len, 0) < 0) { close(s); return -1; }
+    for (int i = 0; i < 4 && recv(s, &m, sizeof m, 0) > 0; i++)
+        if (m.h.nlmsg_type == AUDIT_GET) { *enabled = ((struct audit_status *)NLMSG_DATA(&m.h))->enabled != 0; break; }
+    return s;
+}
+
+static int audit_say(int s, int type, const char *text)
+{
+    struct { struct nlmsghdr h; char b[1024]; } m = { .h = { .nlmsg_type = (unsigned short)type, .nlmsg_flags = NLM_F_REQUEST, .nlmsg_seq = 2 } };
+    size_t n = strlen(text) + 1;
+    memcpy(m.b, text, n);
+    m.h.nlmsg_len = (unsigned)NLMSG_LENGTH(n);
+    return send(s, &m, m.h.nlmsg_len, 0) < 0;
+}
+
+/* logon_audit says to the audit system what sshd, sudo and useradd say there. No account is made
+ * and nobody logs on: the messages are the test. */
+static void logon_audit(void)
+{
+    pid_t me = getpid();
+    int on, s = audit_open(&on);
+    if (s < 0) { skip("LogonSuccess", "no audit system on this kernel"); return; }
+    if (!on) { skip("LogonSuccess", "auditing is off on this host (auditctl -s; audit=1): the kernel drops the messages"); close(s); return; }
+    if (audit_say(s, 1105, "op=PAM:session_open grantors=pam_unix acct=\"root\" exe=\"/usr/sbin/sshd\" hostname=192.0.2.7 addr=192.0.2.7 terminal=ssh res=success")) {
+        skip("LogonSuccess", "CAP_AUDIT_WRITE is missing"); close(s); return;
+    }
+    audit_say(s, 1100, "op=PAM:authentication grantors=? acct=\"admin\" exe=\"/usr/sbin/sshd\" hostname=203.0.113.9 addr=203.0.113.9 terminal=ssh res=failed");
+    audit_say(s, 1114, "op=add-user acct=\"yelabuser\" exe=\"/usr/sbin/useradd\" hostname=? addr=? terminal=pts/0 res=success");
+    audit_say(s, 1108, "op=PAM:chauthtok grantors=pam_unix acct=\"yelabuser\" exe=\"/usr/bin/passwd\" hostname=? addr=? terminal=pts/0 res=success");
+    ex("expect", "LogonSuccess", me); ms("AccountName", "root"); mi("AccountUid", 0); ms("RemoteIP", "192.0.2.7"); ms("InitiatingProcessFileName", "ye-acts");
+    af(); ms("Source", "audit"); ms("ClaimedExe", "/usr/sbin/sshd"); end_n(1, "the message is from this program, whatever it says");
+    ex("expect", "LogonFailed", me); ms("AccountName", "admin"); ms("RemoteIP", "203.0.113.9"); af(); ms("FailureReason", "authentication"); end();
+    ex("expect", "UserAccountCreated", me); ms("AccountName", "yelabuser"); end();
+    ex("expect", "PasswordChangeAttempt", me); ms("AccountName", "yelabuser"); end();
+    close(s);
+}
+
+/* logon_session: a login program gives its child a login uid, and the kernel gives it a session
+ * number. The kernel's audit message says that root did it: a logon. Where there is no such message
+ * the number is all there is, and no login program of the system is behind it. */
+static void logon_session(void)
+{
+    int st, on, s = audit_open(&on);
+    if (s >= 0) close(s);
+    pid_t kid = fork();
+    if (!kid) {
+        int fd = open("/proc/self/loginuid", O_WRONLY);
+        if (fd < 0 || write(fd, "65534", 5) != 5) _exit(77);
+        close(fd);
+        execl(SELF, "ye-acts", W, "id_child", "session", "0", (char *)NULL);
+        _exit(9);
+    }
+    waitpid(kid, &st, 0);
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 77) { skip("LogonSuccess", "the login uid cannot be set here (no audit support, or it is immutable)"); return; }
+    ex("expect", on ? "LogonSuccess" : "LoginUidSet", kid); mi("AccountUid", 65534); mi("LoginUid", 65534); end_n(1, "a new session number");
+}
+
+/* logon_forged: the kernel lets a process without any rights choose its login uid, as long as
+ * nobody has set one before, which is so for every service. That is not a logon. */
+static void logon_forged(void)
+{
+    int st;
+    pid_t kid = fork();
+    if (!kid) {
+        /* /proc/self belongs to root again after the change of the uid, until the process may be dumped */
+        if (setgid(65534) || setuid(65534) || prctl(PR_SET_DUMPABLE, 1)) _exit(77);
+        int fd = open("/proc/self/loginuid", O_WRONLY);
+        if (fd < 0 || write(fd, "4711", 4) != 4) _exit(77);
+        close(fd);
+        execl("/bin/true", "true", (char *)NULL);   /* the directory of the test may not be open to this uid */
+        _exit(0);
+    }
+    waitpid(kid, &st, 0);
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 77) { skip("LoginUidSet", "the login uid cannot be set here (it is set, or immutable, or there is no audit support)"); return; }
+    ex("expect", "LoginUidSet", kid); mi("AccountUid", 4711); end_n(1, "a login uid of the process's own making");
+    ex("forbid", "LogonSuccess", kid); end_n(0, "nobody logged on");
+}
+
 /* The acts by name, in the order "ye-acts --list" prints them and run.sh performs them. */
 static const struct { const char *name; void (*fn)(void); } ACTS[] = {
     { "file_create", file_create }, { "file_mount", file_mount }, { "file_names", file_names }, { "file_deep", file_deep },
@@ -1241,6 +1666,10 @@ static const struct { const char *name; void (*fn)(void); } ACTS[] = {
     { "net_uring", net_uring },
     { "kern_memfd", kern_memfd }, { "kern_ptrace", kern_ptrace }, { "kern_ptrace_ns", kern_ptrace_ns }, { "kern_bpf", kern_bpf },
     { "kern_kmod", kern_kmod },
+    { "file_modify", file_modify }, { "file_control", file_control }, { "file_chown", file_chown }, { "file_caps", file_caps },
+    { "file_sensitive", file_sensitive }, { "net_udp", net_udp }, { "net_dns", net_dns }, { "kern_mount", kern_mount }, { "kern_ns", kern_ns },
+    { "kern_rawsock", kern_rawsock }, { "kern_uring", kern_uring }, { "kern_vmwrite", kern_vmwrite }, { "kern_time", kern_time },
+    { "logon_audit", logon_audit }, { "logon_session", logon_session }, { "logon_forged", logon_forged },
 };
 
 /* main. With --list it prints the names of the acts. Otherwise the first argument is the work

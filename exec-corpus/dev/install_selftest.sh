@@ -4,9 +4,9 @@
 #   sudo ./dev/install_selftest.sh
 #
 # sensor/install.sh needs a running systemd, which a test VM may not have. This runs it in a
-# mount namespace of its own where /run/systemd/system exists, /usr/local/lib and
-# /etc/systemd/system are empty tmpfs mounts, and systemctl and journalctl are stand-ins that
-# record how they were called and answer as told. So it tests what install.sh decides and
+# mount namespace of its own where /run/systemd/system exists, /usr/local/lib, /var/log and
+# /etc/systemd/system are empty tmpfs mounts, /etc is a copy, and systemctl and journalctl are
+# stand-ins that record how they were called and answer as told. So it tests what install.sh decides and
 # says (preflight, dry run, refusal, the reading of a failed start), and nothing about systemd
 # itself: whether the unit starts under a real systemd is for a real host.
 # LAB VM ONLY: root, util-linux (unshare, setpriv). Nothing outside the namespace is changed
@@ -33,8 +33,9 @@ row() { local s=$1; shift; printf '| %s | %s | %s |\n' "$1" "$s" "${2//|//}"; [[
 
 # The stand-ins. systemctl and journalctl note how they were called (the file "calls") and
 # answer from four small files next to them: the version of systemd, the state of the service,
-# the exit code of its main process, and the text of the journal. groupadd, useradd and
-# systemd-analyze only note the call. answer sets the four files for the next run and empties
+# the exit code of its main process, and the text of the journal. systemd-analyze only notes the
+# call. groupadd and useradd note it and write the line that install.sh needs into the copy of
+# /etc; without the variable that inns sets they write nothing. answer sets the four files for the next run and empties
 # the notes.
 mkdir -p "$T/stubs" "$T/empty"
 cat > "$T/stubs/systemctl" <<'EOF'
@@ -55,15 +56,19 @@ d=$(dirname "$0")
 echo "journalctl $*" >> "$d/calls"
 cat "$d/journal"
 EOF
-for f in groupadd useradd systemd-analyze; do printf '#!/bin/sh\necho "%s $*" >> "$(dirname "$0")/calls"\n' "$f" > "$T/stubs/$f"; done
+printf '#!/bin/sh\necho "systemd-analyze $*" >> "$(dirname "$0")/calls"\n' > "$T/stubs/systemd-analyze"
+# shellcheck disable=SC2016
+{ printf '#!/bin/sh\necho "groupadd $*" >> "$(dirname "$0")/calls"\n[ -z "$YE_STAGED" ] || echo "yelloweye-logreaders:x:64990:" >> /etc/group\n' > "$T/stubs/groupadd"
+  printf '#!/bin/sh\necho "useradd $*" >> "$(dirname "$0")/calls"\n[ -z "$YE_STAGED" ] || echo "yelloweye:x:64991:64990::/nonexistent:/usr/sbin/nologin" >> /etc/passwd\n' > "$T/stubs/useradd"; }
 chmod 0755 "$T"/stubs/*
 answer() { echo "$1" > "$T/stubs/version"; echo "$2" > "$T/stubs/state"; echo "$3" > "$T/stubs/code"; echo "$4" > "$T/stubs/journal"; : > "$T/stubs/calls"; }
 
 installed() { echo "$1" | sed -n 's/^INSTALLED: *//p' | tr -d ' '; }   # what the run left in the staged directories
 # Inside the namespace: a tmpfs over /run (with the directory by which install.sh recognizes
-# systemd), over /usr/local/lib and over /etc/systemd/system; the stand-ins first in PATH;
-# then the command. After it, three lines for the checks: what was installed, the text of the
-# as-root drop-in, and owner, group and mode of the installed files.
+# systemd), over /usr/local/lib, over /var/log, over /etc with a copy of what is there, and over
+# /etc/systemd/system; the stand-ins first in PATH; then the command. After it, the lines for the
+# checks: what was installed, the drop-ins and the text of the as-root one, the configuration
+# with owner, group and mode, and the same of the installed files.
 # inns <command...>: run in the staged namespace; prints what was installed after the command
 # shellcheck disable=SC2016  # the inner shell expands these
 inns() {
@@ -71,10 +76,14 @@ inns() {
     stubs=$1; shift
     mount -t tmpfs none /run && mkdir -p /run/systemd/system || exit 97
     mount -t tmpfs none /usr/local/lib || exit 97
+    mount -t tmpfs none /var/log && mkdir /run/etc && cp -a /etc/. /run/etc/ && mount --bind /run/etc /etc || exit 97
     mount -t tmpfs none /etc/systemd/system || exit 97
+    export YE_STAGED=1
     if [ -n "${FAKELIB:-}" ]; then mount --bind "$FAKELIB" /usr/lib/systemd || exit 97; fi     # the library directory of another systemd
     PATH=$stubs:$PATH "$@"; rc=$?
     echo "INSTALLED: $(cd / && ls usr/local/lib/yelloweye 2>/dev/null | tr "\n" " ")$(ls /etc/systemd/system 2>/dev/null | tr "\n" " ")"
+    echo "DROPINS: $(ls /etc/systemd/system/yelloweyed.service.d 2>/dev/null | tr "\n" " ")"
+    echo "CONFIG: $(cd /etc/yelloweye 2>/dev/null && stat -c %n:%u:%g:%a * | tr "\n" " ")"
     echo "DROPIN: $(grep -v "^#" /etc/systemd/system/yelloweyed.service.d/10-as-root.conf 2>/dev/null | tr "\n" " ")"
     echo "OWNERS: $(stat -c %u:%g:%a /usr/local/lib/yelloweye/yelloweyed /usr/local/lib/yelloweye/ye-kern /etc/systemd/system/yelloweyed.service 2>/dev/null | tr "\n" " ")"
     exit $rc' _ "$T/stubs" "$@"
@@ -109,14 +118,21 @@ row "$([[ $rc -eq 0 && $out == *"live test: process"* && $out == *"dry run, noth
 # 3. Install and enable, the service comes up.
 answer 255 active 0 "yelloweyed: started: (stand-in)"
 out=$(inns bash "$INSTALL" --enable 2>&1); rc=$?
-row "$([[ $rc -eq 0 && $out == *"yelloweyed is running"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* ]] && grep -q 'systemctl enable yelloweyed.service' "$T/stubs/calls" && grep -q 'systemctl restart yelloweyed.service' "$T/stubs/calls" && echo PASS || echo FAIL)" \
-  "--enable, the service starts: both binaries and the unit installed, enabled, started, reported as running" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep 'is running' | cut -c1-70)"
+row "$([[ $rc -eq 0 && $out == *"yelloweyed is running"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* && $out == *"DROPINS: "$'\n'* && $out == *"CONFIG: yelloweyed.json:0:64990:640 "$'\n'* ]] && grep -q 'systemctl enable yelloweyed.service' "$T/stubs/calls" && grep -q 'systemctl restart yelloweyed.service' "$T/stubs/calls" && echo PASS || echo FAIL)" \
+  "--enable, the service starts: both binaries, the unit and the configuration (0640, for the sensor's group) installed, enabled, started, reported as running" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep CONFIG); $(echo "$out" | grep 'is running' | cut -c1-70)"
+
+# 3b. A configuration that is there stays as it is; the new default is put next to it.
+answer 255 active 0 "yelloweyed: started: (stand-in)"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'mkdir /etc/yelloweye && printf "{\"profile\": \"minimal\"}\n" > /etc/yelloweye/yelloweyed.json && chmod 0600 /etc/yelloweye/yelloweyed.json && bash "$1" --enable; rc=$?; echo "KEPT: $(cat /etc/yelloweye/yelloweyed.json)"; exit $rc' _ "$INSTALL" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *'KEPT: {"profile": "minimal"}'* && $out == *"kept /etc/yelloweye/yelloweyed.json as it is"* && $out == *"CONFIG: yelloweyed.json:0:0:600 yelloweyed.json.new:0:64990:640 "* ]] && echo PASS || echo FAIL)" \
+  "a configuration of the host's own: not touched, the default of this version is next to it" "exit $rc; $(echo "$out" | grep KEPT); $(echo "$out" | grep CONFIG)"
 
 # 4. Install and enable, the service fails with each exit code that has a meaning.
 # Each pair is an exit code and what the installer has to say about it. The stand-in systemctl
 # reports the service as failed with that code, and the stand-in journal holds a line of the
 # sensor's that the installer has to show.
-for pair in "10:capabilities did not reach" "11:no BTF" "12:lacks something the sensor cannot do without" "13:verifier rejected" "64:mistake in the ExecStart" "2:the sensor crashed"; do
+for pair in "10:capabilities did not reach" "11:no BTF" "12:lacks something the sensor cannot do without" "13:verifier rejected" "64:a mistake in /etc/yelloweye/yelloweyed.json or in the ExecStart" "2:the sensor crashed"; do
   code=${pair%%:*}; want=${pair#*:}
   answer 255 failed "$code" "yelloweyed: ye-kern could not start (exit $code): (stand-in)"
   out=$(inns bash "$INSTALL" --enable 2>&1); rc=$?
@@ -135,19 +151,25 @@ done
 mkdir -p "$T/lib-old" "$T/lib-rebuilt"
 printf 'cap_audit_read\0cap_sys_admin\0' > "$T/lib-old/libsystemd-shared-245.so"
 printf 'cap_audit_read\0cap_bpf\0cap_perfmon\0cap_sys_admin\0' > "$T/lib-rebuilt/libsystemd-shared-245.so"
-WANT_DROPIN="[Service] User=root SecureBits= AmbientCapabilities= CapabilityBoundingSet= CapabilityBoundingSet=CAP_SYS_ADMIN "
+WANT_DROPIN="[Service] User=root SecureBits= AmbientCapabilities= CapabilityBoundingSet= CapabilityBoundingSet=CAP_SYS_ADMIN CAP_AUDIT_READ "
 answer 245 active 0 "yelloweyed: started: (stand-in)"
 out=$(FAKELIB=$T/lib-old inns bash "$INSTALL" --dry-run 2>&1); rc=$?
-row "$([[ $rc -eq 0 && $out == *"systemd 245 cannot give an account CAP_BPF and CAP_PERFMON"* && $out == *"start as root with CAP_SYS_ADMIN"* && $out == *"10-as-root.conf (the service as root)"* && $out == *"ignores the unit settings it does not know"* && -z $(installed "$out") ]] && echo PASS || echo FAIL)" \
+row "$([[ $rc -eq 0 && $out == *"systemd 245 cannot give an account CAP_BPF and CAP_PERFMON"* && $out == *"start as root with CAP_SYS_ADMIN and CAP_AUDIT_READ"* && $out == *"10-as-root.conf (the service as root)"* && $out == *"ignores the unit settings it does not know"* && -z $(installed "$out") ]] && echo PASS || echo FAIL)" \
   "systemd 245 that does not know the two capabilities, --dry-run: says that the service will run as root and why, installs nothing" "exit $rc; $(echo "$out" | grep -m1 'cannot give' | cut -c1-140)"
 answer 245 active 0 "yelloweyed: started: (stand-in)"
 out=$(FAKELIB=$T/lib-old inns bash "$INSTALL" --enable 2>&1); rc=$?
 row "$([[ $rc -eq 0 && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service yelloweyed.service.d"* && $out == *"DROPIN: $WANT_DROPIN"* && $out == *"yelloweyed is running"* ]] && echo PASS || echo FAIL)" \
-  "the same, --enable: the drop-in is installed (root, CAP_SYS_ADMIN as the only capability, ambient set and secure bits cleared)" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep DROPIN)"
+  "the same, --enable: the drop-in is installed (root, CAP_SYS_ADMIN and CAP_AUDIT_READ as the only capabilities, ambient set and secure bits cleared)" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep DROPIN)"
 answer 245 active 0 "yelloweyed: started: (stand-in)"
 out=$(FAKELIB=$T/lib-rebuilt inns bash "$INSTALL" --enable 2>&1); rc=$?
 row "$([[ $rc -eq 0 && $out != *"cannot give an account"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service "* && $out != *"yelloweyed.service.d"* && $out == *"ignores the unit settings it does not know"* ]] && echo PASS || echo FAIL)" \
   "systemd 245 whose library knows the two (rebuilt with newer headers): the account yelloweye as usual, and the note on ignored settings" "exit $rc; $(echo "$out" | grep INSTALLED); $(echo "$out" | grep -c 'cannot give') line(s) about capabilities"
+# systemd 219 (RHEL 7): it does not know the names in SystemCallFilter=, ProtectSystem=strict or
+# LogsDirectory=, and does without them.
+answer 219 active 0 "yelloweyed: started: (stand-in)"
+out=$(FAKELIB=$T/lib-old inns bash -c 'bash "$1" --enable; rc=$?; echo "LOG: $(stat -c %u:%g:%a /var/log/yelloweye)"; exit $rc' _ "$INSTALL" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"DROPINS: 05-old-systemd.conf 10-as-root.conf "* && $out == *"LOG: 0:64990:750"* ]] && echo PASS || echo FAIL)" \
+  "systemd 219: the drop-in for old versions is installed as well, and the installer makes the log directory" "exit $rc; $(echo "$out" | grep DROPINS); $(echo "$out" | grep LOG:)"
 answer 255 active 0 x
 out=$(inns bash "$INSTALL" --enable 2>&1); rc=$?
 row "$([[ $rc -eq 0 && $out != *"cannot give an account"* && $out != *"ignores the unit settings"* && $out != *"yelloweyed.service.d"* ]] && echo PASS || echo FAIL)" "systemd 255: no drop-in and no note" "exit $rc; $(echo "$out" | grep INSTALLED)"
@@ -158,33 +180,47 @@ row "$([[ $rc -eq 0 && $out == *"note: --as-root was given"* && $out == *"FIRST:
   "--as-root on a current systemd installs the drop-in; installing again without it removes the drop-in and says so; --uninstall leaves neither" \
   "exit $rc; $(echo "$out" | grep -E '^(FIRST|SECOND|THIRD):' | tr '\n' ' '); $(echo "$out" | grep -c 'removed .*10-as-root') removal line"
 
-# 6. A kernel the sensor cannot run on (no BTF, staged): nothing is installed unless forced.
+# 6. A kernel without BTF, staged: the installer sets the sensor up without BPF, and says so.
 answer 255 active 0 x
 # shellcheck disable=SC2016
 nobtf=(unshare -m bash -c 'mount --bind "$1" /sys/kernel/btf || exit 97; shift; exec "$@"' _ "$T/empty")
 if "${nobtf[@]}" true 2>/dev/null; then
   out=$("${nobtf[@]}" bash -c "$(declare -f inns); T='$T'; inns bash '$INSTALL' --enable" 2>&1); rc=$?   # the staged namespace inside the one without BTF
-  row "$([[ $rc -eq 1 && $out == *"FAIL  kernel BTF"* && $out == *"Nothing was installed"* && -z $(installed "$out") ]] && ! grep -q 'enable' "$T/stubs/calls" && echo PASS || echo FAIL)" \
-    "the check finds a reason the sensor cannot run: nothing is installed, and it says why" "exit $rc; $(echo "$out" | grep 'Nothing was installed' | cut -c1-110); $(echo "$out" | grep INSTALLED)"
-  answer 255 failed 11 "yelloweyed: ye-kern could not start (exit 11): (stand-in)"
-  out=$("${nobtf[@]}" bash -c "$(declare -f inns); T='$T'; inns bash '$INSTALL' --enable --force" 2>&1); rc=$?
-  row "$([[ $out == *"installing anyway because of --force"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* ]] && echo PASS || echo FAIL)" \
-    "--force installs anyway, and the failed start is reported" "exit $rc; $(echo "$out" | grep INSTALLED)"
+  row "$([[ $rc -eq 0 && $out == *"cannot run the BPF programs. The sensor will report processes and logons only"* && $out == *"DROPINS: 20-fallback.conf "$'\n'* && $out == *"live test: process"* ]] && echo PASS || echo FAIL)" \
+    "a kernel without BTF: the drop-in for the fallback is installed, and the installer says what will be missing" "exit $rc; $(echo "$out" | grep DROPINS); $(echo "$out" | grep -m1 'cannot run the BPF' | cut -c1-120)"
 else
-  row SKIPPED "the check finds a reason the sensor cannot run" "cannot hide /sys/kernel/btf in a private mount namespace here"
+  row SKIPPED "a kernel without BTF" "cannot hide /sys/kernel/btf in a private mount namespace here"
 fi
+
+# 6b. A host the sensor cannot run on: a stand-in for ye-kern whose programs the verifier refuses.
+# Nothing is installed unless forced.
+KITFILES=("$KIT"/sensor/install.sh "$KIT"/sensor/yelloweyed*.service "$KIT"/sensor/yelloweyed*.conf "$KIT"/sensor/yelloweyed*.json)
+BINS=$KIT/sensor/bin; [[ $(uname -m) != aarch64 ]] || BINS=$KIT/sensor/bin/aarch64
+SUB=bin; [[ $(uname -m) != aarch64 ]] || SUB=bin/aarch64
+CK=$T/cannot
+mkdir -p "$CK/$SUB"
+cp "${KITFILES[@]}" "$CK/" && cp "$BINS/yelloweyed" "$CK/$SUB/"
+printf '#!/bin/sh\necho "ye-kern: the verifier rejected ye_exec (stand-in)" >&2\nexit 13\n' > "$CK/$SUB/ye-kern"; chmod 0755 "$CK/$SUB/ye-kern"
+answer 255 active 0 x
+out=$(inns bash "$CK/install.sh" --enable 2>&1); rc=$?
+row "$([[ $rc -eq 1 && $out == *"FAIL "* && $out == *"Nothing was installed"* && -z $(installed "$out") ]] && ! grep -q 'enable' "$T/stubs/calls" && echo PASS || echo FAIL)" \
+  "the check finds a reason the sensor cannot run: nothing is installed, and it says why" "exit $rc; $(echo "$out" | grep -m1 'FAIL ' | cut -c1-90); $(echo "$out" | grep 'Nothing was installed' | cut -c1-110); $(echo "$out" | grep INSTALLED)"
+answer 255 failed 13 "yelloweyed: ye-kern could not start (exit 13): (stand-in)"
+out=$(inns bash "$CK/install.sh" --enable --force 2>&1); rc=$?
+row "$([[ $rc -eq 1 && $out == *"installing anyway because of --force"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* && $out == *"exit code 13"* ]] && echo PASS || echo FAIL)" \
+  "--force installs anyway, and the failed start is reported" "exit $rc; $(echo "$out" | grep INSTALLED)"
 
 # 7. A kit another account unpacked: the usual way one arrives (tar as a user, then sudo). The
 # check must not refuse it, installer and doctor must say whose files these are, and what gets
 # installed is root's. The copy lies in $T, which nobody but root can reach.
 UK=$T/userkit
-mkdir -m 0755 "$UK" "$UK/bin"
-cp "$KIT/sensor/install.sh" "$KIT/sensor/yelloweyed.service" "$UK/" && cp "$KIT/sensor/bin/yelloweyed" "$KIT/sensor/bin/ye-kern" "$KIT/sensor/bin/SHA256SUMS" "$UK/bin/"
-chown 65534:65534 "$UK" "$UK/bin" "$UK/install.sh" "$UK/yelloweyed.service" "$UK/bin/yelloweyed" "$UK/bin/ye-kern" "$UK/bin/SHA256SUMS"
-if [[ $(stat -c %u "$UK/bin/yelloweyed" "$UK/bin/ye-kern" 2>/dev/null | tr '\n' ' ') == "65534 65534 " ]]; then
+mkdir -m 0755 -p "$UK/$SUB"
+cp "${KITFILES[@]}" "$UK/" && cp "$BINS/yelloweyed" "$BINS/ye-kern" "$BINS/SHA256SUMS" "$UK/$SUB/"
+chown -R 65534:65534 "$UK"
+if [[ $(stat -c %u "$UK/$SUB/yelloweyed" "$UK/$SUB/ye-kern" 2>/dev/null | tr '\n' ' ') == "65534 65534 " ]]; then
   answer 255 active 0 "yelloweyed: started: (stand-in)"
   out=$(inns bash "$UK/install.sh" --dry-run 2>&1); rc=$?
-  row "$([[ $rc -eq 0 && $out == *"bin/ye-kern is not owned by root"* && $out == *"loader owner"*"uid 65534"* && $out == *"live test: process"* && $out == *"dry run, nothing was changed"* && -z $(installed "$out") ]] && echo PASS || echo FAIL)" \
+  row "$([[ $rc -eq 0 && $out == *"$SUB/ye-kern is not owned by root"* && $out == *"loader owner"*"uid 65534"* && $out == *"live test: process"* && $out == *"dry run, nothing was changed"* && -z $(installed "$out") ]] && echo PASS || echo FAIL)" \
     "a kit another account unpacked, --dry-run: not refused; installer and doctor both say whose files these are" \
     "exit $rc; $(echo "$out" | grep -m1 'ye-kern is not owned by root' | cut -c1-70); $(echo "$out" | grep -m1 'loader owner' | sed 's/^install: *//' | cut -c1-80); $(echo "$out" | grep -m1 -E 'Nothing was installed|dry run' | cut -c1-60)"
   answer 255 active 0 "yelloweyed: started: (stand-in)"

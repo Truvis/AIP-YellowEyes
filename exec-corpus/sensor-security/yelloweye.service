@@ -1,9 +1,8 @@
 # yelloweye.service: hardened unit for an eBPF telemetry sensor (template; adjust paths).
 # Not the unit the kit installs: that one is sensor/yelloweyed.service. This file is the design
 # that part 4 of run.sh scores next to yelloweye-naive.service, with
-# systemd-analyze security --offline=yes yelloweye.service. The installed unit has moved on
-# since this was written: it answers a filtered system call with ENOSYS, does not allow
-# perf_event_open, and has LimitCORE=0. Those changes were not carried back to this template.
+# systemd-analyze security --offline=yes yelloweye.service. Its [Service] settings that restrict
+# something are those of the installed unit; the reasons are explained there.
 # Assumes the loader attaches with tp_btf/raw_tp/LSM programs (no tracefs) and does its startup
 # process snapshot with a BPF task iterator (no /proc/<pid> reads of other users' processes).
 [Unit]
@@ -35,14 +34,16 @@ StateDirectoryMode=0700
 # Privilege: exactly what loading and attaching tracing/LSM programs needs (Linux 5.8+).
 # CAP_BPF + CAP_PERFMON can still read all kernel memory through BPF, so treat the
 # account as highly privileged; what this removes is write and control power.
-AmbientCapabilities=CAP_BPF CAP_PERFMON
-CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_AUDIT_READ
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_AUDIT_READ
 NoNewPrivileges=yes
-# This sets the lock bit only: it freezes the noroot flag in the state it has, which is off,
-# because noroot itself is not listed (systemd.exec(5), capabilities(7)).
-SecureBits=noroot-locked
+# The flag and its lock: with the lock alone the flag would be frozen in the position "off"
+# (systemd.exec(5), capabilities(7)).
+SecureBits=noroot noroot-locked
 # Kernels before 5.11 charge BPF maps to RLIMIT_MEMLOCK; systemd raises it before dropping root.
 LimitMEMLOCK=infinity
+# No core files: they would hold command lines of other accounts' processes.
+LimitCORE=0
 # Filesystem: read-only OS, no home directories, private /tmp and /dev.
 ProtectSystem=strict
 ProtectHome=yes
@@ -60,12 +61,12 @@ ProtectProc=default
 # Kernel-facing surface: bpf and perf_event_open are outside @system-service (they live in
 # @privileged and @debug), so they are added explicitly. Nothing else from those sets.
 SystemCallFilter=@system-service bpf perf_event_open
-SystemCallErrorNumber=EPERM
+SystemCallErrorNumber=ENOSYS
 SystemCallArchitectures=native
-# AF_UNIX only: sd_notify and the journal. No sockets of any network family, no netlink.
-RestrictAddressFamilies=AF_UNIX
+# AF_UNIX for sd_notify and the journal, AF_NETLINK for the kernel's audit messages, which are
+# sent in the host's network namespace only (so no PrivateNetwork=). No IPv4 or IPv6 sockets.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 IPAddressDeny=any
-PrivateNetwork=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
