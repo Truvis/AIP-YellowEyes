@@ -314,9 +314,14 @@ def test(name, o, key, port, sha):
             e = has(ev, "LogonSuccess", LogonType="RemoteInteractive", AccountName="lab")
             row("logon over ssh, from the session number: the account, without an address", e and not e.get("RemoteIP"), e and f"{e['AccountName']}, {e['_a']}")
         else:
-            e = has(ev, "LogonSuccess", LogonType="RemoteInteractive", AccountName="lab", RemoteIP=HOST)
+            # An sshd with "UseDNS yes" (Amazon Linux 2) reports the name, and with it the address this name
+            # resolves to: here the gateway's IPv6 one. The sensor's own event about the connection has the real one.
+            named = has(ev, "InboundConnectionAccepted", RemoteIP=HOST) and next((x for x in ev if x["ActionType"] == "LogonSuccess" and x["_a"].get("RemoteDeviceName") == "_gateway"), None)
+            info["sshd_names"] = bool(named)
+            real = {} if named else {"RemoteIP": HOST}
+            e = has(ev, "LogonSuccess", LogonType="RemoteInteractive", AccountName="lab", **real)
             row("logon over ssh, with the account and the address", e, e and f"{e['AccountName']} from {e['RemoteIP']}, {e['_a']}")
-            e = has(ev, "LogonFailed", AccountName="lab", RemoteIP=HOST)
+            e = has(ev, "LogonFailed", AccountName="lab", **real)
             row("a wrong password over ssh", e, e and f"{e['AccountName']} from {e['RemoteIP']}, {e['_a']}")
         beats = [e for e in ev if e["ActionType"] == "SensorHeartbeat"]
         last = beats[-1]["_a"] if beats else {}

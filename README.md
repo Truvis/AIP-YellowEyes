@@ -746,7 +746,7 @@ The profile column says from which profile on a type is on: **m**inimal, **b**al
 | `IoUringCreated` | b | A process that can do file work the syscall hooks do not see | `Entries` |
 | `SystemTimeChanged`, `HostnameChanged` | m | Steps of the clock, not its fine adjustment by NTP | `Clock`, `NewHostname` |
 | **logon** | | | |
-| `LogonSuccess` | m | A session was opened. `LogonType`: `RemoteInteractive`, `Interactive`, `Batch`, `Service`, `Network`, `Elevation` (sudo, su) or `Other` | `Source` (`audit`, `audit_login` or `session_id`), `Terminal`, `RemoteDeviceName`, `PamModules`, `ClaimedExe` |
+| `LogonSuccess` | m | A session was opened. `LogonType`: `RemoteInteractive`, `Interactive`, `Batch`, `Service`, `Network`, `Elevation` (sudo, su) or `Other`. Where `RemoteDeviceName` is set, `RemoteIP` is what that name resolves to ([known gaps](#known-gaps)) | `Source` (`audit`, `audit_login` or `session_id`), `Terminal`, `RemoteDeviceName`, `PamModules`, `ClaimedExe` |
 | `LogonFailed` | m | One for each refusal by PAM, one for each connection on which only sshd refused | `FailureReason`, `Attempts`, `Command` (what sudo did not allow), and as above |
 | `LoginUidSet` | m | A process without root gave itself a login id. That is not a logon, and no login program does it | `Source` |
 | `LogonSessionEnded` | v | | |
@@ -1000,6 +1000,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 **What a process can do without the sensor seeing it**
 
 - **File work through io_uring.** A file opened, created, changed or deleted through io_uring never passes the system call hooks. `IoUringCreated` says which processes have a ring. Few server programs use one, so a rule on it is practical.
+- **The address of an ssh logon where sshd looks names up.** With `UseDNS yes` in `sshd_config` (Amazon Linux 2 ships it so), sshd hands on the name of the client, and the audit record then has the address this name resolves to. Whoever runs the DNS of that name can add addresses to it. `RemoteDeviceName` is set on such events; `InboundConnectionAccepted` from sshd has the address of the connection itself. `UseDNS no` puts it into the logon as well.
 - **DNS other than UDP port 53.** DNS over TCP, TLS and HTTPS shows up as a connection, without the name.
 - **`mount_setattr`, and namespaces made by `clone`.** `NamespaceChanged` covers `unshare` and `setns`. A container runtime's `clone(CLONE_NEW...)` shows as `UserNamespace` on later events where a user namespace was made, and not otherwise.
 
@@ -1021,7 +1022,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 
 - **Logons on kernels that cannot run BPF programs need auditing enabled** (`auditctl -s`: `enabled 1`) and Linux 3.16 or later. Without them `LogonSuccess` is taken from new session numbers and has no address, and `LogonFailed` and account changes do not arrive. Every other kernel reports them whether auditing is on or not.
 - **AppArmor and SELinux are not asked** whether a program may send messages about logons. One of root's that they forbid it to is reported all the same, where the kernel would refuse the message. Without root's right to it (`CAP_AUDIT_WRITE` on the host) nothing is taken from anybody.
-- **An account tool that reports to nobody** is not seen as one. `chpasswd` on RHEL and its relatives is built without PAM and sends no message; that `/etc/shadow` was changed shows as a file event.
+- **An account tool that reports to nobody** is not seen as one. `chpasswd` on RHEL 7 to 9, their relatives and Amazon Linux 2 is built without PAM and sends no message; that `/etc/shadow` was changed shows as a file event.
 - **Kernels that cannot run BPF programs** (RHEL 7, Debian 10, Ubuntu 20.04 before 5.11, SLES 15 SP3 and older) give process, credential and logon events only, read from `/proc` a moment after the fact: a program that ends at once can have no command line, and one that is replaced by another at once (`timeout`, `env`) shows the second one twice.
 - **Fully preemptible kernels from 7.0 on** (Arch's default, for one) can skip a program while it is preempted. The programs that run often have a second copy that covers for it. The two rare ones have none (`ye_kmod` for module loads, `ye_audit` for the messages about logons): there it takes two of the same within microseconds on one CPU. `RecursionMissesAtMost` in the heartbeat is the most that can have been missed.
 

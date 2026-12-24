@@ -34,7 +34,7 @@ What it found, all of it invisible in a lab that brings its own user space:
 | 10 | Medium | A sensor with a fault could not be updated by the line that would have put it right: the check before the installation sent its live test through the old sensor | over a service that runs, the check loads every program and leaves the live test out | v6 |
 | 11 | Medium | `mount` of Debian 13 uses the newer interface of the kernel, and its events had the place and neither source nor type | both are read from the mount itself | v10 |
 
-**A note on RHEL's `chpasswd`.** It sends no message, because it is built without PAM there [VERIFIED: lab, `chpasswd_pam`]. The change of `/etc/shadow` is a file event; `PasswordChangeAttempt` comes from `passwd`.
+**A note on RHEL's `chpasswd`.** Up to RHEL 9 it sends no message, because it is built without PAM there; AlmaLinux 10's is built with it [VERIFIED: lab, `chpasswd_pam`]. The change of `/etc/shadow` is a file event; `PasswordChangeAttempt` comes from `passwd`.
 
 ## 2. What else the tests of the settings found
 

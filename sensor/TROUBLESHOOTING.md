@@ -234,7 +234,7 @@ sudo auditctl -s | head -n 1        # "enabled 1" is what it takes there; "enabl
 
 auditd turns auditing on, and so does systemd's journal where `Audit=yes` holds (`/etc/systemd/journald.conf`). `audit=1` on the kernel command line does it for good. Without it `LogonSuccess` comes from new session numbers (`Source` `session_id`), without an address and a few seconds later, and there are no failed logons and no account changes. Before Linux 3.16 (RHEL and CentOS 7) that is so with auditing on as well: the kernel gives the messages to auditd alone, and `ProgramsMissing` has `audit`. The heartbeat lists these event types in `ActionsNeedAuditing`, because the sensor has no right to ask the kernel whether auditing is on; the doctor, as root, does ask. The kernel passes messages on in the host's own network and user namespace only: a sensor in a container needs `--net=host` for them. auditd and the sensor do not disturb each other; the sensor reads a copy. Whenever `ProgramsMissing` has `audit`, the reason is in the journal.
 
-One tool says nothing to anybody: `chpasswd` of RHEL and its relatives, which is built without PAM there. `passwd`, `passwd --stdin`, `usermod -p` and `useradd` report themselves.
+One tool says nothing to anybody: `chpasswd` of RHEL 7 to 9, their relatives and Amazon Linux 2, which is built without PAM there. `passwd`, `passwd --stdin`, `usermod -p` and `useradd` report themselves.
 
 ### An event type I expected is not there
 
