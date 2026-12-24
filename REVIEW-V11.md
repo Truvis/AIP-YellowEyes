@@ -104,7 +104,7 @@ Making the new tests harder found two more in `run.sh`. A Vector that logs witho
 
 | Test | Result |
 |---|---|
-| The one line on 23 cloud images of 21 distribution releases | 817 checks, 0 wrong, five of the images in a second run |
+| The one line on 23 cloud images of 21 distribution releases | 817 checks, 0 wrong at the end. Eight images ran again after the first round: three for a gap in the documents (AppArmor), five for faults of the lab itself |
 | 35 distribution kernels, the telemetry acceptance test in each, with auditing on and off | no failure |
 | Every combination of settings | 9,486 configurations and 104 mistakes checked; 66 live runs in the sandbox and 66 on Ubuntu 24.04's kernel: 0 wrong |
 | Every destination of the shipper, an outage, a kill and refused credentials in each | 54 of 54, four of them in a second run |
