@@ -8,9 +8,9 @@ Tags: [VERIFIED: source], [INFERENCE: basis], [ASSUMPTION: basis], [SPECULATION]
 
 ## Bottom line
 
-1. **One line installs it**, on @@DISTRO-N@@ images of distributions as their publishers ship them, from CentOS 7 to Arch, with their own systemd, sshd, PAM, SELinux and AppArmor (section 1) [VERIFIED: lab, `distributions.md`]. v10 had met the distributions' kernels only.
+1. **One line installs it**, on 23 images of distributions as their publishers ship them, from CentOS 7 to Arch, with their own systemd, sshd, PAM, SELinux and AppArmor (section 1) [VERIFIED: lab, `distributions.md`]. v10 had met the distributions' kernels only.
 2. **That found the most important defect of v10**: failed logons and changes of accounts did not arrive on a stock Debian or Ubuntu, because auditing is switched off there and the kernel then passes no message on. The sensor now reads them where they enter the kernel, and it does not matter whether auditing is on. And on RHEL 8 with SELinux enforcing, v10 could be installed and not started (section 1) [VERIFIED: lab].
-3. **The events go to 15 kinds of destination** with a shipper of its own, and nothing is lost when a destination is down, refuses the credentials, or the shipper is killed. No destination was a vendor's cloud: four ran against the real server, two against one that speaks the protocol, nine against a stand-in (section 3) [VERIFIED: lab, `shipping.md`].
+3. **The events go to 15 kinds of destination** with a shipper of its own, and nothing is lost when a destination is down, refuses the credentials, or the shipper is killed. No destination was a vendor's cloud: four ran against the real server, two against one that speaks the protocol, eight against a stand-in, and one is a directory (section 3) [VERIFIED: lab, `shipping.md`].
 4. **9,486 combinations of settings were checked, and every pair of 25 settings ran live** (section 4) [VERIFIED: lab, `config-matrix.md`]. Six settings did something other than they said.
 5. **The documentation is run, not only written.** A test takes the configurations, commands, links and options out of the documents and tries them (section 5).
 
@@ -33,6 +33,8 @@ What it found, all of it invisible in a lab that brings its own user space:
 | 9 | High | RHEL 8.10 has a systemd now that can give an account `CAP_BPF`, so the installer chose the account; but a kernel before 5.8 gives kprobes to root only, and `FileCreated` was missing (the heartbeat said so) | the installer looks at the kernel as well, and starts the service as root there | v4 |
 | 10 | Medium | A sensor with a fault could not be updated by the line that would have put it right: the check before the installation sent its live test through the old sensor | over a service that runs, the check loads every program and leaves the live test out | v6 |
 | 11 | Medium | `mount` of Debian 13 uses the newer interface of the kernel, and its events had the place and neither source nor type | both are read from the mount itself | v10 |
+| 12 | Medium | The documented way into rsyslog, a socket of its own, delivered nothing on Ubuntu 24.04 and later: the AppArmor profile of rsyslog there does not let it make the socket | the documents have the two lines that allow it, and the lab runs them | v9 |
+| 13 | Low, documented | Where sshd looks names up (`UseDNS yes`, as Amazon Linux 2 ships it), the `RemoteIP` of a logon is what the client's name resolves to, which is up to whoever runs that DNS | nothing in the sensor: the audit message has no other. The documents say how to recognise it and where the real address is | v10 |
 
 **A note on RHEL's `chpasswd`.** Up to RHEL 9 it sends no message, because it is built without PAM there; AlmaLinux 10's is built with it [VERIFIED: lab, `chpasswd_pam`]. The change of `/etc/shadow` is a file event; `PasswordChangeAttempt` comes from `passwd`.
 
@@ -75,7 +77,7 @@ The sensor has no network, by design, so something else reads its files. For Sen
 
 ## 5. The documentation
 
-`exec-corpus/dev/docs_check.py` reads the documents and tries what they show: @@DOCS-CHECK@@. The recipes in `README.md` have a test of their own (`TestRecipes`): each leaves out what its text says and nothing next to it. The commands of "Without systemd" and "Containers" are run in containers of Debian and Alpine by `exec-corpus/telemetry/docker.py`, and the SQL files by `exec-corpus/shipping/consumers.py`.
+`exec-corpus/dev/docs_check.py` reads the documents and tries what they show: 600 checks (315 links, 149 options, 71 shell blocks, 35 shipper settings, 12 configurations, 18 documents for leftovers): 0 wrong. The recipes in `README.md` have a test of their own (`TestRecipes`): each leaves out what its text says and nothing next to it. The commands of "Without systemd" and "Containers" are run in containers of Debian and Alpine by `exec-corpus/telemetry/docker.py`, and the SQL files by `exec-corpus/shipping/consumers.py`.
 
 On its first run it found two of the recipes wrong, both written that day.
 
@@ -102,7 +104,20 @@ Making the new tests harder found two more in `run.sh`. A Vector that logs witho
 
 | Test | Result |
 |---|---|
-@@TESTS@@
+| The one line on 23 cloud images of 21 distribution releases | 817 checks, 0 wrong, five of the images in a second run |
+| 35 distribution kernels, the telemetry acceptance test in each, with auditing on and off | no failure |
+| Every combination of settings | 9,486 configurations and 104 mistakes checked; 66 live runs in the sandbox and 66 on Ubuntu 24.04's kernel: 0 wrong |
+| Every destination of the shipper, an outage, a kill and refused credentials in each | 54 of 54, four of them in a second run |
+| Events that a destination refuses; `run.sh` by itself | 14 of 14, two of them in a second run; 14 of 14 |
+| The kit's files for other agents; the SQL for buckets; containers | 8 of 8; 11 of 11; 12 of 12 |
+| The installer and the shipper under systemd 255; the installer by itself | 37 of 37; 37 of 37 |
+| Telemetry acceptance on the sandbox host, three configurations | 4,248 expectations each, 0 failures |
+| Loss accounting; syslog outages; rsyslog; health queries | 27 of 27; 53 of 53; 50 of 50; 59 checks, 0 fail |
+| Diagnostics; hardening; lifecycle; the unit under systemd 255 | 68 of 68; 17 of 17; 5 of 5; 46 of 46 |
+| Unit tests of the daemon, also with the race detector | 112 test functions, all pass |
+| Planted bugs | 192 of 192 (daemon), 17 of 17 (`run.sh`), 36 of 36 (health queries) |
+| Fuzzing, 12 targets | no failure in 4.5 million executions |
+| Attacks on the kit's own tooling by a local account; the Sentinel side, offline | 30 of 30; 30 of 30 |
 
 Output and conditions: [`exec-corpus/results/v11/README.md`](exec-corpus/results/v11/README.md), which also lists what was not run again.
 

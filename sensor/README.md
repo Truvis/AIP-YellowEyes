@@ -180,8 +180,8 @@ Files are the output that must not lose events. Syslog is the convenient one, an
 | What | Command | Result in the sandbox |
 |---|---|---|
 | Unit tests | `cd daemon && go test .` | 101 tests pass, also with `-race` |
-| Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 170 of 170 caught |
-| Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 2.5 million executions, 20 s for each target |
+| Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 192 of 192 caught |
+| Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 4.5 million executions, 20 s for each target |
 | Loader decisions | `./bin/ye-kern --self-test` | 4,185 of 4,185: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
 | Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 27 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
 | System call numbers | `python3 -I ../exec-corpus/dev/syscall_tables.py KERNEL_SOURCE` | 193 rows in three tables, no difference from the kernel's own files |
@@ -190,7 +190,7 @@ Files are the output that must not lose events. Syslog is the convenient one, an
 | Diagnostics and fallbacks | `sudo ../exec-corpus/sensor-security/sensor-diagnostics.sh` | 68 of 68: every start failure, every forced fallback, a closed and a stalled log, every signal, the doctor in each situation, a kit unpacked by another account, a PID namespace of its own, system-call filters that answer for the kernel |
 | Planted bugs, loader and diagnostics | `sudo python3 -I ../exec-corpus/dev/diagnostics_mutations.py` | 12 of 12 tried, of 63 |
 | Installer logic | `sudo ../exec-corpus/dev/install_selftest.sh` | 24 of 24, against a stand-in `systemctl` and stand-ins for older systemd |
-| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,246 expectations, 0 failures, in three configurations: as installed, as a non-root account, with `--verify-entry` |
+| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,248 expectations, 0 failures, in three configurations: as installed, as a non-root account, with `--verify-entry` |
 | Loss accounting | `sudo ../exec-corpus/telemetry/stress.sh` | 27 of 27 |
 | Syslog outages | `sudo ../exec-corpus/telemetry/outage.sh` | 53 of 53: the files stay complete whatever the receiver does |
 | Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 59 checks: 56 pass, 0 fail, 2 blind by design, 1 informational |

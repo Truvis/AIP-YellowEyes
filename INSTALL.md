@@ -39,7 +39,31 @@ curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh |
 
 Each of these was started from its publisher's own cloud image, and the line above was run in it (the results are in [`exec-corpus/results/v11/distributions.md`](exec-corpus/results/v11/distributions.md)).
 
-@@DISTROS@@
+| Distribution | Kernel | systemd | What is reported | The service starts as | Security module |
+|---|---|---|---|---|---|
+| Ubuntu 18.04.6 | 4.15 | 237 | programs, credentials, logons; failed logons and accounts with `audit=1` | root, gives it up | AppArmor |
+| Ubuntu 20.04.6 | 5.4 | 245 | programs, credentials, logons; failed logons and accounts with `audit=1` | its own account | AppArmor |
+| Ubuntu 22.04.5 | 5.15 | 249 | every event type | its own account | AppArmor |
+| Ubuntu 24.04.5 | 6.8 | 255 | every event type | its own account | AppArmor |
+| Ubuntu 26.04.1 | 7.0 | 259 | every event type | its own account | AppArmor |
+| Ubuntu 24.04.5 (arm64) | 6.8 | 255 | every event type | its own account | AppArmor |
+| Debian 10 | 4.19 | 241 | programs, credentials, logons; failed logons and accounts with `audit=1` | root, gives it up | AppArmor |
+| Debian 11 | 5.10 | 247 | every event type | its own account | AppArmor |
+| Debian 12 | 6.1 | 252 | every event type | its own account | AppArmor |
+| Debian 13 | 6.12 | 257 | every event type | its own account | AppArmor |
+| Debian 12 (arm64) | 6.1 | 252 | every event type | root, gives it up | AppArmor |
+| AlmaLinux 8.10 | 4.18 | 239 | every event type | root, gives it up | SELinux, enforcing |
+| AlmaLinux 9.9 | 5.14 | 252 | every event type | its own account | SELinux, enforcing |
+| AlmaLinux 10.3 | 6.12 | 257 | every event type | its own account | SELinux, enforcing |
+| Rocky Linux 9.9 | 5.14 | 252 | every event type | its own account | SELinux, enforcing |
+| Oracle Linux Server 9.8 | 6.12 | 252 | every event type | its own account | SELinux, enforcing |
+| CentOS Linux 7 | 3.10 | 219 | programs, credentials, logons | root, gives it up | SELinux, enforcing |
+| Fedora Linux 44 | 6.19 | 259 | every event type | its own account | SELinux, enforcing |
+| Amazon Linux 2 | 5.10 | 219 | every event type | root, gives it up | none |
+| Amazon Linux 2023.12.20261219 | 6.1 | 252 | every event type | its own account | SELinux, permissive |
+| openSUSE Leap 15.6 | 6.4 | 254 | every event type | its own account | AppArmor |
+| openSUSE Leap 16.0 | 6.12 | 257 | every event type | its own account | SELinux, enforcing |
+| Arch Linux | 7.3 | 262 | every event type | its own account | none |
 
 **SELinux and AppArmor** can stay as they are: nothing was denied under the policies these images come with. The programs lie in `/usr/local/libexec` for that reason: what a service starts from `/usr/local/lib` may not connect to anything under SELinux.
 

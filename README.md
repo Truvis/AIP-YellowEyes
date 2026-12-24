@@ -33,7 +33,7 @@ This repository holds the whole kit:
 | [`branding/`](branding/) | The name, the logo files, and the tools that draw and check them |
 
 > [!IMPORTANT]
-> **Status: kit v11 (2026-12-24). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of @@DISTRO-N@@ distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. What that does not cover: real hardware and load, Kubernetes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
+> **Status: kit v11 (2026-12-24). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of 21 distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. What that does not cover: real hardware and load, Kubernetes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
 
 ## Contents
 
@@ -966,14 +966,14 @@ Every measurement in this README comes from a test in this repository, and the r
 | Kit self-test (offline) | `python3 sentinel/tools/selftest_kit.py` | 30 passed, 0 failed |
 | Exec corpus (30 exec methods) | `exec-corpus/harness.sh` with `SENSOR_GLOB` | 30 of 30, against strace (2026-12-24) |
 | Distribution kernels (3.10 to 7.3, x86_64 and arm64) | `exec-corpus/kernel-lab/run.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback ([table](exec-corpus/results/v11/kernel-lab.md)) |
-| Whole distributions: the one line, the service, logons, accounts, a restart, updating, uninstalling | `exec-corpus/distro-lab/run.py` | @@DISTRO-RESULT@@ ([table](exec-corpus/results/v11/distributions.md)) |
+| Whole distributions: the one line, the service, logons, accounts, a restart, updating, uninstalling | `exec-corpus/distro-lab/run.py` | 23 of 23 images (21 releases, two of them also on arm64), 817 checks, 0 wrong ([table](exec-corpus/results/v11/distributions.md)) |
 | Every combination of settings | `exec-corpus/config-matrix/matrix.py` | 9,486 configurations checked, 104 mistakes tried, 66 live runs that cover every pair of 25 settings: 0 wrong |
 | Every destination of the shipper: an outage, a kill, refused credentials | `exec-corpus/shipping/lab.py` | 54 of 54, four of them in a second run: 15 destinations in 18 set-ups, in both formats, with two versions of Vector; every event arrived ([table](exec-corpus/results/v11/shipping.md)) |
 | What the shipper does with everything a refusal can look like | `exec-corpus/shipping/lab.py --poison`, `guard.py` | 14 of 14: held up for the time that is set, then passed over with what shared a request with it, and the rest arrives. `guard.py`: 14 of 14, and 17 of 17 planted bugs caught |
-| The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | @@ONELINE@@ |
+| The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | 37 of 37 |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
-| What the documentation shows | `exec-corpus/dev/docs_check.py` | @@DOCS-CHECK@@ |
-| Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,246 expectations, 0 failures, in each of three configurations (as installed, non-root account, `--verify-entry`) |
+| What the documentation shows | `exec-corpus/dev/docs_check.py` | 600 checks (315 links, 149 options, 71 shell blocks, 35 shipper settings, 12 configurations, 18 documents for leftovers): 0 wrong |
+| Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,248 expectations, 0 failures, in each of three configurations (as installed, non-root account, `--verify-entry`) |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |
 | Syslog through real rsyslog | `sudo exec-corpus/telemetry/receivers.sh` | 50 of 50 with rsyslog 8.2312 (syslog-ng: v9) |
@@ -983,8 +983,8 @@ Every measurement in this README comes from a test in this repository, and the r
 | Hardening | `sudo exec-corpus/sensor-security/sensor-hardening.sh` | 17 of 17 |
 | Lifecycle (40 random starts and stops, then a soak) | `sudo exec-corpus/sensor-security/sensor-lifecycle.sh` | 5 of 5 |
 | Daemon unit tests | `cd sensor/daemon && go test .` | Pass, also with `-race` |
-| Planted bugs (mutation testing) | `python3 -I sensor/tools/mutation_check.py`, `exec-corpus/dev/diagnostics_mutations.py` | 170 of 170 caught (daemon), 12 of 12 tried of 63 (loader and diagnostics) |
-| Fuzzing | `go test -fuzz` over 12 targets | No failure in 2.5 million executions |
+| Planted bugs (mutation testing) | `python3 -I sensor/tools/mutation_check.py`, `exec-corpus/dev/diagnostics_mutations.py` | 192 of 192 caught (daemon), 12 of 12 tried of 63 (loader and diagnostics) |
+| Fuzzing | `go test -fuzz` over 12 targets | No failure in 4.5 million executions |
 | Loader decisions for other kernels | `./bin/ye-kern --self-test` | 4,185 of 4,185 |
 
 Most of these ran on one machine whose kernel refuses the two UDP programs; UDP and DNS events were tested on the lab's kernels. What was not run again for v11 is listed in [`exec-corpus/results/v11/README.md`](exec-corpus/results/v11/README.md).
