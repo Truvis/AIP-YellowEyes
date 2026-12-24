@@ -6,27 +6,43 @@
 
 # Yelloweye
 
-**Yelloweye is an eBPF telemetry sensor for Linux that writes Microsoft Defender-shaped events for Microsoft Sentinel.** Kernel programs record process, file, network and kernel activity, and the kernel's audit messages add logons and changes of accounts. A small daemon with no privileges turns them into JSON Lines whose columns carry Defender for Endpoint names (`DeviceProcessEvents` style). One configuration file says what is logged, what is left out, and what an event looks like before it leaves the host. Azure Monitor Agent (AMA) then ships them into one Sentinel table. Yelloweye only watches: it never blocks, kills or changes anything on the host.
+**Yelloweye is an eBPF telemetry sensor for Linux that writes Microsoft Defender-shaped events for Microsoft Sentinel.** Kernel programs record process, file, network and kernel activity, and the kernel's audit messages add logons and changes of accounts. A small daemon with no privileges turns them into JSON Lines whose columns carry Defender for Endpoint names (`DeviceProcessEvents` style). One configuration file says what is logged, what is left out, and what an event looks like before it leaves the host. Azure Monitor Agent (AMA) then ships them into one Sentinel table, or the kit's own shipper takes them to another SIEM, a bucket or a queue. Yelloweye only watches: it never blocks, kills or changes anything on the host.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh | sudo bash
+```
+
+That checks the host, installs the sensor as a service and starts it, on x86_64 and arm64, with systemd. With the events going to S3 as well (or [Splunk, Elastic, Kafka and twelve others](shipping/README.md)):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh | sudo bash -s -- \
+  --ship s3 --set S3_BUCKET=my-logs --set S3_REGION=eu-central-1
+```
+
+What a host needs, every option, and how to do it without piping a script into a shell: [`INSTALL.md`](INSTALL.md).
 
 This repository holds the whole kit:
 
 | Part | What it is |
 |---|---|
+| [`get.sh`](get.sh), [`INSTALL.md`](INSTALL.md) | The one-line installer, and the guide to it |
 | [`sensor/`](sensor/) | The reference sensor: BPF programs, the `ye-kern` loader, the `yelloweyed` daemon, a hardened systemd unit and the installer |
 | [`sentinel/`](sentinel/) | The Sentinel side: the custom table, the data collection rule (DCR), six Defender-shaped functions, a syslog parser, health queries, and tools that render, validate and deploy all of it |
-| [`exec-corpus/`](exec-corpus/) | The evidence. A host-safe test corpus that measures what *any* Linux sensor sees and misses (strace, auditd, eBPF, snoopy and Yelloweye side by side), plus the sensor's acceptance, loss, outage, hardening and lifecycle tests, and a lab that boots the kernels of real distributions, with every result file |
+| [`shipping/`](shipping/) | The way to everywhere else: a shipper for 15 kinds of destination (S3, Azure Blob, Google Cloud Storage, Kafka and Event Hubs, Splunk, Elastic, OpenSearch, LogScale, Google SecOps, Loki, Datadog, syslog, HTTP, a share, Sentinel without AMA), and configurations for Fluent Bit, Filebeat, the OpenTelemetry Collector, rsyslog and Splunk's forwarder |
+| [`exec-corpus/`](exec-corpus/) | The evidence. A host-safe test corpus that measures what *any* Linux sensor sees and misses (strace, auditd, eBPF, snoopy and Yelloweye side by side), plus the sensor's acceptance, loss, outage, hardening and lifecycle tests, labs that boot real distributions and their kernels, and tests of every combination of settings and of every destination, with the result files |
 | [`branding/`](branding/) | The name, the logo files, and the tools that draw and check them |
 
 > [!IMPORTANT]
-> **Status: kit v10 (2026-12-24). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), each booted in an emulator with the kit's own test programs and nothing else of the distribution. What that does not cover: a distribution's own user space (its systemd, SELinux, real sshd and PAM), Docker and Kubernetes, and a live Azure Monitor Agent. Read [Known gaps](#known-gaps) first.
+> **Status: kit v11 (2026-12-24). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of @@DISTRO-N@@ distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. What that does not cover: real hardware and load, Kubernetes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
 
 ## Contents
 
 - [Why Yelloweye exists](#why-yelloweye-exists)
 - [How it works](#how-it-works)
-- [Quick start](#quick-start)
-- [Configuration](#configuration)
+- [Installation](#installation)
+- [Configuration](#configuration), with [recipes](#recipes)
 - [Output](#output)
+- [Sending the events on](#sending-the-events-on)
 - [Sentinel integration](#sentinel-integration)
 - [Yelloweye compared with auditd](#yelloweye-compared-with-auditd)
 - [Testing and evidence](#testing-and-evidence)
@@ -71,7 +87,7 @@ flowchart TB
     direction LR
     TP["BTF tracepoints and function entries<br/>sched_process_exec / fork / exit, sys_exit,<br/>inet_sock_set_state, udp_sendmsg, module_load"] --> BPF["BPF programs<br/>yelloweye.bpf.o (CO-RE)"]
     BPF --> RB[("BPF ring buffer<br/>8 MiB, 25% kept free<br/>of file events")]
-    AU["audit messages<br/>of PAM, sshd, useradd<br/>(read-only multicast)"]
+    AU["audit messages<br/>of PAM, sshd, useradd<br/>(read where they enter)"]
   end
   subgraph host["Host user space"]
     direction LR
@@ -80,6 +96,10 @@ flowchart TB
     D --> F["/var/log/yelloweye/<br/>events-YYYYMMDDHH.json"]
     D -. "optional" .-> S["syslog<br/>unixgram / tcp / udp"]
   end
+  subgraph other["shipping/, or an agent you have"]
+    direction LR
+    V["yelloweye-ship@NAME.service<br/>an account of its own that<br/>can only read the files"] --> P["S3, Blob Storage, GCS, Kafka,<br/>Splunk, Elastic, LogScale, ..."]
+  end
   subgraph azure["Collection (AMA on the host) and Sentinel"]
     direction LR
     AMA["Azure Monitor Agent"] --> DCR["DCR transform<br/>redacts again, drops FilePath"] --> T[("LinuxSensorEvents_CL")]
@@ -87,6 +107,7 @@ flowchart TB
   end
   kernel -- "ring buffer records" --> host
   host -- "AMA reads the event files" --> azure
+  host -- "or: the shipper reads them" --> other
 ```
 
 | Process | Language | Runs as | Job |
@@ -106,7 +127,7 @@ Choose modules with `--modules` or `"modules"` in the configuration (default `pr
 | `file` | Files created (also hard links, symlinks, `O_TMPFILE`), modified, deleted, renamed; changes of mode, owner and file capabilities; reads of files that hold secrets | `sys_exit` (tp_btf), successful calls only |
 | `network` | TCP connections out and in, failed ones, listening sockets; UDP flows and bound UDP ports; DNS queries with the name | `inet_sock_set_state` (tp_btf), `accept` and `bind` at `sys_exit`, the entries of `udp_sendmsg` and `udpv6_sendmsg` |
 | `kernel` | memfd, ptrace, writes into another process, changed credentials, BPF programs, kernel modules loaded and unloaded, kexec, mounts, namespaces, chroot, raw sockets, io_uring, the clock, the host name | `sys_exit`, `module_load` |
-| `logon` | Logons, failed logons, changes of accounts and groups | The audit messages PAM, sshd, sudo, useradd and the like send to the kernel, read from its multicast group. auditd is neither needed nor disturbed. Where auditing is off, logons come from the kernel's session numbers |
+| `logon` | Logons, failed logons, changes of accounts and groups | The audit messages PAM, sshd, sudo, useradd and the like send to the kernel, read at the entry of `audit_receive`, whether auditing is on or not. auditd is neither needed nor disturbed. (Without BPF: from the kernel's multicast group, while auditing is on) |
 | health | `SensorHeartbeat`, `SensorDropped` | The daemon |
 
 Every event carries the acting process as `InitiatingProcess*` columns (its command line, account, unique ID and its parent's file name), so a file or network event can be read without a join. It also has the container (`ContainerId`) and the systemd unit (`UnitName`) the process runs in. Columns and types are in [`sentinel/table.json`](sentinel/table.json), and the columns each `ActionType` must carry are in [`sentinel/contract.json`](sentinel/contract.json).
@@ -142,9 +163,9 @@ x86_64 and aarch64. The loader looks at what the running kernel offers, not at i
 |---|---|
 | With BTF (`/sys/kernel/btf/vmlinux`) and the BPF ring buffer: Linux 5.8 or later as a rule, and RHEL 8.4 or later, whose 4.18 has both | Every event type |
 | The same, before 5.18 | Every event type. Processes already running at start get their command lines from `/proc` (`Snapshot` = `lite`) |
-| Without them, down to 3.10 (with `--fallback`, which `install.sh` sets up by itself) | Process starts and ends, changed credentials, logons and accounts, from the kernel's proc connector and audit messages. Short-lived processes can be gone before their command line is read. No file, network or kernel events |
+| Without them, down to 3.10 (with `--fallback`, which `install.sh` sets up by itself) | Process starts and ends, changed credentials and logons, and from Linux 3.16 on failed logons and accounts, from the kernel's proc connector and audit messages. Short-lived processes can be gone before their command line is read. No file, network or kernel events |
 
-These kernels ran the sensor and the acceptance test in the [kernel lab](exec-corpus/results/v10/kernel-lab.md):
+These kernels ran the sensor and the acceptance test in the [kernel lab](exec-corpus/results/v11/kernel-lab.md):
 
 | | Every event type | Fallback |
 |---|---|---|
@@ -157,13 +178,32 @@ These kernels ran the sensor and the acceptance test in the [kernel lab](exec-co
 | Fedora, Arch | 43 (6.17), 44; Arch (7.3) | |
 | arm64 | Debian 11 and 12, Rocky 9, Ubuntu 22.04, 24.04 and 26.04 | |
 
+The installer, the service and the shipper ran on whole distributions as well: the [distribution lab](exec-corpus/results/v11/distributions.md) has the table.
+
 By default a sensor that cannot run everything starts with what it can, and every heartbeat lists `ProgramsMissing`, `ModulesMissing` and `ActionsMissing`. `--strict` makes it refuse to start instead. To check a kernel you do not have at hand, copy its `/sys/kernel/btf/vmlinux` and run `sudo ./bin/ye-kern --check-btf FILE`.
 
 ---
 
-## Quick start
+## Installation
 
-### 1. Offline check (any OS with Python 3, no root)
+The line at the top is all that is needed on a host with systemd. In short:
+
+| Needed | Not needed |
+|---|---|
+| x86_64 or arm64, root for the installation, systemd 219 or later, `curl` or `wget` | A compiler, kernel headers, packages from a repository, auditd, an open port, an account with anybody |
+| Linux 5.8 or later, or RHEL 8.4 or later, for every event type. Down to 3.10: programs started, credentials and logons, and from 3.16 on failed logons and accounts | |
+
+```bash
+ye() { curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh | sudo bash -s -- "$@"; }
+ye --check                                  # look at this host, change nothing
+ye --profile minimal                        # less of everything (on a host that has a configuration: with --replace-config)
+ye --config ./yelloweyed.json               # your own configuration
+ye --uninstall
+```
+
+[`INSTALL.md`](INSTALL.md) has the rest: each distribution, proxies and hosts without the internet, Ansible and cloud-init, a host without systemd, what is on the host afterwards, updating. What follows here is the same by hand, one step at a time, for a lab.
+
+### By hand, 1: offline check (any OS with Python 3, no root)
 
 ```bash
 git clone https://github.com/Truvis/AIP-YellowEyes.git
@@ -175,7 +215,7 @@ python3 sentinel/tools/selftest_kit.py
 
 Expected: `30 passed, 0 failed`. Without Node.js it prints `SKIP kqlcheck.js` and reports `29 passed, 0 failed`. This validates the DCR and table bodies against Microsoft's published API specs, type-checks every KQL file against the table schema, runs the redaction corpus, and checks that each checker still catches its planted bad inputs. On Windows, use `py -3` instead of `python3`.
 
-### 2. Can this host run the sensor?
+### By hand, 2: can this host run the sensor?
 
 Do this on a **Linux lab VM** first. The doctor and the tests run as root, so keep the kit in a root-owned directory; a copy your account owns lets anything running as you change what root executes.
 
@@ -191,13 +231,13 @@ sudo ./bin/yelloweyed --doctor
 The doctor checks the kernel, BTF, lockdown, privileges, both binaries, the output directory and file-descriptor limits. It loads every kernel program once without attaching it, then runs one harmless, marked action for each of the process, file, network and kernel modules and confirms each event arrives. On a host where everything works it prints this (captured in the kernel lab, on Ubuntu 24.04's kernel):
 
 ```text
-yelloweyed ref-0.6.0 doctor
+yelloweyed ref-0.7.0 doctor
   ok    kernel                 Linux 6.8.0-163-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
   ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /sensor/ye-kern, version 0.4.0
+  ok    loader                 /sensor/ye-kern, version 0.5.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
   ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
   info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
@@ -211,7 +251,7 @@ result: ready (0 failed, 0 warnings)
 
 Exit code `0` means ready, `3` means it can run with the warnings shown (for example, a kernel on which one program does not load), and `1` means it cannot run. Every finding that is not `ok` comes with a line that says what to do. `--json` prints the same findings as JSON, and `--no-live` skips the end-to-end test.
 
-### 3. Install it as a service
+### By hand, 3: install it as a service
 
 ```bash
 sudo ./install.sh --dry-run      # checks this host and says what it would do; changes nothing
@@ -225,10 +265,11 @@ sudo /usr/local/lib/yelloweye/yelloweyed --doctor        # with the service runn
 The installer runs the doctor first and installs nothing if the sensor cannot run on the host (`--force` overrides that). It then adds what this host needs, and says so:
 
 - **systemd 245 and older** (RHEL 8, Ubuntu 20.04) cannot give a non-root account `CAP_BPF` and `CAP_PERFMON`. A drop-in starts the sensor as root with `CAP_SYS_ADMIN` and `CAP_AUDIT_READ`; both programs give them up after loading. `--as-root` chooses that mode anywhere.
+- **Debian and Ubuntu on arm64 before Linux 6.4** get the same drop-in: three of the programs can only be kprobes there, and these distributions give kprobes to root alone (`kernel.perf_event_paranoid` above 2).
 - **systemd before 239** (RHEL 7) does not understand parts of the unit. A second drop-in replaces them.
 - **A kernel that cannot run BPF programs** gets a drop-in with `--fallback` and the capabilities that takes.
 
-The configuration goes to `/etc/yelloweye/yelloweyed.json` and is never overwritten; a newer default is put next to it as `yelloweyed.json.new`. Remove the sensor with `sudo ./install.sh --uninstall` (configuration, logs and the account stay).
+The configuration goes to `/etc/yelloweye/yelloweyed.json` and is never overwritten; a newer default is put next to it as `yelloweyed.json.new`. (`--profile`, `--keep-hours` and `--config FILE` choose what a new host starts with; `--replace-config` puts it in place of one that is there, which is kept.) Remove the sensor with `sudo ./install.sh --uninstall` (configuration, logs and the account stay).
 
 > [!WARNING]
 > The binaries in `sensor/bin/` (x86_64) and `sensor/bin/aarch64/` exist so the test results can be reproduced. **Rebuild before you use the sensor anywhere that matters** (see [Building from source](#building-from-source)); the installer then reports a local build, which is expected.
@@ -251,8 +292,8 @@ The file is read strictly: with an unknown name, a value of the wrong kind or an
 | Entry | What it does |
 |---|---|
 | `"profile"` | How much is on: `minimal`, `balanced` (the default) or `verbose`. The [event types](#event-types) table has the profile of each |
-| `"events"` | Single event types on or off on top of the profile: `{"DnsQuery": false, "FileOwnerChanged": true}`. What is off costs nothing: its kernel code is removed when the programs are loaded |
-| `"modules"` | Which modules to load at all |
+| `"events"` | Single event types on or off on top of the profile: `{"DnsQuery": false, "FileOwnerChanged": true}`. `ConnectionSuccess` and `ListeningConnectionCreated` are the TCP halves; UDP has names of its own, `ConnectionSuccess.Udp` and `ListeningConnectionCreated.Udp`. What is off costs nothing: its kernel code is removed when the programs are loaded |
+| `"modules"` | Which modules to load at all: `["file", "logon"]`. `process` is always loaded, because the others take from it who did what; to leave its events out, switch `ProcessCreated` and `ProcessExited` off |
 | `"filters"` | Rules, in order; the first that fits decides. `drop` leaves an event out, `keep` lets it through past the rules after it. `when` and `unless` match any column, `AdditionalFields` members included, with `*`, `?` and networks (`10.0.0.0/8`) |
 | `"profile_filters"` | The few rules the profiles bring: `FileModified` in logs, caches, spools and temporary directories (except where files there start programs), logons of cron and of systemd's service sessions. `false` switches them off |
 | `"repeats"` | Event types of which an identical one is counted instead of written, and for how long: `{"DnsQuery": "10m"}`. The first is written at once; at the end of the window comes one more with `RepeatCount` |
@@ -295,6 +336,92 @@ The file is read strictly: with an unknown name, a value of the wrong kind or an
 
 Sentinel's table, functions and queries need the default shape in the files.
 
+### Recipes
+
+Each of these is a whole configuration. [`docs_check.py`](exec-corpus/dev/docs_check.py) runs every block of this file through `--check-config`.
+
+**A busy web server or proxy.** The connections are the traffic and not the finding. Outgoing ones stay, because a server that starts to talk to strangers is one:
+
+```jsonc
+{
+  "events": { "InboundConnectionAccepted": false, "ConnectionFailed": false, "ProcessExited": false },
+  "filters": [
+    { "name": "our own backends", "action": "drop", "events": "ConnectionSuccess",
+      "when": { "RemoteIP": ["10.0.0.0/8", "127.0.0.0/8"], "InitiatingProcessFolderPath": ["/usr/sbin/nginx", "/usr/sbin/haproxy"] } }
+  ]
+}
+```
+
+**A build machine.** Compilers start thousands of programs and write as many files. What they do in the workspace is dropped, except new files that are scripts, and everything outside of it is still reported:
+
+```jsonc
+{
+  "events": { "ProcessExited": false },
+  "filters": [
+    { "name": "files of the builds", "action": "drop", "events": ["FileCreated", "FileModified", "FileDeleted", "FileRenamed", "FileModeChanged"],
+      "when": { "FolderPath": ["/var/lib/jenkins/workspace/*", "/home/runner/_work/*"] }, "unless": { "FileName": ["*.sh", "*.service", "authorized_keys"] } },
+    { "name": "compilers", "action": "drop", "events": "ProcessCreated",
+      "when": { "FolderPath": ["/usr/bin/x86_64-linux-gnu-*", "/usr/libexec/gcc/*", "/usr/lib/gcc/*"] } }
+  ]
+}
+```
+
+**A container host.** The chatter of the runtime goes, what containers do stays, and each event has their ID:
+
+```jsonc
+{
+  "filters": [
+    { "name": "the runtime's own files", "action": "drop", "events": ["FileCreated", "FileModified", "FileDeleted", "FileRenamed"],
+      "when": { "FolderPath": ["/var/lib/docker/*", "/var/lib/containerd/*", "/run/containerd/*", "/run/docker/*"], "InitiatingProcessFileName": ["dockerd", "containerd", "containerd-shim*", "runc"] } },
+    { "name": "health probes", "action": "drop", "events": ["ProcessCreated", "ProcessExited"],
+      "when": { "InitiatingProcessFileName": ["runc", "containerd-shim*"], "ProcessCommandLine": ["*/healthz*", "*pg_isready*"] } }
+  ]
+}
+```
+
+**A domain controller, jump host or anything worth a second look.** Everything, with hashes, and the files of your own that nobody should read:
+
+```jsonc
+{
+  "profile": "verbose",
+  "watch": { "read": ["default", "/etc/krb5.keytab", "/var/lib/samba/private/*", "/root/.vault-token"], "write": ["default"] },
+  "options": { "hash": true, "keep-hours": 168 }
+}
+```
+
+**As little as possible:** programs started, logons and accounts, and nothing about files or the network. The modules that are left out are not loaded into the kernel:
+
+```jsonc
+{
+  "profile": "minimal",
+  "modules": ["process", "logon"]
+}
+```
+
+**For Elastic**, with labels:
+
+```jsonc
+{
+  "output": { "files": { "format": "ecs", "add": { "labels.env": "production", "labels.site": "fra1" } } },
+  "options": { "keep-hours": 72 }
+}
+```
+
+**Everything to files, only the important to syslog**, to a receiver on this host:
+
+```jsonc
+{
+  "output": { "syslog": { "events": ["LogonSuccess", "LogonFailed", "UserAccountCreated", "UserAccountAddedToLocalGroup", "SensitiveFileRead", "KernelModuleLoaded"] } },
+  "options": { "syslog": "unixgram:/run/yelloweye-syslog.sock" }
+}
+```
+
+**Finding out what to filter.** After a day, on the host:
+
+```bash
+sudo sh -c 'cat /var/log/yelloweye/events-*.json' | jq -r '[.ActionType, .InitiatingProcessFolderPath] | @tsv' | sort | uniq -c | sort -rn | head -20
+```
+
 ### Options
 
 The same settings can stand under `"options"` in the file, by name without the dashes; one on the command line wins. All flags are checked against [`sensor/daemon/main.go`](sensor/daemon/main.go).
@@ -312,7 +439,7 @@ The same settings can stand under `"options"` in the file, by name without the d
 | `--syslog-format` | `bsd` | Header for `udp:` and `tcp:` targets: `bsd` (RFC 3164) or `rfc5424` |
 | `--syslog-max` | `8000` | Largest syslog message in bytes; longer events are shortened and counted (`SyslogShortened`) |
 | `--syslog-queue` | `4096` | Messages that may wait for a slow receiver (16 to 65,536). When the queue is full, new messages are dropped and counted |
-| `--heartbeat` | `1m` | `SensorHeartbeat` interval; a self-check runs after each one |
+| `--heartbeat` | `1m` | `SensorHeartbeat` interval, from `1s` to `24h`; a self-check runs after each one |
 | `--rate`, `--burst` | `500`, `2000` | Events per second, and burst, per process and kind (files, TCP, UDP, DNS, rare system calls, the rest that can flood). `--rate 0` means unlimited |
 | `--seen` | `60` | Seconds in which the same process opening the same file, or sending to the same UDP peer, is reported once (`0`: every time). The kernel program does this, so a busy process costs little |
 | `--fallback` | off | On a kernel that cannot run the BPF programs, report process events and logons instead of not starting |
@@ -373,7 +500,7 @@ Everything the sensor can see, entry verification (catches faked syscall results
 
 ### Example: also send to syslog (rsyslog on its own socket)
 
-This is the tested route that loses nothing the sensor does not count. It avoids `/dev/log`, which on a systemd host goes through journald and its rate limits.
+For a SIEM that takes syslog over the network, let [the shipper](shipping/README.md#syslog-qradar-arcsight-graylog) send it: with TLS, and without a hole in the sensor's sandbox. This is for a syslog daemon on the same host. This is the tested route that loses nothing the sensor does not count. It avoids `/dev/log`, which on a systemd host goes through journald and its rate limits.
 
 ```bash
 echo 'input(type="imuxsock" Socket="/run/yelloweye-syslog.sock")' | sudo tee /etc/rsyslog.d/20-yelloweye.conf
@@ -407,7 +534,17 @@ Run as root by hand, the sensor still drops everything it does not need after lo
 
 ### Containers
 
-The sensor is meant to run on the host. In a container it needs the three capabilities, `bpf()` allowed by the seccomp profile, and either the host's PID namespace (`--pid=host`, `hostPID: true`) or the host's `/proc` mounted and `--procfs DIR`. Without either it still runs, says so in the heartbeat (`PidNamespace` = `own`, `ProcLookups` = `off`), and leaves names out for processes that were already running. The audit messages come only in the host's network and user namespaces (`--net=host`); in others logons are taken from session numbers. Docker and Kubernetes themselves have **not** been tested; a PID namespace made with `unshare` stood in.
+The sensor is meant to run on the host. In a container it needs the three capabilities, `bpf()` allowed by the seccomp profile, and either the host's PID namespace (`--pid=host`, `hostPID: true`) or the host's `/proc` mounted and `--procfs DIR`. Without either it still runs, says so in the heartbeat (`PidNamespace` = `own`, `ProcLookups` = `off`), and leaves names out for processes that were already running. Logons and accounts are read where the messages enter the kernel, so the container's network makes no difference to them. (Only a kernel without BPF for this needs `--net=host`.) With Docker both ways were tested ([`docker.py`](exec-corpus/telemetry/docker.py)): the sensor on the host, which sees every container's processes and files with the ID Docker gives it, and the sensor in a container, on a host that has it nowhere else. The directories belong to root there, because root without its other capabilities cannot write to anybody else's:
+
+```bash
+sudo install -d -m 0750 /etc/yelloweye /var/log/yelloweye
+sudo install -m 0644 /opt/yelloweye/sensor/yelloweyed.json /etc/yelloweye/
+sudo docker run -d --name yelloweye --pid host --network host --cap-drop ALL --cap-add BPF --cap-add PERFMON --cap-add AUDIT_READ \
+  -v /opt/yelloweye/sensor/bin:/ye:ro -v /etc/yelloweye:/etc/yelloweye:ro -v /var/log/yelloweye:/var/log/yelloweye \
+  alpine:3 /ye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
+```
+
+Linux before 5.11 counts the kernel programs against the limit for locked memory: add `--ulimit memlock=-1` there. Kubernetes has **not** been tested.
 
 ### Redaction
 
@@ -437,14 +574,14 @@ One JSON object per line, in `/var/log/yelloweye/events-YYYYMMDDHH.json` (UTC ho
 Below is one short story: `alice` logs on over SSH, the `bash` of that session starts `curl` with a password on its command line, `curl` asks for a name, connects out and writes a file, then exits, and the sensor sends its heartbeat. These lines were **rendered by the daemon's own encoder** in [`sensor/daemon`](sensor/daemon) from synthetic kernel records like those of its unit tests (`TestExecFileExitFlow`, `TestLogonOverSSH`). They are the exact bytes the sensor writes for those records. The host name, IDs, addresses (RFC 5737 documentation ranges) and times are illustrative, and `SensorBootId` is the test fixture's value; on a real host it is the kernel `boot_id` followed by the sensor's start time.
 
 ```json
-{"TimeGenerated":"2026-12-24T18:22:12.250Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"LogonSuccess","ReportId":1,"AccountName":"alice","AccountUid":1000,"LogonType":"RemoteInteractive","RemoteIP":"198.51.100.23","InitiatingProcessFileName":"sshd","InitiatingProcessFolderPath":"/usr/sbin/sshd","InitiatingProcessId":812,"InitiatingProcessCommandLine":"sshd: alice [priv]","InitiatingProcessCreationTime":"2026-12-24T18:22:08.000Z","InitiatingProcessUniqueId":"b007b007:812:1","InitiatingProcessAccountName":"root","InitiatingProcessParentId":1,"LoginUid":1000,"LoginSessionId":4,"AdditionalFields":"{\"Source\":\"audit\",\"Terminal\":\"ssh\",\"PamModules\":\"pam_unix\"}"}
-{"TimeGenerated":"2026-12-24T18:22:13.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"ProcessCreated","ReportId":2,"FileName":"bash","FolderPath":"/usr/bin/bash","FileSize":35000,"FileMode":"0755","ProcessId":100,"ProcessCommandLine":"bash","ProcessCreationTime":"2026-12-24T18:22:13.000Z","ProcessUniqueId":"b007b007:100:2aovcow","ProcessComm":"bash","ExecPath":"/usr/bin/bash","ProcessCurrentDirectory":"/home/user","ProcessTty":"pts0","IsMemfdExec":false,"IsLoaderExec":false,"AccountName":"alice","AccountUid":1000,"LoginUid":1000,"LoginSessionId":4,"InitiatingProcessId":812,"InitiatingProcessFileName":"sshd","InitiatingProcessFolderPath":"/usr/sbin/sshd","InitiatingProcessCommandLine":"sshd: alice [priv]","InitiatingProcessCreationTime":"2026-12-24T18:22:08.000Z","InitiatingProcessUniqueId":"b007b007:812:1","InitiatingProcessAccountName":"root","InitiatingProcessParentId":1}
-{"TimeGenerated":"2026-12-24T18:22:15.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"ProcessCreated","ReportId":3,"FileName":"curl","FolderPath":"/usr/bin/curl","FileSize":35000,"FileMode":"0755","ProcessId":200,"ProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","ProcessCreationTime":"2026-12-24T18:22:15.000Z","ProcessUniqueId":"b007b007:200:37rmakg","ProcessComm":"curl","ExecPath":"/usr/bin/curl","ProcessCurrentDirectory":"/home/user","ProcessTty":"pts0","IsMemfdExec":false,"IsLoaderExec":false,"AccountName":"alice","AccountUid":1000,"LoginUid":1000,"LoginSessionId":4,"InitiatingProcessId":100,"InitiatingProcessFileName":"bash","InitiatingProcessFolderPath":"/usr/bin/bash","InitiatingProcessCommandLine":"bash","InitiatingProcessCreationTime":"2026-12-24T18:22:13.000Z","InitiatingProcessUniqueId":"b007b007:100:2aovcow","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":812,"InitiatingProcessParentFileName":"sshd"}
-{"TimeGenerated":"2026-12-24T18:22:15.200Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"DnsQuery","ReportId":4,"RemoteUrl":"example.invalid","RemoteIP":"127.0.0.53","RemotePort":53,"Protocol":"Udp","InitiatingProcessFileName":"curl","InitiatingProcessFolderPath":"/usr/bin/curl","InitiatingProcessId":200,"InitiatingProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","InitiatingProcessCreationTime":"2026-12-24T18:22:15.000Z","InitiatingProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":100,"InitiatingProcessParentFileName":"bash","LoginUid":1000,"LoginSessionId":4,"AdditionalFields":"{\"QueryType\":\"A\"}"}
-{"TimeGenerated":"2026-12-24T18:22:15.500Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"ConnectionSuccess","ReportId":5,"RemoteIP":"203.0.113.7","RemotePort":443,"LocalIP":"192.0.2.10","LocalPort":40000,"Protocol":"Tcp","InitiatingProcessFileName":"curl","InitiatingProcessFolderPath":"/usr/bin/curl","InitiatingProcessId":200,"InitiatingProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","InitiatingProcessCreationTime":"2026-12-24T18:22:15.000Z","InitiatingProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":100,"InitiatingProcessParentFileName":"bash","LoginUid":1000,"LoginSessionId":4}
-{"TimeGenerated":"2026-12-24T18:22:16.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"FileCreated","ReportId":6,"FileName":"out.bin","FolderPath":"/tmp/out.bin","FileMode":"0640","InitiatingProcessFileName":"curl","InitiatingProcessFolderPath":"/usr/bin/curl","InitiatingProcessId":200,"InitiatingProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","InitiatingProcessCreationTime":"2026-12-24T18:22:15.000Z","InitiatingProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":100,"InitiatingProcessParentFileName":"bash","LoginUid":1000,"LoginSessionId":4}
-{"TimeGenerated":"2026-12-24T18:22:17.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"ProcessExited","ReportId":7,"FileName":"curl","FolderPath":"/usr/bin/curl","ProcessId":200,"ProcessCreationTime":"2026-12-24T18:22:15.000Z","ProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessId":100,"AdditionalFields":"{\"ExitCode\":3}"}
-{"TimeGenerated":"2026-12-24T18:22:18.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.6.0","ActionType":"SensorHeartbeat","ReportId":8,"AdditionalFields":"{\"Reason\":\"interval\",\"UptimeSec\":60,\"Modules\":\"process,file,network,kernel,logon\",\"ModulesMissing\":\"\",\"ProgramsMissing\":\"\",\"ActionsMissing\":\"\",\"Profile\":\"balanced\",\"ActionsOff\":\"FileOwnerChanged,FileSystemUnmounted,LogonSessionEnded\",\"Config\":\"builtin\",\"Snapshot\":\"full\",\"Written\":7,\"WrittenByAction\":{\"ConnectionSuccess\":1,\"DnsQuery\":1,\"FileCreated\":1,\"LogonSuccess\":1,\"ProcessCreated\":2,\"ProcessExited\":1},\"RepeatsCounted\":0,\"KernelSubmitted\":0,\"KernelDropped\":0,\"RateLimited\":0,\"RecursionMisses\":0,\"Unaccounted\":0,\"DecodeErrors\":0,\"OutputErrors\":0,\"UnknownActors\":0,\"AuditMessages\":1,\"CacheSize\":3,\"CacheEvictions\":0,\"RingBytes\":8388608,\"RingHighWater\":4096,\"PidNamespace\":\"host\",\"ProcLookups\":\"off\",\"LogLinesDropped\":0,\"LogBroken\":0,\"SelfCheck\":\"file:ok\",\"SelfChecksPassed\":1,\"SelfChecksFailed\":0,\"Uid\":0}"}
+{"TimeGenerated":"2026-12-24T18:22:12.250Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"LogonSuccess","ReportId":1,"AccountName":"alice","AccountUid":1000,"LogonType":"RemoteInteractive","RemoteIP":"198.51.100.23","InitiatingProcessFileName":"sshd","InitiatingProcessFolderPath":"/usr/sbin/sshd","InitiatingProcessId":812,"InitiatingProcessCommandLine":"sshd: alice [priv]","InitiatingProcessCreationTime":"2026-12-24T18:22:08.000Z","InitiatingProcessUniqueId":"b007b007:812:1","InitiatingProcessAccountName":"root","InitiatingProcessParentId":1,"LoginUid":1000,"LoginSessionId":4,"AdditionalFields":"{\"Source\":\"audit\",\"Terminal\":\"ssh\",\"PamModules\":\"pam_unix\"}"}
+{"TimeGenerated":"2026-12-24T18:22:13.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"ProcessCreated","ReportId":2,"FileName":"bash","FolderPath":"/usr/bin/bash","FileSize":35000,"FileMode":"0755","ProcessId":100,"ProcessCommandLine":"bash","ProcessCreationTime":"2026-12-24T18:22:13.000Z","ProcessUniqueId":"b007b007:100:2aovcow","ProcessComm":"bash","ExecPath":"/usr/bin/bash","ProcessCurrentDirectory":"/home/user","ProcessTty":"pts0","IsMemfdExec":false,"IsLoaderExec":false,"AccountName":"alice","AccountUid":1000,"LoginUid":1000,"LoginSessionId":4,"InitiatingProcessId":812,"InitiatingProcessFileName":"sshd","InitiatingProcessFolderPath":"/usr/sbin/sshd","InitiatingProcessCommandLine":"sshd: alice [priv]","InitiatingProcessCreationTime":"2026-12-24T18:22:08.000Z","InitiatingProcessUniqueId":"b007b007:812:1","InitiatingProcessAccountName":"root","InitiatingProcessParentId":1}
+{"TimeGenerated":"2026-12-24T18:22:15.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"ProcessCreated","ReportId":3,"FileName":"curl","FolderPath":"/usr/bin/curl","FileSize":35000,"FileMode":"0755","ProcessId":200,"ProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","ProcessCreationTime":"2026-12-24T18:22:15.000Z","ProcessUniqueId":"b007b007:200:37rmakg","ProcessComm":"curl","ExecPath":"/usr/bin/curl","ProcessCurrentDirectory":"/home/user","ProcessTty":"pts0","IsMemfdExec":false,"IsLoaderExec":false,"AccountName":"alice","AccountUid":1000,"LoginUid":1000,"LoginSessionId":4,"InitiatingProcessId":100,"InitiatingProcessFileName":"bash","InitiatingProcessFolderPath":"/usr/bin/bash","InitiatingProcessCommandLine":"bash","InitiatingProcessCreationTime":"2026-12-24T18:22:13.000Z","InitiatingProcessUniqueId":"b007b007:100:2aovcow","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":812,"InitiatingProcessParentFileName":"sshd"}
+{"TimeGenerated":"2026-12-24T18:22:15.200Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"DnsQuery","ReportId":4,"RemoteUrl":"example.invalid","RemoteIP":"127.0.0.53","RemotePort":53,"Protocol":"Udp","InitiatingProcessFileName":"curl","InitiatingProcessFolderPath":"/usr/bin/curl","InitiatingProcessId":200,"InitiatingProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","InitiatingProcessCreationTime":"2026-12-24T18:22:15.000Z","InitiatingProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":100,"InitiatingProcessParentFileName":"bash","LoginUid":1000,"LoginSessionId":4,"AdditionalFields":"{\"QueryType\":\"A\"}"}
+{"TimeGenerated":"2026-12-24T18:22:15.500Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"ConnectionSuccess","ReportId":5,"RemoteIP":"203.0.113.7","RemotePort":443,"LocalIP":"192.0.2.10","LocalPort":40000,"Protocol":"Tcp","InitiatingProcessFileName":"curl","InitiatingProcessFolderPath":"/usr/bin/curl","InitiatingProcessId":200,"InitiatingProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","InitiatingProcessCreationTime":"2026-12-24T18:22:15.000Z","InitiatingProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":100,"InitiatingProcessParentFileName":"bash","LoginUid":1000,"LoginSessionId":4}
+{"TimeGenerated":"2026-12-24T18:22:16.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"FileCreated","ReportId":6,"FileName":"out.bin","FolderPath":"/tmp/out.bin","FileMode":"0640","InitiatingProcessFileName":"curl","InitiatingProcessFolderPath":"/usr/bin/curl","InitiatingProcessId":200,"InitiatingProcessCommandLine":"curl -u alice:[REDACTED] https://example.invalid/","InitiatingProcessCreationTime":"2026-12-24T18:22:15.000Z","InitiatingProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessAccountName":"alice","InitiatingProcessParentId":100,"InitiatingProcessParentFileName":"bash","LoginUid":1000,"LoginSessionId":4}
+{"TimeGenerated":"2026-12-24T18:22:17.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"ProcessExited","ReportId":7,"FileName":"curl","FolderPath":"/usr/bin/curl","ProcessId":200,"ProcessCreationTime":"2026-12-24T18:22:15.000Z","ProcessUniqueId":"b007b007:200:37rmakg","InitiatingProcessId":100,"AdditionalFields":"{\"ExitCode\":3}"}
+{"TimeGenerated":"2026-12-24T18:22:18.000Z","DeviceName":"web-01","DeviceId":"0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c","SensorBootId":"b007b007-test","SensorVersion":"ref-0.7.0","ActionType":"SensorHeartbeat","ReportId":8,"AdditionalFields":"{\"Reason\":\"interval\",\"UptimeSec\":60,\"Modules\":\"process,file,network,kernel,logon\",\"ModulesMissing\":\"\",\"ProgramsMissing\":\"\",\"ActionsMissing\":\"\",\"Profile\":\"balanced\",\"ActionsOff\":\"FileOwnerChanged,FileSystemUnmounted,LogonSessionEnded\",\"Config\":\"builtin\",\"Snapshot\":\"full\",\"Written\":7,\"WrittenByAction\":{\"ConnectionSuccess\":1,\"DnsQuery\":1,\"FileCreated\":1,\"LogonSuccess\":1,\"ProcessCreated\":2,\"ProcessExited\":1},\"RepeatsCounted\":0,\"KernelSubmitted\":0,\"KernelDropped\":0,\"RateLimited\":0,\"RecursionMisses\":0,\"Unaccounted\":0,\"DecodeErrors\":0,\"OutputErrors\":0,\"UnknownActors\":0,\"AuditMessages\":1,\"CacheSize\":3,\"CacheEvictions\":0,\"RingBytes\":8388608,\"RingHighWater\":4096,\"PidNamespace\":\"host\",\"ProcLookups\":\"off\",\"LogLinesDropped\":0,\"LogBroken\":0,\"SelfCheck\":\"file:ok\",\"SelfChecksPassed\":1,\"SelfChecksFailed\":0,\"Uid\":0}"}
 ```
 
 The same `ProcessCreated` event, pretty-printed:
@@ -455,7 +592,7 @@ The same `ProcessCreated` event, pretty-printed:
   "DeviceName": "web-01",
   "DeviceId": "0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c",
   "SensorBootId": "b007b007-test",
-  "SensorVersion": "ref-0.6.0",
+  "SensorVersion": "ref-0.7.0",
   "ActionType": "ProcessCreated",
   "ReportId": 3,
   "FileName": "curl",
@@ -505,7 +642,7 @@ A heartbeat, pretty-printed. On a real host it also carries a `Kern` block descr
   "DeviceName": "web-01",
   "DeviceId": "0f3c9a1e5b7d4e2a8c6b1d0e9f8a7b6c",
   "SensorBootId": "b007b007-test",
-  "SensorVersion": "ref-0.6.0",
+  "SensorVersion": "ref-0.7.0",
   "ActionType": "SensorHeartbeat",
   "ReportId": 8,
   "AdditionalFields": {
@@ -591,7 +728,7 @@ The profile column says from which profile on a type is on: **m**inimal, **b**al
 | `MemfdCreated` | m | A file in memory | `Flags` |
 | `ProcessTraced` | m | ptrace attach, seize, traceme | `Request`, `TracerPid`, `TracerFileName`, `TargetPid`, `TargetTid`, `TargetFileName`, `TargetProcessUniqueId`, `TargetPidArgument`, `TargetUnresolved` |
 | `ProcessMemoryWritten` | m | `process_vm_writev` into another process | `TargetPidArgument`, `TargetFileName`, `TargetProcessUniqueId` |
-| `CredentialsChanged` | b | A running process changed its user or group ids | `Old`, `New` (all eight ids) |
+| `CredentialsChanged` | b | A running process changed its user or group ids. The same change again is not reported (`sshd` and `sudo` go back and forth between two accounts), unless the process had no right to it: a daemon that gave up root for good and is root again | `Old`, `New` (all eight ids) |
 | `BpfProgramLoaded` | m | | `ProgId`, `ProgType` (or `ProgTypeId`), `ProgName` |
 | `KernelModuleLoaded`, `KernelModuleUnloaded` | m | | `ModuleName` |
 | `KexecLoaded` | m | Another kernel was loaded | |
@@ -609,7 +746,7 @@ The profile column says from which profile on a type is on: **m**inimal, **b**al
 | `LogonSessionEnded` | v | | |
 | `PasswordChangeAttempt` | m | | `Operation`, `Failed`, `ClaimedExe` |
 | `UserAccountCreated`, `UserAccountDeleted`, `UserAccountModified` | m | What useradd, usermod, chage and the like report. `AccountName` is the account that was changed | `Operation`, `Failed`, `ClaimedExe` |
-| `UserAccountAddedToLocalGroup`, `UserAccountRemovedFromLocalGroup`, `SecurityGroupCreated`, `SecurityGroupDeleted` | m | | `GroupName`, `Operation`, `Failed`, `ClaimedExe` |
+| `UserAccountAddedToLocalGroup`, `UserAccountRemovedFromLocalGroup`, `SecurityGroupCreated`, `SecurityGroupDeleted` | m | | `GroupName`, `GroupId`, `Operation`, `Failed`, `ClaimedExe` |
 | **health** | | | |
 | `SensorHeartbeat`, `SensorDropped` | always | See [Integrity and loss accounting](#integrity-and-loss-accounting) | |
 
@@ -619,7 +756,7 @@ Markers any event can have: `UserNamespace` (the process is in a user namespace 
 
 | Code | Meaning | Restarted by the unit |
 |---|---|---|
-| 0 | Stopped in order | No |
+| 0 | Stopped in order | Yes, unless `systemctl stop` did it |
 | 1 | A failure that may pass: out of descriptors or memory, unwritable output directory, loader died | Yes, every 5 s |
 | 2, or ended by a signal | A crash (panic, or the watchdog's SIGABRT) | Yes |
 | 10 | Not enough privilege to load BPF programs | No |
@@ -629,6 +766,42 @@ Markers any event can have: `UserNamespace` (the process is in a user namespace 
 | 64 | A mistake in the arguments or the configuration file | No |
 
 Codes 10 to 13 also appear in the last heartbeat (`Reason` = `kern_exit`, `KernExitCode`, `KernError`). The full list of symptoms, causes and fixes is in [`sensor/TROUBLESHOOTING.md`](sensor/TROUBLESHOOTING.md).
+
+---
+
+## Sending the events on
+
+The sensor itself has no network, so whatever carries the events away reads the files. There are three ways, and they can run side by side:
+
+| Way | For | Where |
+|---|---|---|
+| Azure Monitor Agent | Microsoft Sentinel, hosts in Azure or connected with Arc | [Sentinel integration](#sentinel-integration), below |
+| The kit's shipper: `shipping/setup.sh`, or `--ship` with the one-line installer | Everything else, and Sentinel without that agent | [`shipping/README.md`](shipping/README.md) |
+| An agent you already have | Fluent Bit, Filebeat, OpenTelemetry Collector, rsyslog, Splunk's forwarder | [`shipping/agents/`](shipping/README.md#an-agent-you-already-have) |
+
+The shipper is [Vector](https://vector.dev), set up as a service of its own for each destination, with an account that can read the event files and nothing else. `setup.sh` fetches it, compares the checksum, asks for what is missing, and says whether the destination takes the events:
+
+```bash
+cd /opt/yelloweye/shipping
+sudo ./setup.sh --list
+sudo ./setup.sh s3 --set S3_BUCKET=my-logs --set S3_REGION=eu-central-1
+sudo ./setup.sh splunk --env-file /root/splunk.env          # SPLUNK_HEC_URL=..., SPLUNK_HEC_TOKEN=...
+sudo ./setup.sh --status
+```
+
+| Goes to | Destinations |
+|---|---|
+| Storage and staging | [Amazon S3](shipping/README.md#amazon-s3-and-stores-like-it) and stores like it (MinIO, R2, Ceph), [Azure Blob Storage](shipping/README.md#azure-blob-storage), [Google Cloud Storage](shipping/README.md#google-cloud-storage), [Kafka and Azure Event Hubs](shipping/README.md#kafka-and-azure-event-hubs), [a directory or a share](shipping/README.md#a-directory-or-a-share) |
+| A SIEM | [Splunk](shipping/README.md#splunk), [Elastic](shipping/README.md#elastic), [OpenSearch](shipping/README.md#opensearch), [CrowdStrike Falcon LogScale and Next-Gen SIEM](shipping/README.md#crowdstrike-falcon-logscale-and-next-gen-siem), [Google Security Operations](shipping/README.md#google-security-operations-chronicle), [Loki](shipping/README.md#grafana-loki), [Datadog](shipping/README.md#datadog), [Sentinel through its API](shipping/README.md#microsoft-sentinel-without-ama), [QRadar, ArcSight and Graylog by syslog](shipping/README.md#syslog-qradar-arcsight-graylog), [Cribl, Sumo Logic, Panther, Logstash by HTTP](shipping/README.md#any-http-collector) |
+| Out of a bucket again | [Athena, DuckDB, and the SIEMs that read buckets](shipping/README.md#from-a-bucket-into-a-siem) |
+
+In a bucket the events are gzipped JSON lines, in directories by the hour in which they happened, which is what Athena, Spark, Splunk's and Elastic's S3 inputs and Sentinel's storage connector expect:
+
+```text
+s3://my-logs/yelloweye/dt=2026-12-24/hour=11/web-01-20261224T110512Z-0b7f3c52-6f0e-4e0e-9a55-0d6b3f6d1c11.json.gz
+```
+
+Everything arrives at least once: the shipper goes on from the last place the destination has confirmed, through outages, restarts and refused credentials. No destination was tested with a vendor's cloud. [What was tested, and against what](shipping/README.md#what-was-tested-and-against-what) says which ones ran against the real server and which against a stand-in.
 
 ---
 
@@ -728,7 +901,7 @@ auditd is the Linux Audit subsystem's user-space daemon. It is mature, ships eve
 | **Secrets on command lines** | Logged in full, hex-encoded only where the rule above applies; there is no redaction step | Redacted in the daemon, and again in the DCR transform |
 | **Cost under an exec storm** (kit bench, 2 vCPU) | One `execve` rule: **0.80x to 0.84x** exec throughput, +22 to 24 µs of kernel time per exec, 102 ms of auditd CPU per 1,000 execs | `ye_exec` costs **2.5 to 2.7 µs** per exec, and an exec workload with all modules on stayed within noise (0.97x to 1.02x). This was a different harness; see the caveat below |
 | **When it cannot keep up** | When the backlog (default 64) fills, the auditing process **waits**, up to `backlog_wait_time` (default 60 s), and then the failure flag decides: silent, printk or panic. Losses show in the `lost` counter of `auditctl -s` [5] | Never slows the workload. A full ring drops the record and counts it, and every loss arrives in Sentinel as a `SensorDropped` event with a count and a reason, while `ReportId` gaps catch anything lost after the sensor |
-| **Sharing the host** | The kernel accepts one registered audit daemon and refuses to replace a live one. go-audit and osquery's audit mode compete with auditd for that socket. Since Linux 3.16 there is a best-effort, read-only multicast group, which needs `CAP_AUDIT_READ` and works only in the initial network namespace [6] | Uses BPF for its events and that multicast group for logons, so it displaces neither auditd nor an audit plugin |
+| **Sharing the host** | The kernel accepts one registered audit daemon and refuses to replace a live one. go-audit and osquery's audit mode compete with auditd for that socket. Since Linux 3.16 there is a best-effort, read-only multicast group, which needs `CAP_AUDIT_READ` and works only in the initial network namespace [6] | Reads with BPF where the messages enter, and joins that multicast group besides, so it displaces neither auditd nor an audit plugin |
 | **Containers** | Audit control is refused outside the initial user namespace. The "audit container identifier" patch series (last posted as v10 in December 2020) was never merged, so records carry no container ID [7] | `ContainerId` and `UnitName` from the cgroup path. The heartbeat reports `PidNamespace`, and `--procfs` supports running without the host's PID namespace |
 | **io_uring** | Syscall rules (`-S openat` and the like) do not see io_uring operations. Linux 5.16 added `AUDIT_URINGOP` records and a `uring` filter, but many operations opt out (READ, WRITE, SEND, RECV among them), so coverage is partial [8] | File operations through io_uring are **not seen** (a known gap); that a process set up a ring is (`IoUringCreated`). TCP connections and UDP datagrams sent through io_uring are seen, because they are taken below the system call |
 | **Health in the SIEM** | `auditctl -s` on the host reports the backlog and the `lost` counter [5]. Liveness and end-to-end checks in the SIEM have to be built around it | A heartbeat every 60 s with every counter, a self-check that proves the pipeline end to end, and silence, integrity and gap queries in Sentinel |
@@ -780,13 +953,20 @@ BPF facts used elsewhere in this README: the BPF ring buffer, https://www.kernel
 
 ## Testing and evidence
 
-Every measurement in this README comes from a test in this repository, and the raw output is committed under [`exec-corpus/results/`](exec-corpus/results/) (v2 to v10). Results of this version:
+Every measurement in this README comes from a test in this repository, and the raw output is committed under [`exec-corpus/results/`](exec-corpus/results/) (v2 to v11). Results of this version:
 
 | Test | Command | Result |
 |---|---|---|
 | Kit self-test (offline) | `python3 sentinel/tools/selftest_kit.py` | 30 passed, 0 failed |
 | Exec corpus (30 exec methods) | `exec-corpus/harness.sh` with `SENSOR_GLOB` | 30 of 30, against strace (2026-12-24) |
-| Distribution kernels (3.10 to 7.3, x86_64 and arm64) | `exec-corpus/kernel-lab/run.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback ([table](exec-corpus/results/v10/kernel-lab.md)) |
+| Distribution kernels (3.10 to 7.3, x86_64 and arm64) | `exec-corpus/kernel-lab/run.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback ([table](exec-corpus/results/v11/kernel-lab.md)) |
+| Whole distributions: the one line, the service, logons, accounts, a restart, updating, uninstalling | `exec-corpus/distro-lab/run.py` | @@DISTRO-RESULT@@ ([table](exec-corpus/results/v11/distributions.md)) |
+| Every combination of settings | `exec-corpus/config-matrix/matrix.py` | 9,486 configurations checked, 104 mistakes tried, 66 live runs that cover every pair of 25 settings: 0 wrong |
+| Every destination of the shipper: an outage, a kill, refused credentials | `exec-corpus/shipping/lab.py` | @@SHIP-RESULT@@ ([table](exec-corpus/results/v11/shipping.md)) |
+| What the shipper does with everything a refusal can look like | `exec-corpus/shipping/lab.py --poison`, `guard.py` | @@POISON@@ |
+| The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | @@ONELINE@@ |
+| Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
+| What the documentation shows | `exec-corpus/dev/docs_check.py` | @@DOCS-CHECK@@ |
 | Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,237 expectations, 0 failures, in each of three configurations (as installed, non-root account, `--verify-entry`) |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |
@@ -801,7 +981,7 @@ Every measurement in this README comes from a test in this repository, and the r
 | Fuzzing | `go test -fuzz` over 12 targets | No failure in 2.5 million executions |
 | Loader decisions for other kernels | `./bin/ye-kern --self-test` | 4,181 of 4,181 |
 
-Most of these ran on one machine whose kernel refuses the two UDP programs; UDP and DNS events were tested on the lab's kernels. What was not run again for v10 is listed in [`exec-corpus/results/v10/README.md`](exec-corpus/results/v10/README.md).
+Most of these ran on one machine whose kernel refuses the two UDP programs; UDP and DNS events were tested on the lab's kernels. What was not run again for v11 is listed in [`exec-corpus/results/v11/README.md`](exec-corpus/results/v11/README.md).
 
 The tests that load BPF programs run as root and flood the host with events. **Run them on lab VMs only.** Several refuse to start next to a running sensor (`sudo systemctl stop yelloweyed` first).
 
@@ -823,7 +1003,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 - **Descriptor races.** A second thread can replace a just-returned descriptor before the sensor looks at it. Creates confirmed by `O_CREAT|O_EXCL` are then reported as `object_mismatch`; other opens are missed without a trace.
 - **`FileModified` means opened for writing**, not that anything was written. That is what a detection needs, and it costs one event for each open instead of one for each write.
 - **What a logon message says is its sender's word.** The audit messages come from sshd, sudo, login and the account tools. A process with `CAP_AUDIT_WRITE` can send its own; `ClaimedExe` shows when the program that sent one is not the program it names.
-- **Account names in a container** are looked up in the host's `/etc/passwd`.
+- **Account names in a container** are looked up in the host's `/etc/passwd`. In messages about changed accounts and groups a number from a container stays a number.
 - Only the first 4,095 bytes of a command line are captured (`ArgvTruncated`, `ArgvBytes`).
 
 **What is sampled or limited, and counted**
@@ -833,13 +1013,15 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 
 **What depends on the host**
 
-- **Logons need auditing enabled** (`auditctl -s`: `enabled 1`) and Linux 3.16 or later. Without them `LogonSuccess` is taken from new session numbers and has no address, and `LogonFailed` and account changes do not arrive.
+- **Logons on kernels that cannot run BPF programs need auditing enabled** (`auditctl -s`: `enabled 1`) and Linux 3.16 or later. Without them `LogonSuccess` is taken from new session numbers and has no address, and `LogonFailed` and account changes do not arrive. Every other kernel reports them whether auditing is on or not.
+- **AppArmor and SELinux are not asked** whether a program may send messages about logons. One of root's that they forbid it to is reported all the same, where the kernel would refuse the message. Without root's right to it (`CAP_AUDIT_WRITE` on the host) nothing is taken from anybody.
+- **An account tool that reports to nobody** is not seen as one. `chpasswd` on RHEL and its relatives is built without PAM and sends no message; that `/etc/shadow` was changed shows as a file event.
 - **Kernels that cannot run BPF programs** (RHEL 7, Debian 10, Ubuntu 20.04 before 5.11, SLES 15 SP3 and older) give process, credential and logon events only, read from `/proc` a moment after the fact: a program that ends at once can have no command line, and one that is replaced by another at once (`timeout`, `env`) shows the second one twice.
-- **Fully preemptible kernels from 7.0 on** (Arch's default, for one) can skip a program while it is preempted. Every program has a second copy that covers for it; `RecursionMissesAtMost` in the heartbeat is the most that can have been missed.
+- **Fully preemptible kernels from 7.0 on** (Arch's default, for one) can skip a program while it is preempted. The programs that run often have a second copy that covers for it. The two rare ones have none (`ye_kmod` for module loads, `ye_audit` for the messages about logons): there it takes two of the same within microseconds on one CPU. `RecursionMissesAtMost` in the heartbeat is the most that can have been missed.
 
 The fix for the first item and the path problems is to hook the operation rather than the system call (fentry or BPF LSM). Which kernels allow that differs a great deal more, so it is not in this version.
 
-**Not tested:** a distribution's own systemd, sshd, PAM and SELinux together with the sensor (the lab boots the distribution's kernel with the kit's user space); Docker and Kubernetes; Azure Monitor Agent itself; syslog over a real network; suspend and resume; lockdown `confidentiality`.
+**Not tested:** Kubernetes; Azure Monitor Agent itself; a cloud or SIEM vendor's own service at the other end of the shipper; Splunk's Universal Forwarder; suspend and resume; lockdown `confidentiality`; a distribution on real hardware or a real hypervisor (the lab emulates the processor, so nothing about speed can be read off it).
 
 ---
 
@@ -862,6 +1044,15 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 
 ## Upgrading
 
+**From kit v10.** Run the one-line installer, or `sudo ./install.sh --enable`. The configuration, the table and the queries stay as they are; no event type and no column was added or renamed. Six things are different afterwards:
+
+- Failed logons and changes of accounts arrive on hosts where auditing is off as well, which is what stock Debian and Ubuntu are. Expect events where there were none.
+- There are fewer `CredentialsChanged` events: a program that switches back and forth between two accounts, as sshd and cron do, is reported once for each direction. A change that the process had no right to is reported every time.
+- Events about accounts have the name where the message only had a number, and those about groups have the number in `GroupId` and no longer in `AccountUid`.
+- `RawSocketCreated` belongs to the `kernel` module, where it always stood in this documentation. A configuration with `network` and without `kernel` in `modules` no longer gets it.
+- On a host where failed logons and account changes depend on its auditing after all, the heartbeat names them in `ActionsNeedAuditing`.
+- A configuration with a number out of range (a heartbeat under a second or over a day, hours below 0) or a syslog target without a port is now refused, with the reason. v10 took it and did something else. `--check-config` says so before a restart does.
+
 **From kit v9.** Install over it: `sudo ./install.sh --enable`. Then deploy the Sentinel side again (`sentinel/tools/deploy.py`): the table has four more columns, the DCR streams them, and there are two more functions. Until that is done the new columns are dropped on the way and everything else arrives. Three things change for existing queries:
 
 - There are more event types. The profile `balanced` writes everything v9 did and most of the new ones; `minimal` leaves out some that v9 wrote (exits, failed connections, deletes, renames, changed credentials).
@@ -876,14 +1067,16 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 
 | Path | What it is |
 |---|---|
-| [`DEPLOY-AND-TEST.md`](DEPLOY-AND-TEST.md) | The runbook: offline checks, lab hosts, Sentinel deployment, canary, rollout. **Start here to deploy** |
+| [`INSTALL.md`](INSTALL.md) | Installing, by distribution, by hand, without the internet, on many hosts. **Start here for a host** |
+| [`shipping/README.md`](shipping/README.md) | Sending the events to a SIEM, a bucket or a queue, with and without the kit's shipper |
+| [`DEPLOY-AND-TEST.md`](DEPLOY-AND-TEST.md) | The runbook for Microsoft Sentinel: offline checks, lab hosts, deployment, canary, rollout. **Start here for Sentinel** |
 | [`sensor/README.md`](sensor/README.md) | The reference sensor in depth: modules, kernels, systemd versions, containers, syslog, tests |
 | [`sensor/TROUBLESHOOTING.md`](sensor/TROUBLESHOOTING.md) | Symptom, cause and fix for every fault provoked on the test VM |
 | [`exec-corpus/README.md`](exec-corpus/README.md) | The exec corpus: what any sensor sees, with host-safety guarantees |
 | [`SECURITY-AND-PERFORMANCE.md`](SECURITY-AND-PERFORMANCE.md) | Kit v3: TOCTOU, argv spoofing, least privilege, the cost of each observer including auditd, Sentinel cost |
 | [`REVIEW-V4.md`](REVIEW-V4.md) | Performance (syscall tax, per-event cost), security review, telemetry acceptance |
-| [`REVIEW-V10.md`](REVIEW-V10.md) | This version: compatibility, security, telemetry, configuration and performance, what was found and fixed, and the measurements |
-| [`REVIEW-V5.md`](REVIEW-V5.md) to [`REVIEW-V9.md`](REVIEW-V9.md) | Each earlier release's bug and security pass, what changed, what was run again, and what stayed open |
+| [`REVIEW-V11.md`](REVIEW-V11.md) | This version: the installer, the shipper, every combination of settings and real distributions, what was found and fixed, and what stays open |
+| [`REVIEW-V5.md`](REVIEW-V5.md) to [`REVIEW-V10.md`](REVIEW-V10.md) | Each earlier release's bug and security pass, what changed, what was run again, and what stayed open |
 | [`COMMENTING.md`](COMMENTING.md) | What a comment in this kit says, and how a comments-only change is proven |
 | (not in this repository) | The companion research document, *Linux Telemetry Sensor: snoopy, the Alternatives, and a Defender-Style Design for Sentinel*, which the reviews refer to as "the research doc" |
 | `sensor/bpf/` | Kernel programs (`yelloweye.bpf.c`), CO-RE type declarations, wire ABI |
@@ -892,7 +1085,13 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 | `sensor/yelloweyed.json`, `sensor/yelloweyed-example.json` | The default configuration, and one with every entry in use |
 | `sensor/bin/` | The tested x86_64 binaries, and in `aarch64/` the arm64 ones, each with `SHA256SUMS` and `BUILDINFO` |
 | `sentinel/functions/`, `sentinel/queries/` | KQL functions and health queries |
+| `get.sh` | The one-line installer |
+| `shipping/setup.sh`, `shipping/run.sh` | Sets up the shipper for a destination; keeps it from losing what a destination refuses |
+| `shipping/vector/`, `shipping/agents/`, `shipping/consumers/` | The 15 destinations; configurations for other agents; index templates, a bucket policy, SQL for Athena and DuckDB |
 | `exec-corpus/kernel-lab/` | Fetches the kernels of distributions and runs the sensor on each in QEMU |
+| `exec-corpus/distro-lab/` | Boots the publishers' cloud images and installs the kit with the one line |
+| `exec-corpus/config-matrix/` | Every combination of the settings through `--check-config`, and every pair of them live |
+| `exec-corpus/shipping/` | Every destination with outages, crashes and refused credentials; the agents; the SQL files |
 | `sentinel/tools/` | `deploy.py`, validators, synthetic event generator, redaction source, KQL checker, Microsoft API specs used for validation |
 | `exec-corpus/results/` | Every test result, per kit version (results up to v8 still say `cmdwatchd` and `cw-kern`) |
 

@@ -1,0 +1,106 @@
+# Yelloweye v11: One Line to Install, a Way to Every SIEM, and Real Distributions
+
+TachTech Detection Engineering · Review · 24 December 2026
+
+Scope: can somebody who has never seen this kit install it with one line, configure it from examples, and get the events into something other than Sentinel; and does every combination of the settings do what it says. The versions are `yelloweyed` ref-0.7.0 with `ye-kern` 0.5.0, wire ABI 3.
+
+Tags: [VERIFIED: source], [INFERENCE: basis], [ASSUMPTION: basis], [SPECULATION]. "Lab" as a source means a file in `exec-corpus/results/v11/`.
+
+## Bottom line
+
+1. **One line installs it**, on @@DISTRO-N@@ images of distributions as their publishers ship them, from CentOS 7 to Arch, with their own systemd, sshd, PAM, SELinux and AppArmor (section 1) [VERIFIED: lab, `distributions.md`]. v10 had met the distributions' kernels only.
+2. **That found the most important defect of v10**: failed logons and changes of accounts did not arrive on a stock Debian or Ubuntu, because auditing is switched off there and the kernel then passes no message on. The sensor now reads them where they enter the kernel, and it does not matter whether auditing is on (section 2) [VERIFIED: lab].
+3. **The events go to 15 kinds of destination** with a shipper of its own, and nothing is lost when a destination is down, refuses the credentials, or the shipper is killed. No destination was a vendor's cloud: four ran against the real server, two against one that speaks the protocol, nine against a stand-in (section 3) [VERIFIED: lab, `shipping.md`].
+4. **9,486 combinations of settings were checked, and every pair of 25 settings ran live** (section 4) [VERIFIED: lab, `config-matrix.md`]. Five settings did something other than they said.
+5. **The documentation is run, not only written.** A test takes the configurations, commands, links and options out of the documents and tries them (section 5).
+
+## 1. Real distributions
+
+`exec-corpus/distro-lab/` boots the publisher's cloud image in an emulator, runs `curl ... | sudo bash` in it with the kit from a web server beside it, does ordinary administration with the distribution's own tools (accounts, groups, sudo, su, passwd, a unit, a mount, a module, files, connections, DNS), logs in over ssh with a key and with a wrong password, restarts the host, runs the line again, and uninstalls. Every act has to be in the events, and everything the sensor wrote has to be at the destination of the shipper. The table is in [`distributions.md`](exec-corpus/results/v11/distributions.md).
+
+What it found, all of it invisible in a lab that brings its own user space:
+
+| # | Weight | Defect | What changed | Since |
+|---|---|---|---|---|
+| 1 | High | Failed logons and account changes did not arrive where auditing is off, as on every stock Debian and Ubuntu | a program at the entrance of the audit system (`audit_receive`), which sees a message before the kernel throws it away. It asks for the right the kernel asks for (`CAP_AUDIT_WRITE` on the host, of the sender and of whoever opened the socket) | v10 |
+| 2 | High, arm64 | Debian and Ubuntu give kprobes to root only (`kernel.perf_event_paranoid` 3 and 4). arm64 before Linux 6.4 has nothing but kprobes for three of the programs, so DNS queries and UDP were missing there under the service's own account (the heartbeat said so) | functions are hooked by fentry wherever the kernel has it, which needs no such right; on the rest the installer starts the service as root, with the capabilities it needs and no others | v10 |
+| 3 | Medium | RHEL's `groupadd`, `passwd` and `userdel` report numbers and no names, so the events had none | the name is looked up, in the files as they were before the change as well, because that is where a deleted account still is | v10 |
+| 4 | Medium | One logon was ten and more `CredentialsChanged`, because sshd and sudo go back and forth between two accounts | each change is reported once per program run, and one that the process had no right to every time | v10 |
+| 5 | High, new in v11 | The shipper could not start on systemd before 239 (CentOS 7, Ubuntu 18.04, Amazon Linux 2): its filter of system calls names a group that such a systemd does not know, and what is left of the filter is nearly nothing | a drop-in, as the sensor has had one since v10 | v11 |
+
+**A note on RHEL's `chpasswd`.** It sends no message, because it is built without PAM there [VERIFIED: lab, `chpasswd_pam`]. The change of `/etc/shadow` is a file event; `PasswordChangeAttempt` comes from `passwd`.
+
+## 2. What else the tests of the settings found
+
+| # | Weight | Defect | What changed | Since |
+|---|---|---|---|---|
+| 1 | Medium | With `"modules": ["process", "kernel"]` no `RawSocketCreated` arrived: the switch for that system call hung on the network module | it hangs on the kernel module | v10 |
+| 2 | Low | A 32-bit program's `accept` and UDP `bind` were still reported after those types had been switched off | the switch is asked there too | v10 |
+| 3 | Low | `"heartbeat": "0s"`, negative `keep-hours` and `cache-max`, a syslog target without a port and a relative path of a socket were accepted, and the sensor did something else than one would think | refused, by `--check-config` too, with the reason | v10 |
+| 4 | Low | Which modules belong to which event type was written down twice, in the loader and in the daemon, and nothing compared them | a unit test does | v10 |
+
+## 3. Shipping
+
+The sensor has no network, by design, so something else reads its files. For Sentinel that is Azure Monitor Agent. For everything else there is `shipping/setup.sh`, which sets up [Vector](https://vector.dev) as a service of its own per destination, and [`shipping/README.md`](shipping/README.md) also has configurations for the agents a host may have already.
+
+**Why not Vector by itself.** When a destination refuses a request in a way Vector does not try again, Vector drops the events, sends the next ones, and its position in the files moves past the hole [VERIFIED: lab, `shipping.md`: 500 of 2,500 events lost with Splunk, LogScale and Cloud Storage]. A token that ran out over a weekend is then a weekend without events and without a word. `shipping/run.sh` keeps a copy of the position that is only moved while nothing was dropped, and goes back to it. An event that a destination objects to for its contents is passed over after an hour, with at most 19 others of its request, and the journal says so. When request after request is refused, that is a setting and not an event, and nothing is passed over. Telling the two apart is the hardest part of the shipper; it was done twice (section 6).
+
+**What it may do.** An account of its own, no capability, the event files read-only, its own directory for writing. Secrets are in files for root and that account, one each, and neither in the configuration nor on a command line [VERIFIED: lab, `oneline.md`].
+
+**The test** (`exec-corpus/shipping/lab.py`) sends 2,500 recorded events to each destination while the destination goes away, the shipper is killed with SIGKILL, and the credentials are refused for a while. All of them have to be there afterwards, as they were written. A second run with a wrong secret has to deliver nothing and say so. It ran with both forms of the events and with two versions of Vector. Three designs that looked right failed it: a document ID in an Elasticsearch data stream (an event that is sent again is refused as a conflict, and taken for lost, for ever), an OpenTelemetry Collector without a queue on disk, and Vector's own handling of 403.
+
+| Destination was | Which |
+|---|---|
+| the real server | Elasticsearch 9.2.3, OpenSearch, Apache Kafka, Loki |
+| one that speaks the protocol and checks signatures | S3 (Versity gateway), Azure Blob Storage (Azurite) |
+| a stand-in written from the vendor's documentation | Splunk HEC, LogScale, Google Cloud Storage, Google SecOps, Datadog, Sentinel's Logs Ingestion API, HTTP, syslog over TLS, a directory |
+
+## 4. Every combination of settings
+
+`exec-corpus/config-matrix/matrix.py` has three parts:
+
+- **`--check`**: 9,486 configurations through `--check-config`: each value of each setting with each value of every other, and all combinations of the main ones. What the sensor says it will do is compared with what a second, independent reading of the documentation says it should.
+- **`--mistakes`**: 104 wrong or borderline configurations; 91 have to be refused with a reason, 13 are allowed.
+- **`--live`**: 66 runs of the sensor that together have every pair of values of 25 settings. In each, a program does one act of every kind, and the events that arrive have to be exactly those that the configuration asks for, in the shape it asks for.
+
+## 5. The documentation
+
+`exec-corpus/dev/docs_check.py` reads the documents and tries what they show: @@DOCS-CHECK@@. The recipes in `README.md` have a test of their own (`TestRecipes`): each leaves out what its text says and nothing next to it. The commands of "Without systemd" and "Containers" are run in containers of Debian and Alpine by `exec-corpus/telemetry/docker.py`, and the SQL files by `exec-corpus/shipping/consumers.py`.
+
+On its first run it found two of the recipes wrong, both written that day.
+
+## 6. Two reviews of the finished v11
+
+When everything above was done, two reviewers who had not written it read the code and the documents and tried to break them, one the sensor, one the installer and the shipper. They reported 42 points. All are fixed, and those of a program have a test. The ones that mattered:
+
+| Weight | Defect | What changed |
+|---|---|---|
+| High | A crash at the moment Vector writes its position left a file behind that Vector prefers at the next start: events could be skipped without a word | `run.sh` removes it. Test: `guard.py`, and `lab.py --poison` with the real Vector |
+| High | More than five events that a destination refuses for their contents, spread over one burst, were taken for a wrong setting, and the shipper stood still for ever | "One after another" is now read off the numbers of the requests |
+| High | The refusals of Elasticsearch and Datadog for the contents of an event were not recognised as such: that event held up all others for ever | Each refusal is judged by itself, with the words of the real servers. While events are passed over, one for another reason ends that at once |
+| Medium | A refused shipper started again every ten seconds and sent the same good events each time | The pause grows to five minutes, and requests are small from the first refusal on |
+| Medium | Running `setup.sh` again reported "delivered" from what had been delivered before, and a mistake in the new settings replaced a configuration that worked | It waits for a new confirmation, and tests everything new beside the old |
+| Medium | The directory above the shipper's own belonged to its account, and root worked in there | It is root's, and root reads the account's files as that account |
+| Medium | A service that changed between its own account and root could not go on writing the file of the hour | `install.sh` hands the files over |
+| Medium | A `%` in the address or the secret of an HTTP collector was read as a date | It arrives as it is |
+| Medium | A program could keep the sensor busy with refused audit messages, and two messages in one packet were read as one | The hook asks for the right first and reads up to four |
+| Low | In the fallback without BPF, a process that changed its account and ended at once was missing its `CredentialsChanged` | The kernel's message has the two ids that matter; `/proc` only adds the rest |
+
+Making the new tests harder found two more in `run.sh`. A Vector that logs without a pause kept the position from ever being taken. And bash 4.2 (CentOS 7) throws away the part of a line it has read when its time is up, and with it the news of a drop. `guard.py --faults` now plants 17 mistakes into `run.sh`, one after another, and each has to be noticed.
+
+## 7. Tests
+
+| Test | Result |
+|---|---|
+@@TESTS@@
+
+Output and conditions: [`exec-corpus/results/v11/README.md`](exec-corpus/results/v11/README.md), which also lists what was not run again.
+
+## 8. What was not tested, and what stays open
+
+- **No account at a cloud or a SIEM vendor.** The stand-ins check address, credentials, headers and form. Try a destination that has only met a stand-in with one host first. The inputs with which SIEMs read buckets are pointers to the vendors' instructions; only DuckDB and, without an account, Athena's statement were tried.
+- **Splunk's Universal Forwarder** did not run: `shipping/agents/splunk/` is written from Splunk's documentation.
+- **Kubernetes, a live Azure Monitor Agent, lockdown `confidentiality`, real hardware.** The lab emulates the processor, x86_64 and arm64.
+- **The one line trusts GitHub.** The checksums in the kit show damage and not who made it. `INSTALL.md`, "Without piping into a shell", has the way around that; signed releases would be the better answer and need a key that somebody keeps.
+- **A 400 for one event holds up the ones behind it for an hour**, by design (section 3). Whoever can make the sensor write an event that the destination refuses can use that. A destination that objects to single events often needs its mapping mended, not a shorter wait.
+- **The limits of the hook level** are those of v10: see `README.md`, "Known gaps".
