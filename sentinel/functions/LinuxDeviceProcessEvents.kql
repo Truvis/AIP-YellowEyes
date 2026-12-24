@@ -4,14 +4,18 @@
 // FolderPath is the executed file as the kernel resolved it, ExecPath the string that was
 // passed to exec. ProcessUniqueId names one image of one process: a process that replaces its
 // image gets a new id, and AdditionalFields.PreviousProcessUniqueId links the two.
-// ProcessExited has the exit code or the signal in AdditionalFields.
+// ProcessExited has the exit code or the signal in AdditionalFields. ContainerId is the id of the
+// container the process runs in, UnitName its systemd unit; both come from its control group.
+// AdditionalFields.Source "procfs" marks a host whose kernel cannot run the sensor's BPF programs:
+// there the columns were read a moment after the exec, and a program that had ended by then has
+// "unknown" as its name and AdditionalFields.ImageUnavailable.
 LinuxSensorEvents_CL
 | where ActionType in ("ProcessCreated", "ProcessExited")
 | project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, FileName, FolderPath, SHA256, FileSize,
           ProcessId, ProcessCommandLine, ProcessCreationTime, ProcessUniqueId, ProcessComm, ExecPath,
           ProcessCurrentDirectory, ProcessTty, IsMemfdExec, IsLoaderExec,
-          AccountName, AccountUid, LoginUid, LoginSessionId, ContainerId,
-          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessId,
+          AccountName, AccountUid, LoginUid, LoginSessionId, ContainerId, UnitName,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA256, InitiatingProcessId,
           InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
           InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
           AdditionalFields, SensorVersion, SensorBootId, ReportId

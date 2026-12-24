@@ -7,8 +7,9 @@ AdditionalFields {"synthetic": true}. Addresses are documentation ranges
 (203.0.113.0/24, 198.51.100.0/24), so nothing here can be mistaken for real activity.
 
 The scenario per host, in order: heartbeat; sshd -> bash login; sudo to root;
-curl downloads to /dev/shm; chmod +x; the payload runs and connects out;
-a fileless (memfd) exec; a cron file drop; a listener on 4444; process exits.
+curl downloads to /dev/shm; chmod +x; the payload runs, looks up a name and connects
+out; it reads /etc/shadow and adds an account; a fileless (memfd) exec; a cron file drop;
+a changed sshd_config; a listener on 4444; process exits.
 
 Usage:
   gen_events.py --dir /var/log/yelloweye --hosts 2 --rounds 1 [--group yelloweye-logreaders] [--gap]
@@ -98,14 +99,18 @@ def scenario(h, t0, gap, secret=False):
 
     # the reference sensor's heartbeat fields, so the health queries can be tried on synthetic data
     emit("SensorHeartbeat", AdditionalFields=json.dumps({
-        "synthetic": True, "Reason": "interval", "UptimeSec": 3600, "Modules": "process,file,network,kernel", "ModulesMissing": "",
-        "ProgramsMissing": "", "ActionsMissing": "", "Snapshot": "full", "PidNamespace": "host", "ProcLookups": "on", "LogLinesDropped": 0, "LogBroken": 0, "Written": h.seq,
+        "synthetic": True, "Reason": "interval", "UptimeSec": 3600, "Modules": "process,file,network,kernel,logon", "ModulesMissing": "",
+        "ProgramsMissing": "", "ActionsMissing": "", "Profile": "balanced", "ActionsOff": "FileOwnerChanged,FileSystemUnmounted,LogonSessionEnded", "Config": "builtin", "Snapshot": "full", "PidNamespace": "host", "ProcLookups": "on", "LogLinesDropped": 0, "LogBroken": 0, "Written": h.seq,
         "KernelSubmitted": h.seq, "KernelDropped": 0, "RateLimited": 0, "RecursionMisses": 0, "Unaccounted": 0, "DecodeErrors": 0,
         "OutputErrors": 0, "UnknownActors": 0, "SyscallsSkipped": 0, "ObjectMismatches": 0, "RingBytes": 8388608,
         "RingHighWater": 65536, "SelfCheck": "file:ok", "SelfChecksPassed": 60, "SelfChecksFailed": 0, "Uid": 990,
         "Kern": {"snapshot": "full", "verify_entry": False}}, separators=(",", ":")))
     sshd = {"FileName": "sshd", "FolderPath": "/usr/sbin/sshd", "ProcessId": 812, "ProcessCommandLine": "sshd: analyst [priv]",
             "ProcessCreationTime": iso(t - timedelta(days=3)), "ProcessUniqueId": f"{h.boot_id[:8]}-812-0", "AccountName": "root"}
+    emit("LogonFailed", LogonType="RemoteInteractive", AccountName="analyst", RemoteIP="198.51.100.77",
+         AdditionalFields=json.dumps({"synthetic": True, "Source": "audit", "FailureReason": "authentication", "Terminal": "ssh"}), **actor(sshd))
+    emit("LogonSuccess", LogonType="RemoteInteractive", AccountName="analyst", AccountUid=1001, RemoteIP="198.51.100.77",
+         AdditionalFields=json.dumps({"synthetic": True, "Source": "audit", "Terminal": "ssh"}), **actor(sshd))
     bash = proc("/usr/bin/bash", "-bash", sshd)
     sudo = proc("/usr/bin/sudo", "sudo -i", bash)
     rootsh = proc("/usr/bin/bash", "-bash", sudo, user="root", uid=0)
@@ -120,6 +125,13 @@ def scenario(h, t0, gap, secret=False):
     payload = proc("/dev/shm/x", "/dev/shm/x --beacon", rootsh, user="root", uid=0, cwd="/root")
     emit("ConnectionRequest", RemoteIP="203.0.113.7", RemotePort=443, LocalIP="198.51.100.20", LocalPort=h.rnd.randint(32768, 60999),
          Protocol="Tcp", **actor(payload))
+    emit("DnsQuery", RemoteIP="198.51.100.53", RemotePort=53, RemoteUrl="cdn.example.net", Protocol="Udp",
+         AdditionalFields=json.dumps({"synthetic": True, "QueryType": "A"}), **actor(payload))
+    emit("SensitiveFileRead", FileName="shadow", FolderPath="/etc/shadow", **actor(payload))
+    useradd = proc("/usr/sbin/useradd", "useradd -m -s /bin/bash svc-sync", payload, user="root", uid=0, cwd="/")
+    emit("UserAccountCreated", AccountName="svc-sync",
+         AdditionalFields=json.dumps({"synthetic": True, "Source": "audit", "Operation": "add-user"}), **actor(useradd))
+    emit("FileModified", FileName="sshd_config", FolderPath="/etc/ssh/sshd_config", **actor(payload))
     emit("MemfdCreated", AdditionalFields=json.dumps({"synthetic": True, "memfd_name": "kworker"}), **actor(payload))
     proc("/memfd:kworker (deleted)", "[kworker/0:1]", payload, user="root", uid=0, cwd="/", exec_path="/dev/fd/4",
          memfd=True, tty="", file_name="memfd:kworker", comm="memfd:kworker")

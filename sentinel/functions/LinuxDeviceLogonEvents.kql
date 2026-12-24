@@ -1,0 +1,26 @@
+// Defender-shaped view of Linux sensor logon events (mirrors DeviceLogonEvents column names).
+// LogonSuccess is an opened session, LogonFailed an attempt that was refused, LogonSessionEnded
+// (off by default) the end of a session. The source is what PAM and sshd report to the kernel's
+// audit system; on a host where auditing is switched off, LogonSuccess comes from the kernel's
+// session numbers instead (AdditionalFields.Source "session_id" or "audit_login"), without an
+// address, and LogonFailed does not arrive at all.
+// LogonType: RemoteInteractive (sshd), Interactive (login, a display manager), Batch (cron, at),
+// Service (systemd), Network (file and mail servers), Elevation (sudo, su: this sensor's own word,
+// Defender has none for it) and Other.
+// FailureReason and RemoteDeviceName are columns in Defender and members of AdditionalFields here.
+// The account, the address and the result are the word of the program in InitiatingProcess: any
+// program with CAP_AUDIT_WRITE can report a logon. AdditionalFields.ClaimedExe is set where the
+// message named another program than the one that sent it, which no honest program does.
+// A process without root that gave itself a login id has logged nobody on. That is LoginUidSet, in
+// LinuxDeviceEvents.
+LinuxSensorEvents_CL
+| where ActionType in ("LogonSuccess", "LogonFailed", "LogonSessionEnded")
+| extend d = parse_json(AdditionalFields)
+| project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, LogonType, AccountName, AccountUid,
+          LogonId = LoginSessionId, RemoteIP, RemoteDeviceName = tostring(d.RemoteDeviceName),
+          FailureReason = tostring(d.FailureReason), Terminal = tostring(d.Terminal), Command = tostring(d.Command),
+          ClaimedExe = tostring(d.ClaimedExe), ContainerId, UnitName,
+          InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA256, InitiatingProcessId,
+          InitiatingProcessCommandLine, InitiatingProcessCreationTime, InitiatingProcessUniqueId,
+          InitiatingProcessAccountName, InitiatingProcessParentId, InitiatingProcessParentFileName,
+          LoginUid, AdditionalFields, SensorVersion, SensorBootId, ReportId

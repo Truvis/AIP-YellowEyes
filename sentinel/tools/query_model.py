@@ -200,8 +200,8 @@ def sensor_health(events, now, lookback=HOUR):
 
 # The SensorDropped reasons each of the two queries selects. The lists do not overlap: a reason
 # is about integrity or about capacity.
-INTEGRITY = ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch")
-LOSS = ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner")
+INTEGRITY = ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch", "proc_read_blocked")
+LOSS = ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner", "audit", "logon_table_full")
 
 
 def _dropped(events, now, lookback, by_arrival=False):
@@ -234,7 +234,7 @@ def sensor_integrity(events, now, lookback=HOUR, clock="arrival"):
             g["About"].add(str(d["About"]))
     rows = []
     for (dev, boot, reason, uniq, pid, name, folder, account), g in groups.items():
-        severity = "High" if reason in ("unaccounted", "selfcheck_failed") else "Medium" if reason == "syscall_skipped" else "Low"
+        severity = "High" if reason in ("unaccounted", "selfcheck_failed") else "Medium" if reason in ("syscall_skipped", "proc_read_blocked") else "Low"
         rows.append(dict(g, DeviceName=dev, SensorBootId=boot, Reason=reason, Severity=severity, About=sorted(g["About"]),
                          InitiatingProcessUniqueId=uniq, InitiatingProcessId=pid, InitiatingProcessFileName=name,
                          InitiatingProcessFolderPath=folder, InitiatingProcessAccountName=account))

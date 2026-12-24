@@ -14,7 +14,9 @@ LinuxSensorEvents_CL
 | summarize arg_max(TimeGenerated, SensorVersion, SensorBootId, AdditionalFields) by DeviceName
 | extend h = parse_json(AdditionalFields)
 // The numbers of the heartbeat as typed columns. They are totals since the sensor started.
-// RingUsedPct is the largest backlog the ring buffer had in that time, as a share of its size.
+// RingUsedPct is the largest backlog the ring buffer had since the heartbeat before, as a share
+// of its size. RecursionMisses is empty where the kernel can preempt the programs (Linux 7.0 on):
+// the heartbeat has RecursionMissesAtMost there, an upper bound that is no sign of a loss.
 // Snapshot is read from its old place (Kern.snapshot) for sensors from before the field.
 | extend KernelDropped = tolong(h.KernelDropped), RateLimited = tolong(h.RateLimited), Unaccounted = tolong(h.Unaccounted),
          DecodeErrors = tolong(h.DecodeErrors), OutputErrors = tolong(h.OutputErrors),

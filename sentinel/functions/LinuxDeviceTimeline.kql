@@ -3,10 +3,11 @@
 // device is matched exactly (==), which lets the engine use the index: pass the name as the sensor writes it.
 // Detail is chosen by event type, and the first case that matches wins: the command line for
 // ProcessCreated, the old and the new path for a rename, path and mode for a chmod, the path
-// for the other file events, both ends for a connection, the local end for a listener, and
-// AdditionalFields for everything else (kernel module events and the sensor's own events).
-// Known limits: AccountName is filled for process events only, and Detail is empty for
-// ProcessExited, which carries no command line.
+// for the other file events, both ends for a connection, the local end for a listener, the name
+// for a DNS query, account and address for a logon, the account for a change of one, and
+// AdditionalFields for everything else (kernel events and the sensor's own).
+// Known limits: AccountName is filled for process, logon and account events only, and Detail is
+// empty for ProcessExited, which carries no command line.
 LinuxSensorEvents_CL
 | where TimeGenerated > ago(lookback)
 | where DeviceName == device
@@ -14,7 +15,11 @@ LinuxSensorEvents_CL
     ActionType in ("ProcessCreated", "ProcessExited"), ProcessCommandLine,
     ActionType == "FileRenamed", strcat(PreviousFolderPath, " -> ", FolderPath),
     ActionType == "FileModeChanged", strcat(FolderPath, " mode ", FileMode),
-    ActionType startswith "File", FolderPath,
+    ActionType startswith "FileSystem", strcat(FolderPath, " ", AdditionalFields),
+    ActionType startswith "File" or ActionType == "SensitiveFileRead", FolderPath,
+    ActionType == "DnsQuery", strcat(RemoteUrl, " (", RemoteIP, ")"),
+    ActionType in ("LogonSuccess", "LogonFailed", "LogonSessionEnded"), strcat(LogonType, " ", AccountName, iff(isempty(RemoteIP), "", strcat(" from ", RemoteIP))),
+    ActionType startswith "UserAccount" or ActionType startswith "SecurityGroup" or ActionType == "PasswordChangeAttempt", strcat(AccountName, " ", AdditionalFields),
     ActionType in ("ConnectionRequest", "ConnectionSuccess", "ConnectionFailed", "InboundConnectionAccepted"),
         strcat(LocalIP, ":", tostring(LocalPort), " -> ", RemoteIP, ":", tostring(RemotePort), " ", Protocol),
     ActionType == "ListeningConnectionCreated", strcat("listen ", LocalIP, ":", tostring(LocalPort), " ", Protocol),
