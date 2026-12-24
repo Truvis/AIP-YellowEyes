@@ -13,7 +13,7 @@ A kit you unpacked as yourself runs with `sudo` as it is. The two programs are t
                                -> install.sh installs both as root. Until then, whoever can act as that user can replace them
 ```
 
-The sensor says the same in a warning when it starts (`yelloweyed: ye-kern and yelloweyed belong to uid 65534, not to root: fine for a look from an unpacked kit, not for a sensor that stays (install.sh installs both as root)`). For a sensor that stays, install it or unpack the kit as root: `sudo unzip yelloweye-v10.zip -d /opt`.
+The sensor says the same in a warning when it starts (`yelloweyed: ye-kern and yelloweyed belong to uid 65534, not to root: fine for a look from an unpacked kit, not for a sensor that stays (install.sh installs both as root)`). For a sensor that stays, install it, or give the unpacked kit to root: `sudo chown -R root:root /opt/yelloweye`.
 
 ## 1. Start here: the doctor
 
@@ -25,20 +25,20 @@ It checks the kernel, BTF, lockdown, privileges, the two binaries, the output di
 
 Exit code 0: ready. 3: it runs, with the warnings shown. 1: it cannot run as it is. Every finding that is not `ok` has a line that says what to do. `--json` prints the same as JSON, `--no-live` skips the end-to-end test.
 
-On a host where everything works (Ubuntu 24.04's kernel in the kernel lab, with the kit in `/sensor`):
+On a host where everything works (Ubuntu 24.04, with the service stopped):
 
 ```
 yelloweyed ref-0.7.0 doctor
-  ok    kernel                 Linux 6.8.0-163-generic
+  ok    kernel                 Linux 6.8.0-155-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
   ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /sensor/ye-kern, version 0.5.0
+  ok    configuration          /etc/yelloweye/yelloweyed.json (profile balanced, 51b312ad8a1ca172)
+  ok    loader                 /usr/local/lib/yelloweye/ye-kern, version 0.5.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
-  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
-  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
+  ok    output directory       /var/log/yelloweye, mode 0750, 16930 MiB free
+  ok    service manager        systemd; yelloweyed.service is installed: systemctl status yelloweyed; journalctl -u yelloweyed
   ok    live test: process     started a program: the event arrived
   ok    live test: file        created and deleted a file: the event arrived
   ok    live test: network     opened a TCP connection on loopback: the event arrived
@@ -50,22 +50,22 @@ With the service running, the same command reports the running sensor's own last
 
 ```
 yelloweyed ref-0.7.0 doctor
-  ok    kernel                 Linux 6.8.0-163-generic
+  ok    kernel                 Linux 6.8.0-155-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
   ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /sensor/ye-kern, version 0.5.0
+  ok    configuration          /etc/yelloweye/yelloweyed.json (profile balanced, 51b312ad8a1ca172)
+  ok    loader                 /usr/local/lib/yelloweye/ye-kern, version 0.5.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
-  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
-  info  running sensor         a sensor is already running (pid 152): the live test goes through that one and the files it writes
-  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
-  ok    running sensor: heartbeat 0 s ago (interval): up 23 s, modules process,file,network,kernel,logon, programs missing none, snapshot full, self-check file:ok (failed 0), written 47, kernel dropped 0, output errors 0
-  ok    live test: process     started a program: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
-  ok    live test: file        created and deleted a file: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
-  ok    live test: network     opened a TCP connection on loopback: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
-  ok    live test: kernel      created a memfd: the event arrived in /var/log/yelloweye, through the running sensor (pid 152)
+  ok    output directory       /var/log/yelloweye, mode 0750, 16930 MiB free
+  info  running sensor         a sensor is already running (pid 1540): the live test goes through that one and the files it writes
+  ok    service manager        systemd; yelloweyed.service is installed: systemctl status yelloweyed; journalctl -u yelloweyed
+  ok    running sensor: heartbeat 29 s ago (interval): up 126 s, modules process,file,network,kernel,logon, programs missing none, snapshot full, self-check file:ok (failed 0), written 1434, kernel dropped 0, output errors 0
+  ok    live test: process     started a program: the event arrived in /var/log/yelloweye, through the running sensor (pid 1540)
+  ok    live test: file        created and deleted a file: the event arrived in /var/log/yelloweye, through the running sensor (pid 1540)
+  ok    live test: network     opened a TCP connection on loopback: the event arrived in /var/log/yelloweye, through the running sensor (pid 1540)
+  ok    live test: kernel      created a memfd: the event arrived in /var/log/yelloweye, through the running sensor (pid 1540)
 result: ready (0 failed, 0 warnings)
 ```
 
@@ -73,17 +73,17 @@ On a kernel where one program cannot load (forced here with a test switch):
 
 ```
 yelloweyed ref-0.7.0 doctor
-  ok    kernel                 Linux 6.8.0-163-generic
+  ok    kernel                 Linux 6.8.0-155-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
   ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /sensor/ye-kern, version 0.5.0
+  ok    configuration          /etc/yelloweye/yelloweyed.json (profile balanced, 51b312ad8a1ca172)
+  ok    loader                 /usr/local/lib/yelloweye/ye-kern, version 0.5.0
   WARN  kernel programs        not everything can run here: ye_sys_exit: left out on request (--test-fail). Event types that will not arrive: FileCreated,FileModified,FileDeleted,FileRenamed,FileModeChanged,FileCapabilitiesChanged,SensitiveFileRead,ListeningConnectionCreated.Udp,InboundConnectionAccepted,MemfdCreated,ProcessTraced,ProcessMemoryWritten,CredentialsChanged,BpfProgramLoaded,KernelModuleUnloaded,KexecLoaded,FileSystemMounted,NamespaceChanged,RootDirectoryChanged,RawSocketCreated,IoUringCreated,SystemTimeChanged,HostnameChanged
                                -> the sensor starts without them and says so in every heartbeat (ProgramsMissing, ModulesMissing, ActionsMissing, Snapshot). --strict refuses to start instead
-  ok    output directory       /var/log/yelloweye, mode 0755, 480 MiB free
-  info  service manager        PID 1 is "init", not systemd: install.sh and the unit do not apply
-                               -> start it by hand or from your init system: setpriv --reuid yelloweye --regid yelloweye-logreaders --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs /sensor/yelloweyed --out-dir /var/log/yelloweye
+  ok    output directory       /var/log/yelloweye, mode 0750, 16930 MiB free
+  ok    service manager        systemd; yelloweyed.service is installed: systemctl status yelloweyed; journalctl -u yelloweyed
   ok    live test: process     started a program: the event arrived
   skip  live test: file        ye_sys_exit cannot run on this kernel (see kernel programs)
   ok    live test: network     opened a TCP connection on loopback: the event arrived
@@ -196,7 +196,7 @@ The journal line at start looks like this (one program forced out):
 ```
 ye-kern: ye_sys_exit is not running (file and kernel events, accepted connections): left out on request (--test-fail)
 ye-kern: DEGRADED: 1 program(s) asked for are not running; modules that still send events: process,network,kernel,logon
-yelloweyed: started: yelloweyed ref-0.7.0, ye-kern 0.5.0, Linux 6.8.0-163-generic, modules process,network,kernel,logon, snapshot full, output to files in /opt/x/ev
+yelloweyed: started: yelloweyed ref-0.7.0, ye-kern 0.5.0, Linux 6.8.0-155-generic, modules process,network,kernel,logon, snapshot full, output to files in /opt/x/ev
 yelloweyed: DEGRADED: programs not running: ye_sys_exit: left out on request (--test-fail). Modules without any events: file. Event types that cannot arrive: FileCreated,FileModified,FileDeleted,FileRenamed,FileModeChanged,FileCapabilitiesChanged,SensitiveFileRead,ListeningConnectionCreated.Udp,InboundConnectionAccepted,MemfdCreated,ProcessTraced,ProcessMemoryWritten,CredentialsChanged,BpfProgramLoaded,KernelModuleUnloaded,KexecLoaded,FileSystemMounted,NamespaceChanged,RootDirectoryChanged,RawSocketCreated,IoUringCreated,SystemTimeChanged,HostnameChanged. Every heartbeat says so (ProgramsMissing, ModulesMissing, ActionsMissing); --strict makes this fatal
 ```
 
@@ -299,14 +299,14 @@ sudo systemctl kill --kill-whom=main -s USR2 yelloweyed
 A state dump:
 
 ```
-yelloweyed: state: version ref-0.7.0, up 24s, log level info, modules process,file,network,kernel,logon, missing none
-yelloweyed: state: events written 58, decode errors 0, unknown actors 0, own test events consumed 20, handler panics 0
-yelloweyed: state: kernel submitted 136, dropped 0, rate limited 0, unaccounted 0, ring high water 1088 of 8388608 bytes
-yelloweyed: state: process cache 67 entries, 0 evictions; self-check file:ok, passed 10, failed 0
-yelloweyed: state: output files in /var/log/yelloweye: 0 event(s) lost, last error: <nil>; writing events-2026122405.json, 0 event(s) not yet on disk
-yelloweyed: state: heap 1571 KiB, from the system 11990 KiB, goroutines 7, log lines dropped so far 0
-yelloweyed: state: PID namespace host: this process is 152 here and 152 for the kernel (0: no event of its own yet); process ids are looked up in /proc
-yelloweyed: state: loader {"kern":"0.5.0","abi":3,"release":"6.8.0-163-generic","machine":"x86_64","rung":"tracepoint","variant":"current","udp_hook":"fentry","preempt_guard":false,"kinds":1167291448350,"seen_s":60,"watch":64,"modules":31,"active":"process,file,network,kernel,logon","programs":["ye_exec","ye_fork","ye_exit","ye_tcp_state","ye_udp4","ye_udp6","ye_kmod","ye_sys_exit"],"skipped":{},"missing":{},"snapshot":"full","ring_bytes":8388608,"wake_bytes":65536,"rate":500,"burst":2000,"file_limit":6291456,"verify_entry":false,"uid":0,"lockdown":"none"}
+yelloweyed: state: version ref-0.7.0, up 156s, log level info, modules process,file,network,kernel,logon, missing none
+yelloweyed: state: events written 1637, decode errors 0, unknown actors 0, own test events consumed 6, handler panics 0
+yelloweyed: state: kernel submitted 2312, dropped 0, rate limited 0, unaccounted 0, ring high water 19072 of 8388608 bytes
+yelloweyed: state: process cache 141 entries, 0 evictions; self-check file:ok, passed 3, failed 0
+yelloweyed: state: output files in /var/log/yelloweye: 0 event(s) lost, last error: <nil>; writing events-2026122413.json, 0 event(s) not yet on disk
+yelloweyed: state: heap 1905 KiB, from the system 12574 KiB, goroutines 7, log lines dropped so far 0
+yelloweyed: state: PID namespace host: this process is 1540 here and 1540 for the kernel (0: no event of its own yet); process ids are looked up in /proc
+yelloweyed: state: loader {"kern":"0.5.0","abi":3,"release":"6.8.0-155-generic","machine":"x86_64","rung":"tracepoint","variant":"current","udp_hook":"fentry","audit":"program","preempt_guard":false,"kinds":1167291448350,"seen_s":60,"watch":64,"modules":31,"active":"process,file,network,kernel,logon","programs":["ye_exec","ye_fork","ye_exit","ye_tcp_state","ye_udp4","ye_udp6","ye_audit","ye_kmod","ye_sys_exit"],"skipped":{},"missing":{},"snapshot":"full","ring_bytes":8388608,"wake_bytes":65536,"rate":500,"burst":2000,"file_limit":6291456,"verify_entry":false,"uid":999,"lockdown":"none"}
 ```
 
 For debug logging from the first line, start it with `--log-level debug` (or `--debug`, which also passes on what libbpf says while loading). The log never contains anything a process did: no command lines, file names, addresses or user names, at any level. That is tested (a marked command line and file name must be in the events and absent from the log, with debug on and a state dump taken).
@@ -338,8 +338,8 @@ sudo ./sensor/bin/ye-kern --check-btf ./target.btf
 `result: ready` means every program fits that kernel's layout. The feature lines say which modules would run. For the same Ubuntu kernel:
 
 ```
-ye-kern 0.5.0 check: Linux 6.8.0-163-generic x86_64, against BTF from /sys/kernel/btf/vmlinux
-  kernel BTF             ok       /sys/kernel/btf/vmlinux
+ye-kern 0.5.0 check: Linux 6.8.0-155-generic x86_64, against BTF from /tmp/target.btf
+  kernel BTF             ok       /tmp/target.btf
   ring buffer            ok       Linux 5.8
   task storage           ok       Linux 5.11; without it the variants of the syscall programs for older kernels are used
   copy_from_user_task    ok       Linux 5.18; without it the startup snapshot has no command lines
@@ -355,9 +355,10 @@ ye-kern 0.5.0 check: Linux 6.8.0-163-generic x86_64, against BTF from /sys/kerne
   program ye_udp4        ok       UDP flows and DNS queries over IPv4
   program ye_udp6        ok       UDP flows and DNS queries over IPv6
   program ye_kmod        ok       kernel module loads
+  program ye_audit       ok       logons and changes of accounts, whether auditing is switched on or not
   program ye_snap        ok       startup snapshot with command lines
   program ye_snap_lite   ok       startup snapshot without command lines
-  relocations            ok       1083 field and type lookups: 1046 resolve against this BTF, 37 are for what other kernels have instead, 0 missing
+  relocations            ok       1138 field and type lookups: 1099 resolve against this BTF, 39 are for what other kernels have instead, 0 missing
   startup snapshot       full
   modules                process,file,network,kernel (asked for: process,file,network,kernel)
 result: ready: nothing speaks against it; run as root to load the programs for real
@@ -383,9 +384,10 @@ ye-kern 0.5.0 check: Linux 6.18.44-fc-v5705 x86_64, against BTF from ./renamed.b
   program ye_udp4        ok       UDP flows and DNS queries over IPv4
   program ye_udp6        ok       UDP flows and DNS queries over IPv6
   program ye_kmod        no       kernel module loads: kernel has no module support
+  program ye_audit       ok       logons and changes of accounts, whether auditing is switched on or not
   program ye_snap        ok       startup snapshot with command lines
   program ye_snap_lite   ok       startup snapshot without command lines
-  relocations            FAIL     1065 field and type lookups: 1027 resolve against this BTF, 34 are for what other kernels have instead, 4 missing
+  relocations            FAIL     1120 field and type lookups: 1080 resolve against this BTF, 36 are for what other kernels have instead, 4 missing
   unresolved: "prog 'ye_exec': relo #21: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)","prog 'ye_fork': relo #20: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)","prog 'ye_snap': relo #26: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)","prog 'ye_snap_lite': relo #26: <byte_off> [98] struct task_struct.real_parent (0:3 @ offset 24)"
   startup snapshot       full
   modules                process,file,network,kernel (asked for: process,file,network,kernel)
