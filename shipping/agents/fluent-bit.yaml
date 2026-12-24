@@ -1,0 +1,77 @@
+# Fluent Bit 3.2 or newer reads Yelloweye's event files and sends them on. One of the outputs at the
+# end is switched on; the others are examples. Put the file at /etc/fluent-bit/fluent-bit.yaml, or name
+# it in "includes:" of the one you have, and let the service read the files:
+#
+#   usermod -aG yelloweye-logreaders fluent-bit      (a service that runs as root needs nothing)
+#   fluent-bit --dry-run -c fluent-bit.yaml
+#
+# Tested with 4.2.0: exec-corpus/shipping/agents.py.
+service:
+  flush: 5
+  # What is waiting survives a restart, and an outage does not fill the memory.
+  storage.path: /var/lib/fluent-bit/storage
+  storage.sync: normal
+
+parsers:
+  - name: yelloweye
+    format: json
+    time_key: TimeGenerated
+    time_format: "%Y-%m-%dT%H:%M:%S.%LZ"
+    time_keep: true
+
+pipeline:
+  inputs:
+    - name: tail
+      tag: yelloweye
+      path: /var/log/yelloweye/events-*.json
+      parser: yelloweye
+      # A new file is there every hour; the default is to look once a minute.
+      refresh_interval: 10
+      # From the beginning of a file it has not seen, so that the first lines of an hour are not lost.
+      read_from_head: true
+      db: /var/lib/fluent-bit/yelloweye.db
+      # The sensor deletes old files, and the file system gives their inode numbers to new ones.
+      db.compare_filename: true
+      # The longest events have 64 KiB of command line and more: the default ends a line at 32 KiB.
+      buffer_max_size: 1M
+      skip_long_lines: true
+      storage.type: filesystem
+
+  outputs:
+    # Any collector that takes newline-delimited JSON over HTTP.
+    - name: http
+      match: yelloweye
+      host: collector.example.com
+      port: 443
+      uri: /yelloweye
+      format: json_lines
+      json_date_key: false
+      header: Authorization Bearer CHANGE-ME
+      compress: gzip
+      tls: true
+      # The default gives up after one more try.
+      retry_limit: no_limits
+      storage.total_limit_size: 2G
+
+    # Splunk, HTTP Event Collector:
+    # - name: splunk
+    #   match: yelloweye
+    #   host: splunk.example.com
+    #   port: 8088
+    #   tls: true
+    #   splunk_token: CHANGE-ME
+    #   event_sourcetype: yelloweye:json
+    #   retry_limit: no_limits
+
+    # Amazon S3 with the role of the instance:
+    # - name: s3
+    #   match: yelloweye
+    #   bucket: my-logs
+    #   region: eu-central-1
+    #   s3_key_format: /yelloweye/dt=%Y-%m-%d/hour=%H/${HOSTNAME}-%H%M%S-$UUID.json.gz
+    #   total_file_size: 10M
+    #   upload_timeout: 5m
+    #   use_put_object: true
+    #   compression: gzip
+    #   json_date_key: false
+    #   store_dir: /var/lib/fluent-bit/s3

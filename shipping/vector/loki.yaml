@@ -1,0 +1,20 @@
+#: title    Grafana Loki and Grafana Cloud Logs
+#: setting  LOKI_URL             https://loki.example.com:3100
+#: setting  LOKI_TENANT?         tenant (header X-Scope-OrgID)
+#: setting  LOKI_USER?           account; Grafana Cloud: the number of the instance
+#: secret   LOKI_PASSWORD?
+#: file     TLS_CA_FILE?         certificate authority, for a server with a certificate of its own
+#: first    within seconds
+sinks:
+  loki:
+    type: loki
+    inputs: [lines]
+    endpoint: "@LOKI_URL@"
+    tenant_id: "@LOKI_TENANT@"
+    auth: {strategy: basic, user: "@LOKI_USER@", password: "@LOKI_PASSWORD@"}
+    # Three labels with few values. Everything else is in the line: | json | FileName = "bash"
+    labels: {job: yelloweye, host: "{{ host }}", action: "{{ action }}"}
+    out_of_order_action: accept
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    encoding: {codec: text}
+    acknowledgements: {enabled: true}

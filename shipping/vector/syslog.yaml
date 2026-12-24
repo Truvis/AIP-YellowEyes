@@ -1,0 +1,24 @@
+#: title    Syslog over TCP or TLS: QRadar, ArcSight, Graylog, rsyslog, syslog-ng (without TLS the sensor can do it itself)
+#: setting  SYSLOG_ADDRESS          host:port of the receiver, 6514 for TLS
+#: setting  SYSLOG_TLS=true         false for plain TCP
+#: file     TLS_CA_FILE?            certificate authority, for a receiver with a certificate of its own
+#: note     TCP has no answer per message: what was under way when the receiver died is lost
+#: first    at once
+  # RFC 5424, facility local0, severity info: what "yelloweyed --syslog-format rfc5424" writes.
+  syslog_line:
+    type: remap
+    inputs: [lines]
+    source: |
+      .message = "<134>1 " + format_timestamp!(.timestamp, "%Y-%m-%dT%H:%M:%S%.3fZ") + " " + string!(.host) + " yelloweye - - - " + string!(.message)
+sinks:
+  syslog:
+    type: socket
+    inputs: [syslog_line]
+    mode: tcp
+    address: "@SYSLOG_ADDRESS@"
+    tls:
+      enabled: @SYSLOG_TLS@
+      ca_file: "@TLS_CA_FILE@"
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    acknowledgements: {enabled: true}

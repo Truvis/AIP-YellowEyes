@@ -1,0 +1,59 @@
+# yelloweye-ship@.service: sends the events the sensor writes on to one destination. The part after
+# the @ is the destination: yelloweye-ship@s3 reads /etc/yelloweye/ship/s3.yaml. Each destination is
+# a process of its own with its own memory of what it has delivered, so that one that is down does
+# not hold up another. shipping/setup.sh installs this unit.
+[Unit]
+Description=yelloweye shipper to %i
+Wants=network-online.target
+After=network-online.target yelloweyed.service
+StartLimitIntervalSec=0
+
+[Service]
+# run.sh starts Vector and keeps the position from getting past events the destination refused.
+ExecStart=/usr/local/lib/yelloweye-ship/run.sh %i
+# It reads the event files through the group and owns nothing but its own directory.
+User=yelloweye-ship
+Group=yelloweye-ship
+SupplementaryGroups=yelloweye-logreaders
+UMask=0027
+Restart=always
+RestartSec=10s
+KillMode=mixed
+# At a stop it has this long to finish what is on the way. What does not get there is sent again.
+TimeoutStopSec=60s
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/yelloweye-ship
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Shipping never comes before the host's own work, nor before the sensor.
+Nice=10
+CPUWeight=20
+MemoryHigh=384M
+MemoryMax=512M
+OOMScoreAdjust=500
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

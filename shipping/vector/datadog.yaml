@@ -1,0 +1,20 @@
+#: title    Datadog Logs and Cloud SIEM
+#: setting  DATADOG_SITE=datadoghq.com   your site: datadoghq.com, us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com
+#: setting  DATADOG_ENDPOINT?            another address than https://http-intake.logs.SITE
+#: secret   DATADOG_API_KEY              API key
+#: first    within seconds
+  # Datadog takes JSON in "message" apart by itself. Host, time, source and service have names of their own.
+  datadog_log:
+    type: remap
+    inputs: [lines]
+    source: |
+      . = {"message": .message, "timestamp": .timestamp, "host": .host, "ddsource": "yelloweye", "service": "yelloweye"}
+sinks:
+  datadog:
+    type: datadog_logs
+    inputs: [datadog_log]
+    site: "@DATADOG_SITE@"
+    endpoint: "@DATADOG_ENDPOINT@"
+    compression: gzip
+    default_api_key: "@DATADOG_API_KEY@"
+    acknowledgements: {enabled: true}

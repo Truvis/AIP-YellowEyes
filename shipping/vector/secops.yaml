@@ -1,0 +1,18 @@
+#: title    Google Security Operations (Chronicle), through its ingestion API
+#: setting  SECOPS_CUSTOMER_ID       customer ID (a UUID)
+#: setting  SECOPS_LOG_TYPE          log type to file the events under: the name of your custom log type with its parser
+#: setting  SECOPS_ENDPOINT=https://malachiteingestion-pa.googleapis.com   address of your region
+#: setting  SECOPS_NAMESPACE?        environment namespace
+#: file     GCP_CREDENTIALS_FILE     key of the ingestion service account (JSON)
+#: first    within seconds
+sinks:
+  secops:
+    type: gcp_chronicle_unstructured
+    inputs: [lines]
+    endpoint: "@SECOPS_ENDPOINT@"
+    customer_id: "@SECOPS_CUSTOMER_ID@"
+    log_type: "@SECOPS_LOG_TYPE@"
+    namespace: "@SECOPS_NAMESPACE@"
+    credentials_path: "@GCP_CREDENTIALS_FILE@"
+    encoding: {codec: text}
+    acknowledgements: {enabled: true}

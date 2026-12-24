@@ -1,0 +1,25 @@
+#: title    Google Cloud Storage
+#: setting  GCS_BUCKET                name of the bucket
+#: setting  GCS_PREFIX=yelloweye      objects are PREFIX/dt=2026-12-24/hour=18/HOST-<time>-<id>.json.gz
+#: setting  GCS_ENDPOINT?             another address than https://storage.googleapis.com
+#: setting  GCS_BATCH_SECONDS=300     an object is written when it holds this many seconds
+#: setting  GCS_BATCH_BYTES=10000000  or this many bytes, before compression
+#: file     GCP_CREDENTIALS_FILE?     key of a service account (JSON); leave it out on Google Cloud: the account of the instance is used
+#: first    after GCS_BATCH_SECONDS
+sinks:
+  gcs:
+    type: gcp_cloud_storage
+    inputs: [lines]
+    bucket: "@GCS_BUCKET@"
+    endpoint: "@GCS_ENDPOINT@"
+    credentials_path: "@GCP_CREDENTIALS_FILE@"
+    key_prefix: "@GCS_PREFIX@/dt=%Y-%m-%d/hour=%H/{{ host }}-"
+    filename_time_format: "%Y%m%dT%H%M%SZ"
+    filename_append_uuid: true
+    filename_extension: json.gz
+    compression: gzip
+    content_type: application/x-ndjson
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    batch: {timeout_secs: @GCS_BATCH_SECONDS@, max_bytes: @GCS_BATCH_BYTES@}
+    acknowledgements: {enabled: true}

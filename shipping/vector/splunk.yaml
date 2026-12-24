@@ -1,0 +1,23 @@
+#: title    Splunk Enterprise and Splunk Cloud, through the HTTP Event Collector (HEC)
+#: setting  SPLUNK_HEC_URL                  https://splunk.example.com:8088; Splunk Cloud: https://http-inputs-NAME.splunkcloud.com
+#: setting  SPLUNK_INDEX?                   index; without it the token's default
+#: setting  SPLUNK_SOURCETYPE=yelloweye:json   agents/splunk/props.conf defines it
+#: secret   SPLUNK_HEC_TOKEN                the token
+#: file     TLS_CA_FILE?                    certificate authority, for a Splunk with a certificate of its own
+#: first    within a second
+sinks:
+  splunk:
+    type: splunk_hec_logs
+    inputs: [lines]
+    endpoint: "@SPLUNK_HEC_URL@"
+    default_token: "@SPLUNK_HEC_TOKEN@"
+    index: "@SPLUNK_INDEX@"
+    source: yelloweye
+    sourcetype: "@SPLUNK_SOURCETYPE@"
+    host_key: host
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    compression: gzip
+    encoding: {codec: text}
+    # Counted as delivered when HEC has answered 200. "Indexer acknowledgment" is a setting of the
+    # token which Splunk Cloud's classic tokens and most others do not have; it stays unused here.
+    acknowledgements: {enabled: true, indexer_acknowledgements_enabled: false}

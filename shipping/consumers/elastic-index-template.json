@@ -1,0 +1,19 @@
+{
+  "index_patterns": ["logs-yelloweye-*"],
+  "data_stream": {},
+  "priority": 250,
+  "composed_of": ["logs@mappings", "logs@settings", "ecs@mappings"],
+  "ignore_missing_component_templates": ["logs@mappings", "logs@settings", "ecs@mappings"],
+  "template": {
+    "mappings": {
+      "dynamic": true,
+      "date_detection": false,
+      "properties": {
+        "@timestamp": {"type": "date"},
+        "TimeGenerated": {"type": "date"},
+        "AdditionalFields": {"type": "flattened", "ignore_above": 8191},
+        "yelloweye": {"properties": {"AdditionalFields": {"type": "flattened", "ignore_above": 8191}}}
+      }
+    }
+  }
+}

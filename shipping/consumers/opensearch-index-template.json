@@ -1,0 +1,18 @@
+{
+  "index_patterns": ["yelloweye-*"],
+  "priority": 250,
+  "template": {
+    "mappings": {
+      "date_detection": false,
+      "properties": {
+        "@timestamp": {"type": "date"},
+        "TimeGenerated": {"type": "date"},
+        "AdditionalFields": {"type": "flat_object"},
+        "yelloweye": {"properties": {"AdditionalFields": {"type": "flat_object"}}}
+      },
+      "dynamic_templates": [
+        {"text": {"match_mapping_type": "string", "mapping": {"type": "keyword", "ignore_above": 8191}}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+#: title    OpenSearch and Amazon OpenSearch Service, as daily indexes yelloweye-2026.12.24
+#: setting  OPENSEARCH_URL                 https://opensearch.example.com:9200
+#: setting  OPENSEARCH_INDEX=yelloweye     indexes are INDEX-2026.12.24
+#: setting  OPENSEARCH_USER?               account
+#: secret   OPENSEARCH_PASSWORD?
+#: setting  OPENSEARCH_AWS_REGION?         for Amazon's service: sign requests with the role of the instance, in this region
+#: file     TLS_CA_FILE?                   certificate authority, for a server with a certificate of its own
+#: either   OPENSEARCH_USER OPENSEARCH_AWS_REGION
+#: note     put consumers/opensearch-index-template.json in place first (README.md, "OpenSearch")
+#: first    within seconds
+#: fields
+      if !exists(."@timestamp") { ."@timestamp" = time }
+      # In the Defender format this is JSON in a string. The index wants the object, and does not take the event otherwise.
+      if is_string(.AdditionalFields) {
+        more, err = parse_json(.AdditionalFields)
+        if err == null && is_object(more) { .AdditionalFields = more } else { .AdditionalFieldsText = del(.AdditionalFields) }
+      }
+      # An event that is delivered twice is stored once.
+      if %yelloweye_id != null { ._yelloweye_id = %yelloweye_id }
+sinks:
+  opensearch:
+    type: elasticsearch
+    inputs: [fields]
+    endpoints: ["@OPENSEARCH_URL@"]
+    mode: bulk
+    # Vector reads the version of the server as one of Elasticsearch, and OpenSearch counts from 1 again.
+    api_version: v8
+    # "index" and not "create": an event that comes a second time replaces itself.
+    bulk: {action: index, index: "@OPENSEARCH_INDEX@-%Y.%m.%d"}
+    id_key: _yelloweye_id
+    auth: {strategy: basic, user: "@OPENSEARCH_USER@", password: "@OPENSEARCH_PASSWORD@"}
+    auth: {strategy: aws}  # @OPENSEARCH_AWS_REGION:+with the instance's role@
+    aws: {region: "@OPENSEARCH_AWS_REGION@"}
+    request_retry_partial: true
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    compression: gzip
+    acknowledgements: {enabled: true}

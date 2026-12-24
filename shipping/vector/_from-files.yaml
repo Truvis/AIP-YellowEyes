@@ -1,0 +1,14 @@
+# Where the events come from: the files the sensor writes on this host.
+sources:
+  yelloweye:
+    type: file
+    include: ["/var/log/yelloweye/events-*.json"]
+    # A file is known by its first line, which no other file has (it holds a time to the
+    # millisecond, the start of the sensor and a number). The inode would not do: the file system
+    # gives it to a new file once the sensor has deleted an old one.
+    fingerprint: {strategy: checksum, lines: 1, ignored_header_bytes: 0}
+    read_from: beginning
+    oldest_first: true
+    # Look for a new file every five seconds; there is one an hour.
+    glob_minimum_cooldown_ms: 5000
+    max_line_bytes: 1048576

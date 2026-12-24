@@ -1,0 +1,29 @@
+#: title    Any collector that takes JSON lines over HTTP: Cribl, Sumo Logic, Panther, Logstash, Fluentd, Vector
+#: setting  HTTP_URL                   full address to POST to
+#: setting  HTTP_AUTH_HEADER=Authorization   name of the header with the secret
+#: secret   HTTP_AUTH_VALUE?           its value, for example: Bearer 1234
+#: setting  HTTP_COMPRESSION=gzip      gzip or none
+#: file     TLS_CA_FILE?               certificate authority, for a server with a certificate of its own
+#: first    within a second
+  # Vector reads a % in an address or a header as the beginning of a date. This is how to write one:
+  # {{ percent }}. In an address it wants to be told that this is meant; nothing of an event gets there.
+  http_percent:
+    type: remap
+    inputs: [lines]
+    source: .percent = "%"
+sinks:
+  http:
+    type: http
+    inputs: [http_percent]
+    uri: "@HTTP_URL@"
+    dangerously_allow_unconfined_template_resolution: @HTTP_PERCENT@
+    method: post
+    request: {headers: {"@HTTP_AUTH_HEADER@": "@HTTP_AUTH_VALUE@"}}
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    compression: "@HTTP_COMPRESSION@"
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    healthcheck: {enabled: false}
+    # Try again whatever may pass, a token that ran out included. 400, 413 and 422 are about the events.
+    retry_strategy: {type: custom, status_codes: [401, 403, 404, 405, 407, 408, 409, 410, 425, 429, 500, 501, 502, 503, 504, 507, 508, 509, 520, 521, 522, 523, 524, 525, 526, 529, 530]}
+    acknowledgements: {enabled: true}

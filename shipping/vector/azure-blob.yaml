@@ -1,0 +1,21 @@
+#: title    Azure Blob Storage and Data Lake Storage Gen2
+#: setting  AZURE_CONTAINER             name of the container
+#: setting  AZURE_PREFIX=yelloweye      blobs are PREFIX/dt=2026-12-24/hour=18/HOST-<time>-<id>.log.gz
+#: setting  AZURE_BATCH_SECONDS=300     a blob is written when it holds this many seconds
+#: setting  AZURE_BATCH_BYTES=10000000  or this many bytes, before compression
+#: secret   AZURE_CONNECTION_STRING     of the storage account, with its key or (better) a SAS that may only create and write
+#: first    after AZURE_BATCH_SECONDS
+sinks:
+  azure_blob:
+    type: azure_blob
+    inputs: [lines]
+    connection_string: "@AZURE_CONNECTION_STRING@"
+    container_name: "@AZURE_CONTAINER@"
+    blob_prefix: "@AZURE_PREFIX@/dt=%Y-%m-%d/hour=%H/{{ host }}-"
+    blob_time_format: "%Y%m%dT%H%M%SZ"
+    blob_append_uuid: true
+    compression: gzip
+    encoding: {codec: text}
+    framing: {method: newline_delimited}
+    batch: {timeout_secs: @AZURE_BATCH_SECONDS@, max_bytes: @AZURE_BATCH_BYTES@}
+    acknowledgements: {enabled: true}

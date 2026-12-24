@@ -1,0 +1,19 @@
+#: title    CrowdStrike Falcon LogScale and Falcon Next-Gen SIEM
+#: setting  LOGSCALE_URL              https://cloud.community.humio.com, or the address of the data connector without /services/collector
+#: setting  LOGSCALE_PARSER=json      name of the parser
+#: secret   LOGSCALE_TOKEN            ingest token of the repository, or API key of the HEC data connector
+#: file     TLS_CA_FILE?              certificate authority, for a server with a certificate of its own
+#: first    within a second
+sinks:
+  logscale:
+    type: splunk_hec_logs
+    inputs: [lines]
+    endpoint: "@LOGSCALE_URL@"
+    default_token: "@LOGSCALE_TOKEN@"
+    source: yelloweye
+    sourcetype: "@LOGSCALE_PARSER@"
+    host_key: host
+    tls: {ca_file: "@TLS_CA_FILE@"}
+    compression: gzip
+    encoding: {codec: text}
+    acknowledgements: {enabled: true, indexer_acknowledgements_enabled: false}

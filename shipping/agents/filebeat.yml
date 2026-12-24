@@ -1,0 +1,47 @@
+# Filebeat 8.12 or newer reads Yelloweye's event files and sends them to Elasticsearch, Logstash or
+# Kafka. Put the input into /etc/filebeat/filebeat.yml. Filebeat runs as root as a package installs
+# it and can then read the files. For Elastic Agent: the integration "Custom Logs (Filestream)" with the
+# same path and the same parser.
+#
+#   filebeat test config -c filebeat.yml && filebeat test output -c filebeat.yml
+#
+# With "format": "ecs" in /etc/yelloweye/yelloweyed.json the events are in the fields Elastic's own rules
+# and dashboards know. In the other format they keep the column names of Defender.
+# Tested with 9.2.3: exec-corpus/shipping/agents.py.
+filebeat.inputs:
+  - type: filestream
+    id: yelloweye
+    paths: ["/var/log/yelloweye/events-*.json"]
+    # A file is known by its first bytes, not by its inode number, which the file system uses again
+    # once the sensor has deleted an old file. (The default since 9.0.) A file that is shorter waits.
+    prospector.scanner.fingerprint: {enabled: true, offset: 0, length: 256}
+    file_identity.fingerprint: ~
+    close.on_state_change.inactive: 10m
+    clean_removed: true
+    message_max_bytes: 1048576
+    parsers:
+      - ndjson:
+          target: ""
+          overwrite_keys: true
+          add_error_key: true
+          message_key: ""
+
+processors:
+  # In the Defender format this is JSON in a string, and the index template wants the object.
+  - decode_json_fields:
+      fields: ["AdditionalFields"]
+  # "TimeGenerated" is in the Defender format only. In ECS "@timestamp" is there already.
+  - timestamp:
+      field: TimeGenerated
+      layouts: ["2006-01-02T15:04:05.999999999Z07:00"]
+      ignore_missing: true
+      ignore_failure: true
+
+# The data stream of shipping/consumers/elastic-index-template.json.
+setup.template.enabled: false
+setup.ilm.enabled: false
+output.elasticsearch:
+  hosts: ["https://elastic.example.com:9200"]
+  api_key: "id:CHANGE-ME"
+  index: logs-yelloweye-default
+  compression_level: 5

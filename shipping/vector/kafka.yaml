@@ -1,0 +1,26 @@
+#: title    Apache Kafka and what speaks its protocol: Azure Event Hubs, Amazon MSK, Confluent, Redpanda
+#: setting  KAFKA_BROKERS            host:port, several with commas; Event Hubs: NAMESPACE.servicebus.windows.net:9093
+#: setting  KAFKA_TOPIC=yelloweye    topic (Event Hubs: name of the event hub). The key of a record is the host's name
+#: setting  KAFKA_TLS=false          true for a listener with TLS (Event Hubs, Confluent, MSK)
+#: setting  KAFKA_COMPRESSION=gzip   none, gzip, snappy, lz4 or zstd (Event Hubs knows gzip only)
+#: setting  KAFKA_SASL_MECHANISM?    PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; Event Hubs: PLAIN
+#: setting  KAFKA_USER?              Event Hubs: the word $ConnectionString
+#: secret   KAFKA_PASSWORD?          Event Hubs: the connection string
+#: file     TLS_CA_FILE?             certificate authority, for brokers with a certificate of your own
+#: first    at once
+sinks:
+  kafka:
+    type: kafka
+    inputs: [lines]
+    bootstrap_servers: "@KAFKA_BROKERS@"
+    topic: "@KAFKA_TOPIC@"
+    key_field: host
+    compression: "@KAFKA_COMPRESSION@"
+    sasl: {enabled: true, mechanism: "@KAFKA_SASL_MECHANISM@", username: "@KAFKA_USER@", password: "@KAFKA_PASSWORD@"}
+    tls:
+      enabled: @KAFKA_TLS@
+      ca_file: "@TLS_CA_FILE@"
+    # All copies of a record have to be there before it counts as delivered.
+    librdkafka_options: {"request.required.acks": "-1"}
+    encoding: {codec: text}
+    acknowledgements: {enabled: true}
