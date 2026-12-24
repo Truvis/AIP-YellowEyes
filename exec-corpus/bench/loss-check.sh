@@ -24,6 +24,9 @@ trap '[[ -n $MOUNTED ]] && umount "$MOUNTED"' EXIT
 # (a record per event through the perf buffer), the other only counts in a map.
 printf 'tracepoint:syscalls:sys_enter_openat /comm == "openstorm"/ { printf("%%d %%s\\n", tid, str(args.filename)); }\n' > "$W/printf.bt"
 printf 'tracepoint:syscalls:sys_enter_openat /comm == "openstorm"/ { @opens = count(); }\n' > "$W/count.bt"
+# bpftrace before 0.19 writes a tracepoint argument as args->name.
+ver=$(bpftrace --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -n1)
+[[ -z $ver || ${ver%%.*} -gt 0 || ${ver#*.} -ge 19 ]] || sed -i 's/args\./args->/g' "$W/printf.bt"
 # row runs the storm under one observer and prints a table row: the rate the storm reached,
 # how many of its opens the observer delivered, and how many bpftrace says it lost. Further
 # arguments are environment settings for bpftrace.

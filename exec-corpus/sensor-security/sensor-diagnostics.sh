@@ -63,6 +63,9 @@ KERN=$(dirname "$BIN")/ye-kern
 # FAILS and SKIPS count rows. SPID is the sensor a check has running. PUB is the directory for
 # the runs without privilege; it is made further down.
 FAILS=0; SKIPS=0; SPID=""; PUB=""
+# HOST: options for the sensor, KHOST: the same for ye-kern by itself. Empty on most kernels.
+xc_host_args "$BIN" "$T/host.json"
+KHOST=(); [[ ${#HOST[@]} -gt 0 ]] && KHOST=(--kinds $((~(1 << 24 | 1 << 25) & 0x7fffffffffffffff)))   # YE_K_UDP and YE_K_DNS
 log() { printf 'diagnostics: %s\n' "$*" >&2; }
 cleanup() {
   [[ -n $SPID ]] && { kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; }
@@ -189,7 +192,7 @@ fi
 # --strict turns a gap into a failed start. A program, and then both snapshot programs, are
 # forced out with --test-fail.
 fails "--strict and a program that cannot load: exit 12" 12 'strict.*cannot run on this kernel' "$BIN" --out-dir "$T/ev-strict" --strict --kern-args --test-fail=ye_tcp_state
-fails "--strict and no startup snapshot: exit 12" 12 'strict: the startup snapshot cannot run' "$BIN" --out-dir "$T/ev-strict2" --strict --kern-args --test-fail=ye_snap,ye_snap_lite
+fails "--strict and no startup snapshot: exit 12" 12 'strict: the startup snapshot cannot run' "$BIN" "${HOST[@]}" --out-dir "$T/ev-strict2" --strict --kern-args --test-fail=ye_snap,ye_snap_lite
 # Too few file descriptors: 12 make the daemon run out, 20 the loader. Each has to say that
 # descriptors ran out and how many it needs.
 fails "12 file descriptors (the daemon runs out): says so and how many it needs" 1 'out of file descriptors.*needs about' bash -c 'ulimit -n 12; exec "$@"' _ "$BIN" --out-dir "$T/ev-fd12"
@@ -242,7 +245,7 @@ log "2 degraded"
 degraded() {
   local name=$1 out=$2 expr=$3 re=$4 d rc
   N=$((N + 1)); d=$T/ev-degraded$N
-  "$BIN" --out-dir "$d" --heartbeat 1s --kern-args "--test-fail=$out" 2> "$T/degraded$N.err" & SPID=$!
+  "$BIN" "${HOST[@]}" --out-dir "$d" --heartbeat 1s --kern-args "--test-fail=$out" 2> "$T/degraded$N.err" & SPID=$!
   if ! started "$d"; then
     row FAIL "$name" "the sensor did not start: $(first "$T/degraded$N.err")"; cleanup; SPID=""; return
   fi
@@ -355,25 +358,25 @@ fi
 
 # The doctor's exit codes: 0 ready, 3 can run with warnings, 1 cannot run as it is.
 log "5 doctor"
-"$BIN" --doctor --out-dir "$T/ev-doctor" > "$T/doctor-root.txt" 2>&1; rc=$?
+"$BIN" "${HOST[@]}" --doctor --out-dir "$T/ev-doctor" > "$T/doctor-root.txt" 2>&1; rc=$?
 live=$(grep -c '^  ok    live test: ' "$T/doctor-root.txt")
 row "$([[ $rc -eq 0 && $live -ge 3 ]] && grep -q '^result: ready' "$T/doctor-root.txt" && echo PASS || echo FAIL)" \
   "doctor as root: ready, and its live test saw one event per module" "exit $rc; live test lines ok: $live; $(tail -n1 "$T/doctor-root.txt")"
 row "$(no_sensor_left && ! compgen -G "$TMPD/yelloweye-doctor-*" > /dev/null && echo PASS || echo FAIL)" "the doctor leaves no process and no directory behind" "sensors: '$(xc_other_sensor)'"
 # With a sensor already running, the doctor tests that one through the files it writes.
 D=$T/ev-running
-"$BIN" --out-dir "$D" --heartbeat 1s 2> "$T/running.err" & SPID=$!
+"$BIN" "${HOST[@]}" --out-dir "$D" --heartbeat 1s 2> "$T/running.err" & SPID=$!
 if started "$D"; then
   sleep 1.2
   sh -c ": NotTheDoctorsBusiness$$"
-  "$BIN" --doctor --out-dir "$D" > "$T/doctor-running.txt" 2>&1; rc=$?
+  "$BIN" "${HOST[@]}" --doctor --out-dir "$D" > "$T/doctor-running.txt" 2>&1; rc=$?
   through=$(grep -c '^  ok    live test: .*through the running sensor' "$T/doctor-running.txt")
   row "$([[ $rc -eq 0 && $through -ge 3 ]] && grep -q '^  ok    running sensor: heartbeat' "$T/doctor-running.txt" && kill -0 "$SPID" 2>/dev/null \
         && ! grep -q "NotTheDoctorsBusiness" "$T/doctor-running.txt" && echo PASS || echo FAIL)" \
     "doctor with a sensor already running: reads its heartbeat, tests through it, starts no second one, shows nobody else's events" \
     "exit $rc; $through live test line(s) through the running sensor; $(grep -m1 'running sensor: heartbeat' "$T/doctor-running.txt" | cut -c1-110)"
   mkdir -m 0750 "$T/ev-elsewhere"
-  "$BIN" --doctor --out-dir "$T/ev-elsewhere" > "$T/doctor-elsewhere.txt" 2>&1; rc=$?
+  "$BIN" "${HOST[@]}" --doctor --out-dir "$T/ev-elsewhere" > "$T/doctor-elsewhere.txt" 2>&1; rc=$?
   row "$([[ $rc -eq 3 ]] && grep -q 'WARN  running sensor: output' "$T/doctor-elsewhere.txt" && grep -q -- '--out-dir the sensor writes to' "$T/doctor-elsewhere.txt" && echo PASS || echo FAIL)" \
     "doctor pointed at a directory the running sensor does not write to: says so instead of failing the test" "exit $rc; $(grep -m1 'running sensor: output' "$T/doctor-elsewhere.txt" | cut -c1-120)"
   stop_sensor
@@ -383,25 +386,25 @@ fi
 # --json has to give one JSON document with the exit code and the findings. After that, the
 # doctor in situations a host can be in: a program that cannot load, a low limit on open
 # files, no privilege, no BTF.
-"$BIN" --doctor --json --no-live --out-dir "$T/ev-doctor" > "$T/doctor.json" 2>/dev/null
+"$BIN" "${HOST[@]}" --doctor --json --no-live --out-dir "$T/ev-doctor" > "$T/doctor.json" 2>/dev/null
 row "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["exit"] == 0 and len(d["findings"]) >= 7 else 1)' "$T/doctor.json" && echo PASS || echo FAIL)" \
   "doctor --json parses" "$(wc -c < "$T/doctor.json") bytes"
-"$BIN" --doctor --out-dir "$T/ev-doctor" --kern-args --test-fail=ye_sys_exit > "$T/doctor-degraded.txt" 2>&1; rc=$?
+"$BIN" "${HOST[@]}" --doctor --out-dir "$T/ev-doctor" --kern-args --test-fail=ye_sys_exit > "$T/doctor-degraded.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 3 ]] && grep -q 'WARN  kernel programs .*will not arrive: FileCreated' "$T/doctor-degraded.txt" && grep -q 'ok    live test: process' "$T/doctor-degraded.txt" \
       && grep -q 'skip  live test: file .*ye_sys_exit cannot run' "$T/doctor-degraded.txt" && ! grep -q 'FAIL' "$T/doctor-degraded.txt" && echo PASS || echo FAIL)" \
   "doctor where a program cannot load: warns, lists the event types that will not arrive, tests the rest" \
   "exit $rc; $(grep -c 'live test' "$T/doctor-degraded.txt") live test lines; $(tail -n1 "$T/doctor-degraded.txt")"
-bash -c 'ulimit -n 40; exec "$@"' _ "$BIN" --doctor --no-live --out-dir "$T/ev-doctor" > "$T/doctor-fd.txt" 2>&1; rc=$?
+bash -c 'ulimit -n 40; exec "$@"' _ "$BIN" "${HOST[@]}" --doctor --no-live --out-dir "$T/ev-doctor" > "$T/doctor-fd.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 3 ]] && grep -q 'WARN  open file limit .*allows 40' "$T/doctor-fd.txt" && echo PASS || echo FAIL)" "doctor under a low descriptor limit: warns before the sensor fails on it" "exit $rc; $(grep -m1 'open file limit' "$T/doctor-fd.txt" | cut -c1-110)"
 if [[ -z $CAN_UNPRIV ]]; then
-  "${NOBODY[@]}" "$BIN" --doctor --out-dir "$PUB/ev" > "$T/doctor-nobody.txt" 2>&1; rc=$?
+  "${NOBODY[@]}" "$BIN" "${HOST[@]}" --doctor --out-dir "$PUB/ev" > "$T/doctor-nobody.txt" 2>&1; rc=$?
   row "$([[ $rc -eq 3 ]] && grep -q 'WARN  privileges' "$T/doctor-nobody.txt" && grep -q 'run the doctor as root' "$T/doctor-nobody.txt" && echo PASS || echo FAIL)" \
     "doctor without privilege: says what it could not check, exit 3" "exit $rc; $(tail -n1 "$T/doctor-nobody.txt")"
 else
   row SKIPPED "doctor without privilege: says what it could not check, exit 3" "$CAN_UNPRIV"
 fi
 if [[ -z $CAN_NOBTF ]]; then
-  "${NOBTF[@]}" "$BIN" --doctor --no-live --out-dir "$T/ev-doctor" > "$T/doctor-nobtf.txt" 2>&1; rc=$?
+  "${NOBTF[@]}" "$BIN" "${HOST[@]}" --doctor --no-live --out-dir "$T/ev-doctor" > "$T/doctor-nobtf.txt" 2>&1; rc=$?
   row "$([[ $rc -eq 1 ]] && grep -q 'FAIL  kernel BTF' "$T/doctor-nobtf.txt" && grep -q 'CONFIG_DEBUG_INFO_BTF' "$T/doctor-nobtf.txt" && echo PASS || echo FAIL)" \
     "doctor on a kernel without BTF: names the cause, exit 1" "exit $rc; $(grep -m1 'FAIL' "$T/doctor-nobtf.txt" | cut -c1-120)"
 else
@@ -411,9 +414,9 @@ fi
 # ye-kern's own checks. --check loads every program on its own and attaches nothing: exit code
 # 0 is ready, 3 degraded.
 log "6 loader checks"
-"$KERN" --check > "$T/check.txt" 2>&1; rc=$?
+"$KERN" --check "${KHOST[@]}" > "$T/check.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 0 ]] && grep -q '^result: ready' "$T/check.txt" && echo PASS || echo FAIL)" "ye-kern --check: every program loads, nothing attached" "exit $rc; $(tail -n1 "$T/check.txt" | cut -c1-110)"
-"$KERN" --check --test-fail=ye_sys_exit > "$T/check-degraded.txt" 2>&1; rc=$?
+"$KERN" --check "${KHOST[@]}" --test-fail=ye_sys_exit > "$T/check-degraded.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 3 ]] && grep -q '^result: degraded' "$T/check-degraded.txt" && grep -q 'program ye_sys_exit *NO' "$T/check-degraded.txt" && echo PASS || echo FAIL)" \
   "ye-kern --check with a program left out: degraded, exit 3, the program marked" "exit $rc; $(grep -m1 'program ye_sys_exit' "$T/check-degraded.txt" | cut -c1-120)"
 # --check-btf answers the question for a kernel that is not the running one: it resolves the
@@ -580,7 +583,7 @@ PY
 # namespace's /proc would put the decoy's name on the host process's event.
 cp /bin/sleep "$T/ye-decoy"
 if unshare --pid --fork --mount-proc true 2>/dev/null && unshare --mount --propagation private true 2>/dev/null; then
-  unshare --pid --fork --mount-proc "$BIN" --doctor --out-dir "$T/ev-ns-doctor" > "$T/doctor-pidns.txt" 2>&1; rc=$?
+  unshare --pid --fork --mount-proc "$BIN" "${HOST[@]}" --doctor --out-dir "$T/ev-ns-doctor" > "$T/doctor-pidns.txt" 2>&1; rc=$?
   row "$([[ $rc -eq 3 ]] && ! grep -q '^  FAIL' "$T/doctor-pidns.txt" && [[ $(grep -c '^  ok    live test: ' "$T/doctor-pidns.txt") -eq 4 ]] \
         && grep -q '^  WARN  pid namespace .*not the host.s.*for the kernel' "$T/doctor-pidns.txt" && grep -q 'hostPID: true.*--procfs' "$T/doctor-pidns.txt" && echo PASS || echo FAIL)" \
     "doctor in a PID namespace of its own: all four live tests pass by the kernel's number for the doctor, and one warning says where it runs and both ways out" \
@@ -606,7 +609,7 @@ if unshare --pid --fork --mount-proc true 2>/dev/null && unshare --mount --propa
     "--procfs pointed at the namespace's own /proc: the first self-check notices, lookups stop, and it is not counted as a failed self-check" \
     "the event names the actor $n; ProcLookups $(beat "$D" ProcLookups), self-checks passed $(beat "$D" SelfChecksPassed) failed $(beat "$D" SelfChecksFailed); says: $(grep -m1 -o -- '--procfs /proc does not show[^:]*' "$T/ns-wrongfs.err")"
   fails "--procfs on a directory that is no proc filesystem: exit 64" 64 'must be the host.s /proc' "$BIN" --out-dir "$T/ev-nofs" --procfs "$T"
-  unshare --mount --propagation private bash -c 'mount --bind /proc "$1/hostproc" && exec unshare --pid --fork --mount-proc "$2" --doctor --procfs "$1/hostproc" --out-dir "$1/ev-ns-doctor2"' _ "$T" "$BIN" > "$T/doctor-procfs.txt" 2>&1; rc=$?
+  unshare --mount --propagation private bash -c 'mount --bind /proc "$1/hostproc" && exec unshare --pid --fork --mount-proc "$2" "${@:3}" --doctor --procfs "$1/hostproc" --out-dir "$1/ev-ns-doctor2"' _ "$T" "$BIN" "${HOST[@]}" > "$T/doctor-procfs.txt" 2>&1; rc=$?
   row "$([[ $rc -eq 0 ]] && grep -q '^  ok    pid namespace .*process ids are looked up in .*hostproc' "$T/doctor-procfs.txt" && ! grep -q 'pid namespace: measured' "$T/doctor-procfs.txt" && [[ $(grep -c '^  ok    live test: ' "$T/doctor-procfs.txt") -eq 4 ]] && echo PASS || echo FAIL)" \
     "doctor in the namespace with --procfs: ready, and it checked the mount against the kernel's number for itself" "exit $rc; $(grep -m1 'pid namespace' "$T/doctor-procfs.txt" | cut -c3-140); $(tail -n1 "$T/doctor-procfs.txt")"
 else
@@ -622,12 +625,12 @@ log "9 system-call filters"
 # error. OLD is the list of calls that systemd 239 does not have in its @system-service.
 if command -v gcc >/dev/null && gcc -O2 -Wall -o "$T/nosys" "$HERE/nosys.c" 2> "$T/nosys.build"; then
   OLD=faccessat2,pidfd_open,pidfd_send_signal,rseq
-  "$T/nosys" EPERM faccessat2 -- "$KERN" --check > "$T/check-eperm.txt" 2>&1; rc=$?
+  "$T/nosys" EPERM faccessat2 -- "$KERN" --check "${KHOST[@]}" > "$T/check-eperm.txt" 2>&1; rc=$?
   row "$([[ $rc -eq 0 ]] && grep -q '^result: ready' "$T/check-eperm.txt" && grep -q 'kernel BTF *ok' "$T/check-eperm.txt" && echo PASS || echo FAIL)" \
     "ye-kern --check with faccessat2 answered by EPERM: it finds the kernel's BTF all the same" "exit $rc; $(grep -m1 'kernel BTF' "$T/check-eperm.txt" | sed 's/^ *//' | cut -c1-70); $(tail -n1 "$T/check-eperm.txt" | cut -c1-70)"
   for e in EPERM ENOSYS; do
     D=$T/ev-nosys-$e
-    "$T/nosys" "$e" "$OLD" -- "$BIN" --out-dir "$D" --heartbeat 1s 2> "$T/nosys-$e.err" & SPID=$!
+    "$T/nosys" "$e" "$OLD" -- "$BIN" "${HOST[@]}" --out-dir "$D" --heartbeat 1s 2> "$T/nosys-$e.err" & SPID=$!
     if started "$D"; then
       for _ in $(seq 1 100); do [[ $(beat "$D" SelfChecksPassed) -ge 1 ]] && break; sleep 0.2; done
       p=$(beat "$D" SelfChecksPassed); f=$(beat "$D" SelfChecksFailed); m=$(beat "$D" ModulesMissing)

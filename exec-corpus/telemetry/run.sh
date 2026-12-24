@@ -12,7 +12,8 @@
 # Knobs: XC_BASE, SENSOR_GLOB, SENSOR_WAIT (seconds, default 3), SENSOR_BIN, SENSOR_ARGS,
 #        ACTS="file_create net_tcp" (subset), KEEP=1 (keep the work directory),
 #        SENSOR_USER=yelloweye  run the reference sensor as that (existing) unprivileged user
-#                              with only CAP_BPF and CAP_PERFMON, the way the systemd unit does.
+#                              with only CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ, the way
+#                              the systemd unit does.
 # No -e on purpose: an act that fails is noted and the run goes on, because the scorer has to
 # get its turn in every case. umask 077: nothing written here is readable by others. The
 # sensor's output holds the command lines of the whole host, not only those of the test.
@@ -86,13 +87,13 @@ else
     chmod 0711 "$PUB"; mkdir -m 0750 "$PUB/events"; chown "$SENSOR_USER" "$PUB/events"
     O=$PUB
     # setpriv gives the process what the systemd unit gives it: the account's user and group id,
-    # no supplementary groups, CAP_BPF and CAP_PERFMON in the inheritable and the ambient set
+    # no supplementary groups, the three capabilities in the inheritable and the ambient set
     # (ambient capabilities are the ones a process that is not root keeps across an exec), a
-    # bounding set of just those two, and no_new_privs.
+    # bounding set of just those three, and no_new_privs.
     # shellcheck disable=SC2054  # the commas belong to setpriv's capability lists
     AS=(setpriv --reuid "$SENSOR_USER" --regid "$(id -g "$SENSOR_USER")" --clear-groups
-        --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon --bounding-set -all,+bpf,+perfmon --no-new-privs)
-    log "running the sensor as $SENSOR_USER with CAP_BPF and CAP_PERFMON only"
+        --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs)
+    log "running the sensor as $SENSOR_USER with CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ only"
   fi
   # The syslog receiver of this run: a datagram socket of its own, not the host's /dev/log, so
   # the host's syslog service sees nothing of the test. The loop waits up to 5 s for the socket.
@@ -100,11 +101,19 @@ else
   python3 -I "$HERE/syslog_recv.py" "$O/devlog" "$T/syslog.log" & RPID=$!
   for _ in $(seq 1 50); do [[ -S $O/devlog ]] && break; sleep 0.1; done
   [[ -n ${SENSOR_USER:-} ]] && chmod 0666 "$O/devlog"
+  # Every event type, unfiltered: the acts are about what the sensor can see, and what a
+  # configuration leaves out is the business of the daemon's own tests. SENSOR_CONFIG= (empty)
+  # runs a sensor from before the configuration file.
+  CONF=()
+  if [[ -n ${SENSOR_CONFIG-default} ]]; then
+    echo '{"profile": "verbose"}' > "$O/yelloweyed.json"; chmod 0644 "$O/yelloweyed.json"
+    CONF=(--config "${SENSOR_CONFIG:-$O/yelloweyed.json}")
+  fi
   # The sensor writes files and syslog at once, so that the scorer can compare the two outputs
   # event by event. A heartbeat every 5 s gives the run several of them. SENSOR_ARGS is split
   # into words on purpose (it is a list of options).
   # shellcheck disable=SC2086
-  "${AS[@]}" "$SENSOR_BIN" --out-dir "$O/events" --syslog "unixgram:$O/devlog" --heartbeat 5s ${SENSOR_ARGS:-} 2>"$T/sensor.err" & SPID=$!
+  "${AS[@]}" "$SENSOR_BIN" --out-dir "$O/events" --syslog "unixgram:$O/devlog" --heartbeat 5s "${CONF[@]}" ${SENSOR_ARGS:-} 2>"$T/sensor.err" & SPID=$!
   SENSOR_GLOB="$O/events/events-*.json"
   # Wait up to 20 s for the start heartbeat. The sensor writes it when the kernel side reports
   # that the programs are attached and the snapshot of the processes already running is through,

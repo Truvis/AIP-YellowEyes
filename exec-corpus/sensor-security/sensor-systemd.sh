@@ -271,16 +271,16 @@ MP=$(mainpid); KP=$(gin pgrep -x ye-kern | head -n 1)
 row "$([[ $(show Type) == notify && $(show ActiveState) == active && $(show SubState) == running && $(show NRestarts) == 0 && $(gin cat "/proc/$MP/comm") == yelloweyed && $(procs) -eq 2 && $(show WatchdogUSec) != 0 && $(show WatchdogUSec) != infinity ]] && echo PASS || echo FAIL)" \
   "Type=notify: systemd waited for the sensor's READY, the watchdog is armed, the unit holds exactly the two programs" \
   "$(show ActiveState)/$(show SubState), watchdog $(show WatchdogUSec), main pid is $(gin cat "/proc/$MP/comm" 2>/dev/null), $(procs) process(es) in the unit"
-# Both processes, from /proc/PID/status inside the guest. CapBnd 000000c000000000 is bits 38
-# and 39, CAP_PERFMON and CAP_BPF. Seccomp 2 is filter mode.
+# Both processes, from /proc/PID/status inside the guest. CapBnd 000000e000000000 is bits 37
+# to 39, CAP_AUDIT_READ, CAP_PERFMON and CAP_BPF. Seccomp 2 is filter mode.
 ok=1; d=""
 for p in $MP $KP; do
   n=$(gin cat "/proc/$p/comm"); uid=$(pstat "$p" Uid | awk '{print $1}'); gid=$(pstat "$p" Gid | awk '{print $1}')
   [[ $uid == "$(gin id -u yelloweye)" && $gid == "$(gin getent group yelloweye-logreaders | cut -d: -f3)" && $(pstat "$p" CapEff) == 0000000000000000 && $(pstat "$p" CapPrm) == 0000000000000000 \
-     && $(pstat "$p" CapAmb) == 0000000000000000 && $(pstat "$p" CapBnd) == 000000c000000000 && $(pstat "$p" NoNewPrivs) == 1 && $(pstat "$p" Seccomp) == 2 ]] || ok=0
+     && $(pstat "$p" CapAmb) == 0000000000000000 && $(pstat "$p" CapBnd) == 000000e000000000 && $(pstat "$p" NoNewPrivs) == 1 && $(pstat "$p" Seccomp) == 2 ]] || ok=0
   d+="$n: uid $uid gid $gid, CapEff $(pstat "$p" CapEff), CapBnd $(pstat "$p" CapBnd), NoNewPrivs $(pstat "$p" NoNewPrivs), Seccomp $(pstat "$p" Seccomp); "
 done
-row "$([[ $ok -eq 1 ]] && echo PASS || echo FAIL)" "both programs: the service account, no capability left after loading, bounding set CAP_BPF and CAP_PERFMON only, no new privileges, a seccomp filter" "$d"
+row "$([[ $ok -eq 1 ]] && echo PASS || echo FAIL)" "both programs: the service account, no capability left after loading, bounding set CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ only, no new privileges, a seccomp filter" "$d"
 row "$([[ $(gin stat -c %U "/proc/$MP/mem") == root && $(gin stat -c %U "/proc/$KP/mem") == root && $(gin sh -c "grep '^Max core file size' /proc/$MP/limits" | awk '{print $5, $6}') == "0 0" \
         && $(gin sh -c "grep '^Max core file size' /proc/$KP/limits" | awk '{print $5, $6}') == "0 0" ]] && echo PASS || echo FAIL)" \
   "neither program can be dumped: LimitCORE=0 reached both, and both made themselves unreadable for their own account" \
@@ -304,10 +304,11 @@ row "$([[ $(gin stat -c '%a %U %G' /var/log/yelloweye) == "750 yelloweye yellowe
   "events are written where the unit says, readable by the readers' group only; the heartbeat says the service is in a PID namespace of its own" \
   "directory $(gin stat -c '%a %U:%G' /var/log/yelloweye), file $(gin stat -c '%a %U:%G' "$f"); heartbeat: PidNamespace $(beat PidNamespace), ProcLookups $(beat ProcLookups), Snapshot $(beat Snapshot)"
 # The exposure score, this time computed by the systemd that runs the unit, from the unit as
-# loaded.
+# loaded. Until kit v9 it was 1.5. Listening to the audit messages takes one more capability, one
+# more address family and the host's network namespace (../../REVIEW-V10.md, section 2.4): 1.6.
 exp=$(gin systemd-analyze security $U.service --no-pager 2>/dev/null | tail -n 1)
 lvl=$(sed -n 's/.*: \([0-9.]*\) .*/\1/p' <<<"$exp")
-row "$(python3 -I -c 'import sys; sys.exit(0 if sys.argv[1] and float(sys.argv[1]) <= 1.5 else 1)' "$lvl" 2>/dev/null && echo PASS || echo FAIL)" "systemd-analyze security: exposure at most 1.5 of 10" "$(sed 's/^[^A-Za-z]*//' <<<"$exp" | cut -c1-90)"
+row "$(python3 -I -c 'import sys; sys.exit(0 if sys.argv[1] and float(sys.argv[1]) <= 1.6 else 1)' "$lvl" 2>/dev/null && echo PASS || echo FAIL)" "systemd-analyze security: exposure at most 1.6 of 10" "$(sed 's/^[^A-Za-z]*//' <<<"$exp" | cut -c1-90)"
 gin /usr/local/lib/yelloweye/yelloweyed --doctor > "$T/doctor.txt" 2>&1; rc=$?
 row "$([[ $rc -eq 3 ]] && ! grep -q '^  FAIL' "$T/doctor.txt" && [[ $(grep -c '^  ok    live test: .*through the running sensor' "$T/doctor.txt") -eq 4 ]] && grep -q '^  ok    service manager .*systemd' "$T/doctor.txt" && echo PASS || echo FAIL)" \
   "the doctor against the running service: four live tests through it; the one warning is the PID namespace" "exit $rc; live tests ok: $(grep -c '^  ok    live test: ' "$T/doctor.txt"); warnings: $(grep -c '^  WARN' "$T/doctor.txt") ($(grep -m1 '^  WARN' "$T/doctor.txt" | awk '{print $2, $3}')); $(tail -n 1 "$T/doctor.txt")"
@@ -315,7 +316,7 @@ row "$([[ $rc -eq 3 ]] && ! grep -q '^  FAIL' "$T/doctor.txt" && [[ $(grep -c '^
 log "3 signals"
 # From here to the end of part 4 the service writes a heartbeat every 2 s, so that what the
 # sensor says about itself can be read without waiting a minute.
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --heartbeat 2s\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
 gin systemctl restart $U; waitfor 15 active; sleep 1
 gin systemctl kill -s USR1 $U; sleep 1.5
 row "$([[ $(procs) -eq 2 && $(jsince 3 | grep -c 'state: ') -ge 5 && $(show NRestarts) == 0 ]] && echo PASS || echo FAIL)" "systemctl kill -s USR1, to every process of the unit as is the default: the state is in the journal, both programs live" \
@@ -358,9 +359,9 @@ row "$([[ $alive -eq 2 && $nr == 0 && $((b - a)) -ge 100 && $(beat LogLinesDropp
 
 log "5 restart rules"
 gin systemctl stop $U; no_dropin
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --strict --kern-args --test-fail=ye_tcp_state\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --strict --kern-args --test-fail=ye_tcp_state\n"
 gin systemctl start $U >/dev/null 2>&1; sleep 8
-row "$([[ $(show ActiveState) == failed && $(show ExecMainStatus) == 12 && $(show NRestarts) == 0 ]] && jhas 12 '--strict: 1 program' && echo PASS || echo FAIL)" \
+row "$([[ $(show ActiveState) == failed && $(show ExecMainStatus) == 12 && $(show NRestarts) == 0 ]] && jhas 12 '--strict: [1-9] program' && echo PASS || echo FAIL)" \
   "a start that cannot succeed (exit 12): eight seconds later the unit has failed and was not started again, with the reason in the journal" "$(show ActiveState), exit status $(show ExecMainStatus), restarts $(show NRestarts); $(jsince 12 | grep -m1 -- '--strict' | cut -c1-90)"
 # The daemon is killed. Its loader must be gone 1.2 s later, and systemd has to start the
 # service again: one restart.
@@ -397,7 +398,7 @@ log "6 older systemd"
 # selfcheck_ok: the last heartbeat reports at least one self-check passed and none failed.
 selfcheck_ok() { [[ $(beat SelfChecksPassed) -ge 1 && $(beat SelfChecksFailed) == 0 ]]; }
 fresh() { gin sh -c 'rm -f /var/log/yelloweye/events-*.json'; }      # the next "last heartbeat" is one of the next start
-HB="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --heartbeat 2s\n"
+HB="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s\n"
 # A call outside the filter gets the error the unit names: ENOSYS since kit v7, so that the C
 # library and the Go runtime take their older ways. The third round puts EPERM back, which the
 # unit had until kit v6 and with which ye-kern could not find the kernel's BTF under such a
@@ -424,23 +425,23 @@ for triple in "245, as on Ubuntu 20.04|faccessat2|ENOSYS" "239, as on RHEL 8|fac
 done
 # The installer's way out for a systemd that cannot give an account CAP_BPF and CAP_PERFMON:
 # install.sh --as-root adds a drop-in under which the service is root with a bounding set of
-# CAP_SYS_ADMIN and nothing else.
+# CAP_SYS_ADMIN and CAP_AUDIT_READ and nothing else.
 no_dropin; gin systemctl reset-failed $U 2>/dev/null; fresh
 gin sh -c "cd '$SENSOR' && ./install.sh --enable --as-root" > "$T/asroot.txt" 2>&1; rc=$?
 gin systemctl stop $U; fresh; dropin "[Service]\n$HB"; gin systemctl start $U       # a heartbeat every 2 s, to see a self-check soon
 waitfor 15 up; waitfor 25 selfcheck_ok
-# CapBnd 0000000000200000 is bit 21, CAP_SYS_ADMIN. After loading neither process may hold it:
+# CapBnd 0000002000200000 is bit 21, CAP_SYS_ADMIN, and bit 37, CAP_AUDIT_READ. After loading neither process may hold it:
 # effective, permitted and ambient sets are all zero.
 MP=$(mainpid); KP=$(gin pgrep -x ye-kern | head -n 1); ok=1; d=""
 for p in $MP $KP; do
   n=$(gin cat "/proc/$p/comm"); uid=$(pstat "$p" Uid | awk '{print $1}'); gid=$(pstat "$p" Gid | awk '{print $1}')
   [[ $uid == 0 && $gid == "$(gin getent group yelloweye-logreaders | cut -d: -f3)" && $(pstat "$p" CapEff) == 0000000000000000 && $(pstat "$p" CapPrm) == 0000000000000000 \
-     && $(pstat "$p" CapAmb) == 0000000000000000 && $(pstat "$p" CapBnd) == 0000000000200000 && $(pstat "$p" NoNewPrivs) == 1 && $(pstat "$p" Seccomp) == 2 ]] || ok=0
+     && $(pstat "$p" CapAmb) == 0000000000000000 && $(pstat "$p" CapBnd) == 0000002000200000 && $(pstat "$p" NoNewPrivs) == 1 && $(pstat "$p" Seccomp) == 2 ]] || ok=0
   d+="$n: uid $uid gid $gid, CapEff $(pstat "$p" CapEff), CapPrm $(pstat "$p" CapPrm), CapBnd $(pstat "$p" CapBnd), NoNewPrivs $(pstat "$p" NoNewPrivs), Seccomp $(pstat "$p" Seccomp); "
 done
 f=$(gin sh -c 'ls -t /var/log/yelloweye/events-*.json | head -n 1')
 row "$([[ $rc -eq 0 && $ok -eq 1 ]] && grep -q 'note: --as-root was given' "$T/asroot.txt" && gin test -f /etc/systemd/system/$U.service.d/10-as-root.conf && selfcheck_ok && [[ $(gin stat -c '%a %U %G' "$f") == "640 root yelloweye-logreaders" ]] && echo PASS || echo FAIL)" \
-  "install.sh --enable --as-root, the way out where systemd cannot give an account the two capabilities: the service runs as root, CAP_SYS_ADMIN is the only capability it could hold and neither program holds it after loading; it sees its own events and its files keep the readers' group" \
+  "install.sh --enable --as-root, the way out where systemd cannot give an account the two capabilities: the service runs as root, CAP_SYS_ADMIN and CAP_AUDIT_READ are the only capabilities it could hold and neither program holds it after loading; it sees its own events and its files keep the readers' group" \
   "exit $rc; $d self-checks passed $(beat SelfChecksPassed) failed $(beat SelfChecksFailed); file $(gin stat -c '%a %U:%G' "$f")"
 # Can such a process get the capability back? The only way would be to run a program: root's
 # programs are given the bounding set when they start. Tried under the drop-in's settings by a
@@ -463,11 +464,11 @@ gin sh -c 'cat > /run/ye-regain.py' < "$T/regain.py"
 # Two one-shot units with the drop-in's settings, one with NoNewPrivileges and one without.
 # Each writes what grep printed about its capabilities into a file under /run.
 for v in nnp no-nnp; do
-  gin sh -c "printf '%b' '[Service]\nType=oneshot\nUser=root\nSecureBits=\nAmbientCapabilities=\nCapabilityBoundingSet=CAP_SYS_ADMIN\nNoNewPrivileges=$([[ $v == nnp ]] && echo yes || echo no)\nStandardOutput=file:/run/ye-regain-$v.out\nStandardError=file:/run/ye-regain-$v.out\nExecStart=/usr/bin/python3 -I /run/ye-regain.py $v\n' > /etc/systemd/system/ye-regain-$v.service && systemctl daemon-reload && systemctl start ye-regain-$v.service"
+  gin sh -c "printf '%b' '[Service]\nType=oneshot\nUser=root\nSecureBits=\nAmbientCapabilities=\nCapabilityBoundingSet=CAP_SYS_ADMIN CAP_AUDIT_READ\nNoNewPrivileges=$([[ $v == nnp ]] && echo yes || echo no)\nStandardOutput=file:/run/ye-regain-$v.out\nStandardError=file:/run/ye-regain-$v.out\nExecStart=/usr/bin/python3 -I /run/ye-regain.py $v\n' > /etc/systemd/system/ye-regain-$v.service && systemctl daemon-reload && systemctl start ye-regain-$v.service"
 done
 with=$(gin cat /run/ye-regain-nnp.out 2>&1 | tr -s '\t\n' '  '); without=$(gin cat /run/ye-regain-no-nnp.out 2>&1 | tr -s '\t\n' '  ')
 gin sh -c 'rm -f /etc/systemd/system/ye-regain-*.service /run/ye-regain*; systemctl daemon-reload'
-row "$([[ $with == "CapPrm: 0000000000000000 CapEff: 0000000000000000 " && $without == "CapPrm: 0000000000200000 CapEff: 0000000000200000 " ]] && echo PASS || echo FAIL)" \
+row "$([[ $with == "CapPrm: 0000000000000000 CapEff: 0000000000000000 " && $without == "CapPrm: 0000002000200000 CapEff: 0000002000200000 " ]] && echo PASS || echo FAIL)" \
   "under the drop-in's settings, a root process that has given the capability up does not get it back by running a program; without 'no new privileges' it would" \
   "after the exec, as the sensor does it: $with; the same without no_new_privs: $without"
 # Both together: the service as root, and a filter that lacks faccessat2.
@@ -528,7 +529,7 @@ for f in sorted(glob.glob("/var/log/yelloweye/events-*.json")):
             continue
         own.append((e["ReportId"], e["ActionType"], e.get("TimeGenerated", "")))
         by_rsyslog += e.get("InitiatingProcessFileName") == "rsyslogd"      # rsyslog's own doing, recorded like anyone's
-        if e["ActionType"] in ("SensorHeartbeat", "SensorStopped"):
+        if e["ActionType"] == "SensorHeartbeat":
             counted = max(counted, int(json.loads(e["AdditionalFields"]).get("OutputErrors", 0) or 0))
 ids = {o[0] for o in own}
 def run(*a):
@@ -600,7 +601,7 @@ PY
     "guest $GQ; host $HOSTQ before the test and $(cat /proc/sys/net/unix/max_dgram_qlen) now; rsyslog's socket: $(gin systemctl show syslog.socket -p Listen --value 2>/dev/null | tr '\n' ' ')"
   # SY: the beginning of a drop-in that starts the sensor with a heartbeat every 2 s and a
   # syslog target. Each run adds the target.
-  SY="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --heartbeat 2s --syslog"
+  SY="ExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --heartbeat 2s --syslog"
   # srun <drop-in body> <rsyslog configuration of the test, or ""> <processes of the burst, 0 for none> [seconds to wait for journald's note, or ""] [events to send while rsyslog is stopped]
   # journald writes its note about forwards it missed at most every 30 s, and a note counts what was missed since the one before:
   # a run that reads SM waits those seconds, and so must the run before it if it lost anything
@@ -670,7 +671,7 @@ PY
     "events in the file $SF; in /var/log/syslog $SS; the sensor counted $SC it could not hand over; in the journal $SJ"
   # The burst over TCP. The drop-in opens the unit's network sandbox for the loopback address
   # and for nothing else.
-  srun "PrivateNetwork=no\nIPAddressDeny=\nIPAddressAllow=localhost\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n$SY tcp:127.0.0.1:5514\n" 'module(load="imtcp")\ninput(type="imtcp" address="127.0.0.1" port="5514")\n' 40
+  srun "IPAddressDeny=\nIPAddressAllow=localhost\nRestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6\n$SY tcp:127.0.0.1:5514\n" 'module(load="imtcp")\ninput(type="imtcp" address="127.0.0.1" port="5514")\n' 40
   row "$([[ ${SF:-0} -ge 60000 && $((SF - SS)) -le $SC ]] && echo PASS || echo FAIL)" \
     "the same burst over TCP to rsyslog on the loopback address, with the unit's network sandbox opened for localhost only: nothing is missing that the sensor did not count" \
     "events in the file $SF; in /var/log/syslog $SS; the sensor counted $SC it could not hand over"
@@ -721,7 +722,7 @@ row "$([[ $rc -eq 0 ]] && active && [[ $(mainpid) != "$p" && $(procs) -eq 2 ]] &
 # /run/hostproc is the host's /proc, which inside.sh mounted there. With --procfs the sensor
 # looks process ids up in it; its first self-check tells it whether the mount really shows the
 # kernel's numbers.
-dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --out-dir /var/log/yelloweye --procfs /run/hostproc\n"
+dropin "[Service]\nExecStart=\nExecStart=/usr/local/lib/yelloweye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye --procfs /run/hostproc\n"
 gin systemctl restart $U; waitfor 15 active; sleep 6.5
 row "$([[ $(beat PidNamespace) == own && $(beat ProcLookups) == on && $(beat SelfChecksFailed) == 0 ]] && ! jhas 10 'does not show the kernel' && echo PASS || echo FAIL)" \
   "the unit with --procfs on the host's /proc: lookups are on, and the first self-check found the mount to be the host's" "heartbeat: PidNamespace $(beat PidNamespace), ProcLookups $(beat ProcLookups), self-checks passed $(beat SelfChecksPassed) failed $(beat SelfChecksFailed)"

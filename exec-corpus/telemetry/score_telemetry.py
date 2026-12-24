@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 # See actor() below.
 PROC = ("ProcessCreated", "ProcessExited")
 # SensorDropped reasons that mean events were lost, as opposed to notices about a process
-LOSS = ("ring_full", "rate_limit", "recursion", "no_owner", "decode", "output", "unaccounted", "selfcheck_failed")
+LOSS = ("ring_full", "rate_limit", "recursion", "no_owner", "audit", "logon_table_full", "decode", "output", "unaccounted", "selfcheck_failed")
 # NOTICE: SensorDropped reasons that say something about one process and are not a loss. The
 # rate limit began to hold a process back (what it then held back is reported as rate_limit);
 # a syscall reported a result without having run; the object at a descriptor was not the one
@@ -48,15 +48,41 @@ RESULTS = ("PASS", "FAIL", "KNOWN GAP", "GAP CLOSED", "KNOWN PHANTOM", "PHANTOM 
 # are compared with what follows from this one.
 NEEDS = {
     "ye_sys_exit": {"FileCreated", "FileDeleted", "FileRenamed", "FileModeChanged", "MemfdCreated", "ProcessTraced", "CredentialsChanged",
-                    "BpfProgramLoaded", "InboundConnectionAccepted", "SensorDropped"},
+                    "BpfProgramLoaded", "InboundConnectionAccepted", "SensorDropped", "FileModified", "FileOwnerChanged", "FileCapabilitiesChanged",
+                    "SensitiveFileRead", "ListeningConnectionCreated.Udp", "ProcessMemoryWritten", "KernelModuleUnloaded", "KexecLoaded",
+                    "FileSystemMounted", "FileSystemUnmounted", "NamespaceChanged", "RootDirectoryChanged", "RawSocketCreated", "IoUringCreated",
+                    "SystemTimeChanged", "HostnameChanged"},
     "ye_tcp_state": {"ConnectionSuccess", "ConnectionFailed", "ListeningConnectionCreated"},
     "ye_kmod": {"KernelModuleLoaded"},
+    "ye_create": {"FileCreated"},
+    "ye_create_n": {"FileCreated"},
+    "ye_udp4": {"ConnectionSuccess.Udp", "DnsQuery"},
+    "audit": {"LogonFailed", "LogonSessionEnded", "PasswordChangeAttempt", "UserAccountCreated", "UserAccountDeleted", "UserAccountModified",
+              "UserAccountAddedToLocalGroup", "UserAccountRemovedFromLocalGroup", "SecurityGroupCreated", "SecurityGroupDeleted"},
 }
 # MODULE_OF: the module (--modules) each event type belongs to. The process module is not in
 # it: its events are never "missing", because a sensor without them does not start.
 MODULE_OF = {"FileCreated": "file", "FileDeleted": "file", "FileRenamed": "file", "FileModeChanged": "file",
              "ConnectionSuccess": "network", "ConnectionFailed": "network", "ListeningConnectionCreated": "network", "InboundConnectionAccepted": "network",
-             "MemfdCreated": "kernel", "ProcessTraced": "kernel", "CredentialsChanged": "kernel", "BpfProgramLoaded": "kernel", "KernelModuleLoaded": "kernel"}
+             "MemfdCreated": "kernel", "ProcessTraced": "kernel", "CredentialsChanged": "kernel", "BpfProgramLoaded": "kernel", "KernelModuleLoaded": "kernel",
+             "ConnectionSuccess.Udp": "network", "ListeningConnectionCreated.Udp": "network", "DnsQuery": "network", "LogonSuccess": "logon", "LoginUidSet": "logon"}
+MODULE_OF.update({a: "file" for a in ("FileModified", "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead")})
+MODULE_OF.update({a: "kernel" for a in ("ProcessMemoryWritten", "KernelModuleUnloaded", "KexecLoaded", "FileSystemMounted", "FileSystemUnmounted",
+                                        "NamespaceChanged", "RootDirectoryChanged", "RawSocketCreated", "IoUringCreated", "SystemTimeChanged", "HostnameChanged")})
+MODULE_OF.update({a: "logon" for a in NEEDS["audit"]})
+# What the fallback without BPF programs (Kern.rung "proc") can see. Everything else is off.
+PROC_RUNG = {"ProcessCreated", "ProcessExited", "CredentialsChanged", "LogonSuccess", "LoginUidSet"} | NEEDS["audit"]
+# And what it cannot do, because it looks after the event and not at it. A wrong or absent event of
+# these acts is a known gap there: arguments of exec that /proc does not keep, threads that end or
+# exec while others go on.
+PROC_GAPS = {("proc_exit", "ProcessExited"), ("proc_args", "ProcessCreated"), ("proc_thread_exec", "ProcessExited"), ("proc_thread_exec", "ProcessCreated"),
+             ("proc_spoof", "ProcessCreated"), ("proc_setuid_exec", "ProcessCreated"), ("proc_pidreuse", "ProcessCreated"), ("proc_pidreuse", "ProcessExited")}
+
+
+# kind_of is the event type as the tables above and the sensor's switches name it: UDP has its
+# own entry where TCP and UDP come from different kernel programs.
+def kind_of(action, protocol):
+    return action + ".Udp" if protocol == "Udp" and action + ".Udp" in MODULE_OF else action
 
 
 # names turns a comma-separated heartbeat field into a set. An empty or missing field is the
@@ -65,7 +91,7 @@ def names(v):
     return {x for x in str(v or "").split(",") if x}
 
 
-def degraded_as_expected(last, missing_progs, skipped_progs):
+def degraded_as_expected(last, missing_progs, skipped_progs, proc_rung=False):
     """What the heartbeat must say about missing modules and event types, worked out from the
     programs that are not running. Returns (ok, detail)."""
     # asked: the modules the sensor was started with, running or not.
@@ -79,6 +105,8 @@ def degraded_as_expected(last, missing_progs, skipped_progs):
     # An event type has to be reported missing if its program is missing and its module was asked
     # for. A module has to be reported missing if every one of its event types is gone or can
     # never occur on this host.
+    if proc_rung:
+        gone |= set(MODULE_OF) - PROC_RUNG
     want_actions = {a for a in gone if MODULE_OF[a] in asked}
     want_modules = {m for m in asked - {"process"} if {a for a, mod in MODULE_OF.items() if mod == m} <= gone | never}
     said_actions, said_modules = names(last.get("ActionsMissing")), names(last.get("ModulesMissing"))
@@ -202,7 +230,7 @@ def near_miss(events, x):
 # those, silence is MODULE OFF and any event is a FAIL: the sensor said it could not see them.
 # The second return value, explained, holds the SensorDropped notices some expectation asked
 # for, so that main() can tell them from notices nobody provoked.
-def score_expectations(expect, events, off=frozenset()):
+def score_expectations(expect, events, off=frozenset(), proc_rung=False, no_audit=False):
     rows = []
     index = collections.defaultdict(list)       # (ActionType, acting pid) -> events
     for e in events:
@@ -213,10 +241,10 @@ def score_expectations(expect, events, off=frozenset()):
         n = len(hits)
         if x["ActionType"] == "SensorDropped":
             explained.update(id(e) for e in hits)
-        kind, count = x["kind"], x.get("count", 1)
+        kind, count, is_off = x["kind"], x.get("count", 1), kind_of(x["ActionType"], x["match"].get("Protocol")) in off or no_audit and x["act"] == "logon_audit" and MODULE_OF.get(x["ActionType"]) == "logon"
         if kind == "skip":
             res = "SKIPPED"
-        elif x["ActionType"] in off and kind != "forbid":
+        elif is_off and kind != "forbid":
             res = "MODULE OFF" if n == 0 else "FAIL"    # declared missing: then it must really be silent
         elif kind == "forbid":
             res = "PASS" if n == 0 else "FAIL"
@@ -230,8 +258,17 @@ def score_expectations(expect, events, off=frozenset()):
             res = "PRESENT" if n >= 1 else "ABSENT"
         else:
             res = "PASS" if n == count else "FAIL"
+        # An image that ended before /proc could be read: the event is there, marked as such.
+        blind = proc_rung and x["ActionType"] == "ProcessCreated" and any(e["_af"].get("ImageUnavailable") for e in index.get(("ProcessCreated", x["by"]), ()))
+        if res == "FAIL" and kind != "forbid" and proc_rung and (blind or (x["act"], x["ActionType"]) in PROC_GAPS):
+            res = "KNOWN GAP"
+        # A program that was replaced by another (the lab's "timeout") before /proc was read: both
+        # starts show the second one. The number of events is right, the first one's name is not.
+        if res == "FAIL" and kind == "expect" and proc_rung and x["ActionType"] == "ProcessCreated" and n == 2 and count == 1 \
+                and hits[1]["_af"].get("PreviousProcessUniqueId") == hits[0].get("ProcessUniqueId"):
+            res = "RACE LOST"
         detail = ""
-        if res == "FAIL" and x["ActionType"] in off and kind != "forbid":
+        if res == "FAIL" and is_off and kind != "forbid":
             detail = f"the sensor reports the program for this event as not running, yet {n} such event(s) arrived."
         elif res == "FAIL":
             detail = f"wanted {0 if kind == 'forbid' else count}, found {n}. " + (near_miss(events, x) if n == 0 else "")
@@ -346,7 +383,14 @@ def main():
     missing_progs = sorted((hello.get("missing") or {}).keys())
     skipped_progs = sorted((hello.get("skipped") or {}).keys())
     off = frozenset().union(*(NEEDS.get(p, set()) for p in missing_progs)) if missing_progs else frozenset()
-    rows, explained = score_expectations(expect, events, off)
+    proc_rung = hello.get("rung") == "proc"
+    if proc_rung:
+        off = frozenset(MODULE_OF) - PROC_RUNG | (off & NEEDS["audit"])
+    no_audit = "audit" in missing_progs     # logons then come from new session numbers only, not from what PAM and the kernel say
+    for x in expect:
+        if no_audit and x["act"] == "logon_session" and x["ActionType"] == "LogonSuccess":
+            x["ActionType"] = "LoginUidSet"     # and a number does not tell that it was root who opened the session
+    rows, explained = score_expectations(expect, events, off, proc_rung, no_audit)
     tally = collections.Counter(r["result"] for r in rows)
     checks = []   # (name, status, detail)
 
@@ -394,7 +438,7 @@ def main():
         # in the run. With nothing missing, the fields have to be there and be empty.
         if "ModulesMissing" in last:
             said = sorted(p for p in str(last.get("ProgramsMissing", "")).split(",") if p)
-            stray = [e for e in events if e.get("ActionType") in off - {"SensorDropped"}]
+            stray = [e for e in events if kind_of(e.get("ActionType"), e.get("Protocol")) in off - {"SensorDropped"}]
             if missing_progs:
                 check("the sensor says what is not running, and none of it shows up", said == missing_progs and bool(last.get("Modules")) and not stray,
                       f"ModulesMissing {last.get('ModulesMissing')!r}, ProgramsMissing {last.get('ProgramsMissing')!r}, running {last.get('Modules')!r}; "
@@ -403,7 +447,7 @@ def main():
                 check("every module asked for is running", last.get("ModulesMissing") == "" and not said,
                       f"Modules {last.get('Modules')!r}, ModulesMissing {last.get('ModulesMissing')!r}")
             if "ActionsMissing" in last:
-                ok, detail = degraded_as_expected(last, missing_progs, skipped_progs)
+                ok, detail = degraded_as_expected(last, missing_progs, skipped_progs, proc_rung)
                 check("missing modules and event types are exactly what the missing programs imply", ok, detail)
         check("the self-check never failed", last.get("SelfChecksFailed", 0) == 0,
               f"passed {last.get('SelfChecksPassed')}, failed {last.get('SelfChecksFailed')}", info="SelfChecksFailed" not in last)
@@ -413,11 +457,12 @@ def main():
                                          "UnknownActors", "CacheEvictions") if k in last}
         if zero.get("RecursionMisses") == -1:       # the kernel would not say (before 5.19, without capabilities)
             zero.pop("RecursionMisses")
+        at_most = last.get("RecursionMissesAtMost")  # Linux 7.0 on: an upper bound, not a loss. Shown, not judged
         # Every SensorDropped event that is not one of the three notices counts as loss, a reason this
         # scorer does not know included.
         loss = [e for e in drops if e["_af"].get("Reason") in LOSS or e["_af"].get("Reason") not in NOTICE]
         check("no loss anywhere (kernel, decode, output)", all(v == 0 for v in zero.values()) and not loss,
-              f"{zero}; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
+              f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
         # Notices are expected in this run, but only the ones an act provoked on purpose. Any other
         # would mean the sensor accused a process of faking a syscall or swapping an object that did
         # no such thing.
@@ -440,7 +485,7 @@ def main():
     # A path has to be absolute, unless the sensor says itself that it could not complete it:
     # PathTruncated (longer than a record holds) or PathUnresolved (a relative path and nothing to
     # start it from).
-    rel = [e for e in events if any(isinstance(e.get(k), str) and e[k] and not e[k].startswith("/") for k in ("FolderPath", "InitiatingProcessFolderPath"))
+    rel = [e for e in events if any(isinstance(e.get(k), str) and e[k] not in ("", "unknown") and not e[k].startswith("/") for k in ("FolderPath", "InitiatingProcessFolderPath"))
            and not e["_af"].get("PathTruncated") and not e["_af"].get("PathUnresolved")]
     check("FolderPath is always absolute", not rel, f"{len(rel)} relative" + (f", e.g. {rel[0].get('FolderPath')!r}" if rel else ""))
     # The secrets: not in the files, not in the sensor's own log (at any level), not in syslog.

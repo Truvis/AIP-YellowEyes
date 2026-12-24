@@ -211,8 +211,13 @@ def obs_audit(backlog):
 def obs_bpftrace(script, label):
     def start(c):
         out = c["work"] / f"bt-{c['tag']}.log"
+        text = (HERE / script).read_text()
+        v = re.search(r"(\d+)\.(\d+)", subprocess.run(["bpftrace", "--version"], capture_output=True, text=True).stdout)
+        if v and (int(v[1]), int(v[2])) < (0, 19):      # before 0.19 a tracepoint argument is written args->name
+            text = text.replace("args.", "args->")
+        (c["work"] / script).write_text(text)
         with open(c["work"] / f"bt-{c['tag']}.err", "w") as err:
-            p = subprocess.Popen(["bpftrace", str(HERE / script), "-o", str(out)], stdout=subprocess.DEVNULL, stderr=err)
+            p = subprocess.Popen(["bpftrace", str(c["work"] / script), "-o", str(out)], stdout=subprocess.DEVNULL, stderr=err)
         if not wait_for(out, "Attaching", p):
             raise RuntimeError("bpftrace did not attach")
         time.sleep(1)

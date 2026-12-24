@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """dev/bpf_floors.py: which kernel each of the sensor's programs needs, read from the compiled object.
 
-The sensor says what it can run on (process and network events from Linux 5.8, file and
-kernel events from 5.11, the full startup snapshot from 5.18). Those numbers rest on which
-kernel functions ("helpers") the programs call. This reads the calls out of the object file,
+The sensor says what it can run on (every event from Linux 5.8, the full startup snapshot
+from 5.18). Those numbers rest on which kernel functions ("helpers") the programs call. This reads the calls out of the object file,
 follows the programs' own subroutines, and fails when a program calls something newer than
 the kernel it is promised to run on, or something this file has no version for. It keeps the
 promise from drifting when the programs change.
@@ -16,7 +15,11 @@ promise from drifting when the programs change.
 Versions: the table "Helpers" and "Program types" of the BCC project's kernel-versions.md
 (https://github.com/iovisor/bcc/blob/master/docs/kernel-versions.md), which links each entry
 to the kernel commit. Numbers: enum bpf_func_id in include/uapi/linux/bpf.h. The object is
-only read; nothing is loaded."""
+only read; nothing is loaded.
+
+What this cannot see: a branch the kernel removes at load because a setting rules it out. The
+calls in GUARDED stand in such branches. That they really go away on an old kernel is shown by
+loading the programs there: exec-corpus/kernel-lab does that."""
 import os
 import re
 import struct
@@ -25,19 +28,31 @@ import sys
 # helper number -> (name, first kernel)
 HELPERS = {
     1: ('bpf_map_lookup_elem', '3.19'), 2: ('bpf_map_update_elem', '3.19'), 3: ('bpf_map_delete_elem', '3.19'),
-    5: ('bpf_ktime_get_ns', '4.1'), 35: ('bpf_get_current_task', '4.8'),
+    5: ('bpf_ktime_get_ns', '4.1'), 7: ('bpf_get_prandom_u32', '4.1'), 14: ('bpf_get_current_pid_tgid', '4.2'), 35: ('bpf_get_current_task', '4.8'),
     112: ('bpf_probe_read_user', '5.5'), 113: ('bpf_probe_read_kernel', '5.5'),
     114: ('bpf_probe_read_user_str', '5.5'), 115: ('bpf_probe_read_kernel_str', '5.5'),
-    125: ('bpf_ktime_get_boot_ns', '5.8'), 130: ('bpf_ringbuf_output', '5.8'), 134: ('bpf_ringbuf_query', '5.8'),
+    125: ('bpf_ktime_get_boot_ns', '5.8'), 127: ('bpf_seq_write', '5.7'), 130: ('bpf_ringbuf_output', '5.8'), 134: ('bpf_ringbuf_query', '5.8'),
     156: ('bpf_task_storage_get', '5.11'), 158: ('bpf_get_current_task_btf', '5.11'),
     191: ('bpf_copy_from_user_task', '5.18'),
 }
 # what a section name asks of the kernel by itself
 # (a sleepable iterator arrived with the helper it exists for here, bpf_copy_from_user_task)
-SECTIONS = [('tp_btf/', 'tracepoint with typed arguments', '5.5'), ('iter.s/', 'sleepable iterator', '5.18'), ('iter/', 'iterator', '5.8')]
+SECTIONS = [('tp_btf/', 'tracepoint with typed arguments', '5.5'), ('fentry/', 'entry of a kernel function', '5.5'), ('kprobe/', 'kprobe', '4.1'),
+            ('iter.s/', 'sleepable iterator', '5.18'), ('iter/', 'iterator', '5.8')]
 # the promise: program -> the oldest kernel it is offered on (README "What it needs", ye-kern why_not())
+# The names that end in _c and _k are the variants for older kernels, those in _t the second copies
+# for kernels whose tracepoint programs can be preempted (sensor/bpf/yelloweye.bpf.c).
 PROMISED = {'ye_exec': '5.8', 'ye_fork': '5.8', 'ye_exit': '5.8', 'ye_tcp_state': '5.8', 'ye_kmod': '5.8', 'ye_snap_lite': '5.8',
-            'ye_sys_enter': '5.11', 'ye_sys_exit': '5.11', 'ye_snap': '5.18'}
+            'ye_sys_enter': '5.11', 'ye_sys_exit': '5.11', 'ye_sys_enter_c': '5.8', 'ye_sys_exit_c': '5.8', 'ye_snap': '5.18',
+            'ye_udp4': '5.8', 'ye_udp6': '5.8', 'ye_udp4_k': '5.8', 'ye_udp6_k': '5.8', 'ye_create': '5.8', 'ye_create_n': '5.8',
+            'ye_exec_t': '5.11', 'ye_fork_t': '5.11', 'ye_exit_t': '5.11', 'ye_sys_enter_t': '5.11', 'ye_sys_exit_t': '5.11', 'ye_tcp_state_t': '5.11',
+            'ye_udp4_t': '5.11', 'ye_udp6_t': '5.11'}
+# Calls that may stand in any program, because ye-kern sets the setting that keeps them only where
+# the kernel has them (YE_CFG_NOPREEMPT and YE_CFG_TWICE_UDP, pick_variants in kern/ye-kern.c): the
+# mark of the first copy, and the two kernel functions that switch preemption off and on.
+GUARDED = {('helper', 156), ('helper', 158), ('kernel function', 'bpf_preempt_disable'), ('kernel function', 'bpf_preempt_enable')}
+# In these the task storage is no matter of a setting: they are offered from 5.11 for its sake.
+NOT_GUARDED = {'ye_sys_enter', 'ye_sys_exit', 'ye_sys_enter_t', 'ye_sys_exit_t', 'ye_sys_enter_c', 'ye_sys_exit_c'}
 # every program writes to the ring buffer, so nothing runs before this
 MINIMUM = '5.8'
 
@@ -116,8 +131,14 @@ def reach(elf, shndx, fn, seen, out):
             out.add(('helper', imm))
         elif src == 1:                                                   # a subroutine of the programs
             sym = elf.rel.get((shndx, i * 8))
+            if sym is None and imm == -1:                                # what llvm leaves of a call it could not name
+                out.add(('kernel function', -1))
+                continue
             if sym is None:
                 tsec, tinsn = shndx, i + imm + 1
+            elif sym['shndx'] == 0:                                      # not of this object: the kernel's
+                out.add(('kernel function', sym['name']))
+                continue
             elif sym['type'] == 3:                                       # section symbol: the place is in the instruction
                 tsec, tinsn = sym['shndx'], imm + 1
             else:
@@ -154,10 +175,13 @@ def judge(rows):
     for name, section, (_prefix, kind, kfloor), calls in rows:
         seen.add(name)
         need, parts = max(ver(kfloor), ver(MINIMUM)), []
+        spared = {c for c in calls if c in GUARDED and (c[0] != 'helper' or name not in NOT_GUARDED)}
+        calls = calls - spared
+        parts += ['%s (only where the kernel has it)' % (HELPERS[n][0][4:] if what == 'helper' else n[4:]) for what, n in sorted(spared, key=str)]
         known = sorted((c for c in calls if c[0] == 'helper' and c[1] in HELPERS), key=lambda c: (tuple(-x for x in ver(HELPERS[c[1]][1])), c[1]))
-        for what, n in sorted(calls - set(known)):
-            bad.append('%s calls %s %d, which this file has no kernel version for: add it to HELPERS with its version' % (name, what, n))
-            parts.append('%s %d (unknown)' % (what, n))
+        for what, n in sorted(calls - set(known), key=str):
+            bad.append('%s calls %s %s, which this file has no kernel version for: add it to HELPERS with its version' % (name, what, n))
+            parts.append('%s %s (unknown)' % (what, n))
         for _what, n in known:
             hname, hver = HELPERS[n]
             need = max(need, ver(hver))
@@ -195,7 +219,7 @@ def self_test(data):
     cases = [
         ('the unchanged object passes', data, None),
         ('the short snapshot calling bpf_copy_from_user_task is caught', patched('iter/task', imm=191), 'ye_snap_lite needs Linux 5.18 but is promised from 5.8'),
-        ('process start calling a 5.11 helper is caught', patched('tp_btf/sched_process_exec', imm=158), 'ye_exec needs Linux 5.11 but is promised from 5.8'),
+        ('process start calling a 5.18 helper is caught', patched('tp_btf/sched_process_exec', imm=191), 'ye_exec needs Linux 5.18 but is promised from 5.8'),
         ('a helper this file does not know is caught', patched('tp_btf/sched_process_fork', imm=9999), 'ye_fork calls helper 9999'),
         ('a call to a kernel function by type id is caught', patched('tp_btf/sched_process_exit', src=2), 'ye_exit calls kernel function'),
     ]

@@ -5,7 +5,7 @@
 #   sudo ./sensor-security/sensor-hardening.sh           (XC_TEST_USER=yelloweye to pick the account)
 #
 #   1 privilege     after start, neither process holds any capability (root start, and a start
-#                   as an unprivileged account with CAP_BPF + CAP_PERFMON only)
+#                   as an unprivileged account with CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ only)
 #     memory        command lines pass through both processes before secrets are removed: a
 #                   process of the same account cannot read their memory, and a crash leaves
 #                   no core file, not even when one is asked for
@@ -118,28 +118,27 @@ for i in $(seq 1 400); do : > "$T/w3/f$i"; done
 # Its stop heartbeat has the final count, which has to be what the reader says it took.
 wait "$TH"; sleep 2.5
 took=$(grep -oE 'took [0-9]+' "$T/steal.txt" | awk '{print $2}')
-un=$(field "$T/ev1" Unaccounted)   # last interval heartbeat may predate the theft: use the stop heartbeat below
 kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
 un=$(field "$T/ev1" Unaccounted)
 row "$([[ -n $took && $took -gt 0 && $un == "$took" ]] && echo PASS || echo FAIL)" "records taken from the ring by another process are reported" \
   "the other process took ${took:-?} records; the sensor reported Unaccounted=$un"
 
 # ---- 1b privilege, unprivileged account ----------------------------------------------------
-# The start the unit makes: an account that is not root, with CAP_BPF and CAP_PERFMON as its
+# The start the unit makes: an account that is not root, with CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ as its
 # only capabilities. Without the account or without setpriv this is one INFO row.
 if id "$TU" >/dev/null 2>&1 && command -v setpriv >/dev/null; then
   # PUB can be entered by everybody and listed by root only (0711); the events directory in it
   # belongs to the account. The base directory of the tests is closed to the account, so the
   # sensor could not write there.
   PUB=$(mktemp -d /var/tmp/ye-hard.XXXXXX); chmod 0711 "$PUB"; mkdir -m 0750 "$PUB/ev"; chown "$TU" "$PUB/ev"
-  setpriv --reuid "$TU" --regid "$(id -g "$TU")" --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon \
-    --bounding-set -all,+bpf,+perfmon --no-new-privs "$SENSOR_BIN" --out-dir "$PUB/ev" --heartbeat 3s 2>"$T/s1b.err" & SPID=$!
+  setpriv --reuid "$TU" --regid "$(id -g "$TU")" --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read \
+    --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs "$SENSOR_BIN" --out-dir "$PUB/ev" --heartbeat 3s 2>"$T/s1b.err" & SPID=$!
   if started "$PUB/ev"; then
     KPID=$(pgrep -P "$SPID" | head -n1)
     for p in "$SPID" "$KPID"; do
       read -r u e pr i a n <<<"$(caps "$p")"
       ok=PASS; [[ $e$pr$i$a =~ ^0+$ && $n == 1 && $u == "$(id -u "$TU")" ]] || ok=FAIL
-      row $ok "started as $TU with CAP_BPF + CAP_PERFMON: $(cat "/proc/$p/comm") holds no capability" "uid $u, CapEff $e, CapPrm $pr, CapInh $i, CapAmb $a, NoNewPrivs $n"
+      row $ok "started as $TU with CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ: $(cat "/proc/$p/comm") holds no capability" "uid $u, CapEff $e, CapPrm $pr, CapInh $i, CapAmb $a, NoNewPrivs $n"
     done
     sleep 8   # two heartbeats: the self-check runs after the first and is reported in the next
     row "$([[ $(field "$PUB/ev" SelfCheck) == file:ok ]] && echo PASS || echo FAIL)" "and it sees events (self-check)" "SelfCheck=$(field "$PUB/ev" SelfCheck), Uid=$(field "$PUB/ev" Uid)"
@@ -187,7 +186,7 @@ PY
       "a process of the sensor's own account cannot read the memory of either program, where command lines are before secrets are removed" \
       "as $TU: $(tr '\n' ';' < "$T/memread.txt" | cut -c1-160) /proc/PID/mem belongs to: $owners; the marker in the event file: $infile time(s), $redacted command lines with the value removed"
   else
-    row FAIL "the sensor starts as $TU with CAP_BPF + CAP_PERFMON only" "$(head -n2 "$T/s1b.err" | tr '\n' ' ')"
+    row FAIL "the sensor starts as $TU with CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ only" "$(head -n2 "$T/s1b.err" | tr '\n' ' ')"
   fi
   kill -TERM "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; SPID=""
   # ---- memory: a crash must not write the same to disk --------------------------------------
@@ -199,8 +198,8 @@ PY
     mkdir -m 0700 "$PUB/cwd"; chown "$TU" "$PUB/cwd"; cores=""; ends=""
     for victim in loader daemon; do
       mkdir -m 0750 "$PUB/ev-$victim"; chown "$TU" "$PUB/ev-$victim"
-      ( cd "$PUB/cwd" && ulimit -c unlimited && GOTRACEBACK=crash exec setpriv --reuid "$TU" --regid "$(id -g "$TU")" --clear-groups --inh-caps +bpf,+perfmon --ambient-caps +bpf,+perfmon \
-          --bounding-set -all,+bpf,+perfmon --no-new-privs "$SENSOR_BIN" --out-dir "$PUB/ev-$victim" --heartbeat 3s ) 2>"$T/core-$victim.err" & SPID=$!
+      ( cd "$PUB/cwd" && ulimit -c unlimited && GOTRACEBACK=crash exec setpriv --reuid "$TU" --regid "$(id -g "$TU")" --clear-groups --inh-caps +bpf,+perfmon,+audit_read --ambient-caps +bpf,+perfmon,+audit_read \
+          --bounding-set -all,+bpf,+perfmon,+audit_read --no-new-privs "$SENSOR_BIN" --out-dir "$PUB/ev-$victim" --heartbeat 3s ) 2>"$T/core-$victim.err" & SPID=$!
       started "$PUB/ev-$victim" || { ends+="$victim: did not start; "; continue; }
       for i in 1 2 3 4 5; do /bin/true "--password=$YE_MARK-core-$i"; done
       sleep 1

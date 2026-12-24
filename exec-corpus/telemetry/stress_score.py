@@ -14,7 +14,7 @@ import sys
 
 # The event types of the file module. They are the ones the rate limit applies to, and the
 # ones that have to stay out of the ring's reserve.
-FILE_KINDS = ("FileCreated", "FileDeleted", "FileRenamed", "FileModeChanged")
+FILE_KINDS = ("FileCreated", "FileModified", "FileDeleted", "FileRenamed", "FileModeChanged", "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead")
 
 
 # load returns a run's events (with "_af", the decoded AdditionalFields) and what the load

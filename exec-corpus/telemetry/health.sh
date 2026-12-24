@@ -45,6 +45,7 @@ SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
 MODEL=${MODEL:-$KIT/sentinel/tools}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 [[ -f $MODEL/query_model.py ]] || xc_die "$MODEL/query_model.py not found (set MODEL to sentinel/tools)"
+xc_host_args "$SENSOR_BIN" "$T/host.json"
 # Two helpers: ye-acts without io_uring (none of the acts used here needs it), and maptamper
 # from the sensor-security tests, which reads the sensor's ring buffer in "theft".
 gcc -O2 -Wall -pthread -DNO_URING -o "$T/ye-acts" "$HERE/acts.c" || xc_die "cannot build ye-acts"
@@ -74,7 +75,7 @@ start() {  # start <name> <heartbeat> <sensor args...>; may be called again for 
   local name=$1 hb=$2 before; shift 2
   D=$T/$name; mkdir -p "$D/work"      # umask 077: both are 0700
   before=$(starts)
-  "$SENSOR_BIN" --out-dir "$D/events" --heartbeat "$hb" "$@" 2>>"$D/sensor.err" & SPID=$!
+  "$SENSOR_BIN" "${HOST[@]}" --out-dir "$D/events" --heartbeat "$hb" "$@" 2>>"$D/sensor.err" & SPID=$!
   for _ in $(seq 1 100); do [[ $(starts) -gt $before ]] && break; kill -0 "$SPID" 2>/dev/null || break; sleep 0.2; done
   [[ $(starts) -gt $before ]] || xc_die "the sensor did not start ($name): $(head -n3 "$D/sensor.err")"
   sleep 1
@@ -168,9 +169,9 @@ D=$T/pidns
 if unshare --pid --fork --mount-proc true 2>/dev/null; then
   mkdir -p "$D/work"
   # shellcheck disable=SC2016
-  unshare --pid --fork --mount-proc bash -c '"$1" --out-dir "$2/events" --heartbeat 1s 2>> "$2/sensor.err" & p=$!
-    for _ in $(seq 1 50); do grep -qs SensorHeartbeat "$2"/events/events-*.json && break; sleep 0.2; done
-    sleep 3; kill -TERM $p; wait $p' _ "$SENSOR_BIN" "$D"
+  unshare --pid --fork --mount-proc bash -c 'D=$1; shift; "$@" --out-dir "$D/events" --heartbeat 1s 2>> "$D/sensor.err" & p=$!
+    for _ in $(seq 1 50); do grep -qs SensorHeartbeat "$D"/events/events-*.json && break; sleep 0.2; done
+    sleep 3; kill -TERM $p; wait $p' _ "$D" "$SENSOR_BIN" "${HOST[@]}"
 else
   log "pidns skipped: this host does not let the test create a PID namespace"
 fi
@@ -184,15 +185,13 @@ D=$T/cannot; mkdir -p "$D/work"
 echo $? > "$D/exit.txt"
 
 # Five endings, for the silence query. term: an orderly stop. killd: the daemon gets SIGKILL
-# and cannot write a stop heartbeat; kern-left.txt records whether a ye-kern was still there
-# a second later (for the reader; the scorer does not use it). killk: ye-kern gets SIGKILL and
+# and cannot write a stop heartbeat. killk: ye-kern gets SIGKILL and
 # the daemon has to notice, say so in a last heartbeat and exit by itself. running: a snapshot
 # of a sensor that is alive. restart: a stop and a second start into the same directory, with
 # the snapshot taken while the second session runs.
 log "term, killd, killk, running, restart: the ways a sensor stops"
 start term 1s; stop 3
 start killd 1s; sleep 3; kill -KILL "$SPID"; wait "$SPID" 2>/dev/null; SPID=""; sleep 1
-pgrep -x ye-kern > "$D/kern-left.txt" 2>/dev/null || true
 start killk 1s; sleep 3
 K=$(pgrep -P "$SPID" | head -n1)
 [[ -n $K ]] || xc_die "cannot find ye-kern"

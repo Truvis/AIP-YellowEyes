@@ -91,27 +91,44 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `uring-check.sh`, `uring.bt`, `src/uring_ops.c`, `src/fan_watch.c` | io_uring vs syscall-entry, TCP-stack and fanotify observers |
 | `sensor-security/` | TOCTOU, argv spoofing, capabilities, BPF-load visibility, hardened systemd unit; `sensor-hardening.sh`, `sensor-lifecycle.sh`, `sensor-diagnostics.sh` and `sensor-systemd.sh` test the kit's reference sensor itself |
 | `sensor-security/sensor-systemd.sh` | The unit and the installer under a real systemd, which the test starts as PID 1 of namespaces of its own on a copy-on-write view of the host: install, notify and watchdog, capabilities, the system-call filter, journald failing, restart rules, the cases of older systemd, the roads a syslog message takes through journald and rsyslog, the life cycle. Needs the systemd package installed, not booted |
-| `telemetry/run.sh`, `acts.c`, `score_telemetry.py` | Telemetry acceptance: 35 activities with known ground truth (file, process, network, kernel, evasions), scored against a sensor's output. Tests the reference sensor by default, another sensor with `SENSOR_GLOB` |
+| `telemetry/run.sh`, `acts.c`, `score_telemetry.py` | Telemetry acceptance: 51 activities with known ground truth (file, process, network, kernel, evasions), scored against a sensor's output. Tests the reference sensor by default, another sensor with `SENSOR_GLOB` |
 | `telemetry/stress.sh`, `stress_score.py` | Loss accounting under a file flood, a stalled reader and a swarm of 40 processes: written plus reported lost must equal what the load did |
 | `telemetry/outage.sh`, `syslog_fault.py`, `outage_score.py` | Syslog outages: a receiver that stalls, restarts, comes up late, hangs or refuses (unix socket, TCP, UDP). The files must stay complete and the heartbeat on time; what syslog lost is compared with what the sensor counted |
 | `telemetry/receivers.sh`, `receivers_score.py`, `recv_lines.py`, `recv_load.py` | The sensor's syslog output through the rsyslog and syslog-ng installed on the host, each with a configuration of its own, over a unix socket, UDP and TCP, and on through the forwarding configuration Azure Monitor Agent installs, to a listener: is every message taken apart as meant, and what arrives of a burst |
 | `telemetry/health.sh`, `benign.sh`, `health_score.py` | The health queries in `sentinel/queries`, as Python models, over real sensor output in 15 situations, among them a sensor that runs degraded, one that cannot start and one in a PID namespace of its own |
-| `bench/` | Exec-storm cost of each observer; open-storm event loss by delivery shape; `sensorbench.py` and `syscall-tax.py` for the reference sensor |
+| `kernel-lab/fetch.py`, `run.py`, `init.sh`, `table.py` | The telemetry acceptance test on the kernels of real distributions, in QEMU, without root (below) |
+| `bench/` | Exec-storm cost of each observer; open-storm event loss by delivery shape; `sensorbench.py`, `syscall-tax.py` and `exit-cost.py` for the reference sensor |
 | `dev/selftest.sh`, `dev/security-selftest.sh` | Host-safety and tooling-security tests (lab VM only) |
 | `dev/telemetry_mutations.py`, `dev/health_mutations.py` | Fault injection: plants errors in sensor output and in the query models and requires the scorers to fail |
 | `dev/diagnostics_mutations.py` | Fault injection for the loader and the diagnostics paths: plants one bug at a time in `ye-kern.c` or the daemon, rebuilds, and requires `sensor-diagnostics.sh` to fail (lab VM only, about 40 s per bug) |
 | `dev/install_selftest.sh` | The installer's logic on a host without systemd: a private mount namespace and a stand-in `systemctl`, also from a kit that another account unpacked, and against stand-ins for a systemd that cannot grant the two capabilities (lab VM only) |
 | `dev/btf_tracepoints.py` | What a kernel's tracepoints pass, read from a copy of its `/sys/kernel/btf/vmlinux` without libbpf: the second opinion on the loader's own comparison, and the tool that builds kernels that do not exist for the diagnostics test |
 | `dev/bpf_floors.py` | Which kernel each of the sensor's programs needs, read from the compiled object (the helpers it calls); fails when a program calls something newer than the sensor promises |
+| `dev/syscall_tables.py` | Are the system call numbers in the loader's three tables the kernel's? Compares them with the files the kernel is built from; `--self-test` proves that it can fail |
 | `dev/fuzz_score.py` | Property-based fuzzing of the log parsers (hypothesis) |
 | `dev/fixture_sensor.py` | Throwaway stand-in for the sensor's process module |
 | `dev/comments_only.py`, `dev/comments_only_controls.py` | Is the difference between two copies of the kit comments only? Each file is compared by a method that fits its language; the second tool shows with 48 planted changes that the first can fail (`../COMMENTING.md`) |
 | `dev/bpfobj_compare.py`, `dev/binaries_compare.py` | The same question for the built binaries of two kits: do they differ in line information only? (needs Go) |
-| `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (230 entries) still find its text? A second's check after any edit, comments included |
+| `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (268 entries) still find its text? A second's check after any edit, comments included |
 | `dev/rename_kit.py`, `dev/bpfobj_renamed.py` | Kit v9 is kit v8 under another name. The first applies the table of the rename and checks that a copy of the kit is that rename and nothing else; the second asks the same of the built kernel programs (`../REVIEW-V9.md`) |
+| `results/v10/` | Kit v10 results, 2026-12-24: 35 kernels, and the tests on the final build; its README lists every file |
 | `results/v9/` | Kit v9 results, 2026-12-05: the proof that v9 is v8 renamed, and the tests run again on the renamed build; its README lists every file |
 | `results/v8/` | Kit v8 results, 2026-11-24: the proof that v8 changed comments only, the reruns on the rebuilt binaries, and the evidence for the findings of `../REVIEW-V8.md`; its README lists every file |
 | `results/v7/` | Kit v7 results for the reference sensor, 2026-11-24; its README lists every file. `results/v6/` to `results/v2/` and `results/` are earlier runs, kept for comparison. Everything up to v8 is kept as the tests wrote it and says `cmdwatchd` and `cw-kern` where this kit says `yelloweyed` and `ye-kern` |
+
+## The kernel lab
+
+`kernel-lab/` answers one question for a kernel nobody has a host of: do the programs load there, and are the events right? It boots the distribution's own kernel package in QEMU with an initramfs of busybox, the sensor and the test activities, and scores the events outside with the same scorer as `telemetry/run.sh`.
+
+```bash
+sudo apt-get install -y qemu-system-x86 qemu-system-arm busybox-static cpio     # Debian, Ubuntu
+cd kernel-lab
+python3 -I fetch.py --out ~/kernels                              # 35 kernel packages from the distributions' mirrors
+python3 -I run.py --kernels ~/kernels --out ~/lab --jobs 4       # about 25 minutes; --only rhel8-4.18,arch-latest for some
+python3 -I table.py ~/lab --kernels ~/kernels                    # the Markdown table; exit status 1 if a kernel failed
+```
+
+It needs no root, no KVM and no network in the guest. It says nothing about a distribution's systemd, PAM, SELinux policy or log agent, and nothing about speed: the guests are emulated. For arm64 give `--sensor-arm` (built with `sensor/build.sh aarch64`) and `--busybox-arm`. To add a kernel, add a line to the table in `fetch.py`.
 
 ## Sandbox results (2026-11-22, kernel 6.18.44, Ubuntu 24.04.5, glibc 2.39, musl 1.2.4, lockdown=integrity)
 
@@ -124,6 +141,7 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `dev/fixture_sensor.py` (eBPF to Defender-profile JSONL) | 30 |
 | the kit's reference sensor (`../sensor`, ref-0.5.0), run on 2026-11-24: `results/v7/exec-corpus-reference-sensor.md` | 30 |
 | the same sensor under its new name, run on 2026-12-05 (kernel build fc-v1252): `results/v9/exec-corpus-reference-sensor.md` | 30 |
+| the same sensor, ref-0.6.0, run on 2026-12-24 with strace as the only other observer: `results/v10/exec-corpus-reference-sensor.md` | 30 |
 
 What the new rows show: for T24 auditd's `exe` is the interpreter (`/usr/bin/dash`) while
 `sched_process_exec` reports the script; for T26 `sched_process_exec`, the syscall hook and the

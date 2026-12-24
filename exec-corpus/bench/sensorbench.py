@@ -199,7 +199,7 @@ def main():
                     # The optional pass with kernel.bpf_stats_enabled=1: a second sensor, the workload once, and
                     # the difference between two progstat readings gives the runs and the average time of each
                     # program. The switch is set back to 0 at once, and again in the finally block below.
-                    if a.progstat and stats_path.exists():
+                    if a.progstat and stats_path.exists() and (work / "progstat").exists():
                         s2 = Sensor(bindir, cargs, work)
                         stats_path.write_text("1")
                         p0 = progstat(work / "progstat")
