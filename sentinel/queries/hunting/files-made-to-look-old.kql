@@ -1,0 +1,26 @@
+// Programs, scripts, units and settings whose time of change was set to a moment long before: a new file
+// that looks as if it came with the system. One row per program that did it.
+// ATT&CK: T1070.006
+// Source: https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1070.006/T1070.006.md (touch -t, touch -r)
+// Needs: the profile verbose (the default), or FileTimesChanged switched on.
+// Misses: a clock that is set back, the file written and the clock set right (SystemTimeChanged shows that);
+//   a file that is moved here with its old time; what the installers below unpack.
+// Expect: tar, rsync, cp -p and unzip by hand, git-restore-mtime, image builds, configuration management.
+let lookback = 1d;
+let old = 30d; // younger ones are everyday work
+// The programs that install software, by their whole path. Archivers are not here: they can be used for this too.
+let installers = dynamic(["/usr/bin/dpkg", "/usr/bin/dpkg-deb", "/usr/bin/rpm", "/usr/bin/dnf5", "/usr/bin/microdnf", "/usr/bin/rpm-ostree", "/usr/bin/pacman", "/sbin/apk",
+    "/usr/bin/dockerd", "/usr/bin/containerd", "/usr/lib/snapd/snapd"]);
+LinuxDeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "FileTimesChanged"
+| where InitiatingProcessFolderPath !in (installers)
+| where FolderPath matches regex @"^(/usr)?/(s?bin|lib(64)?|libexec|local)/|^/etc/|^/boot/|^/root/|/\.ssh/|^/var/(www|spool/cron)/|^/(tmp|var/tmp|dev/shm)/"
+| extend d = parse_json(AdditionalFields)
+| extend SetTo = todatetime(tostring(d.ModificationTime))
+| where SetTo < Timestamp - old
+| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), FileCount = dcount(FolderPath), Files = make_set(FolderPath, 20), SetTo = min(SetTo),
+            CommandLines = make_set(InitiatingProcessCommandLine, 5), LoginUid = max(LoginUid)
+          by DeviceName, InitiatingProcessFolderPath, InitiatingProcessAccountName, InitiatingProcessParentFileName, ContainerId
+// Few files are the sign: an archive that is unpacked has many.
+| order by FileCount asc, LastSeen desc

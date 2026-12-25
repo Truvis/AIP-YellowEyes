@@ -1,0 +1,24 @@
+// Linux machines whose Azure Monitor Agent reports to this workspace, and from which no sensor does: it was
+// never installed there, or has been silent for longer than sensor-silence.kql looks back.
+// Heartbeat is the table of the agent itself: one row a minute from every machine
+// (https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/heartbeat).
+// The two sides know a machine by its name only. The agent may write it with its domain and the sensor
+// without, so the part before the first dot is compared, in lower case. Two machines that agree in
+// that are one here, and the one with a sensor hides the other.
+// Not covered: machines without the agent. For those that send with this kit's shipper or by syslog, compare
+// with an inventory instead: replace the first statement by a list of names.
+let silent = 1h;
+let machines = Heartbeat
+    | where TimeGenerated > ago(1d)
+    | where OSType == "Linux"
+    | summarize LastAgentHeartbeat = max(TimeGenerated), arg_max(TimeGenerated, OSName, OSMajorVersion, ComputerIP, ResourceId) by Computer
+    | extend Machine = tolower(tostring(split(Computer, ".")[0]));
+let sensors = LinuxSensorEvents_CL
+    | where TimeGenerated > ago(30d)
+    | where ActionType == "SensorHeartbeat"
+    | summarize LastSensorHeartbeat = max(TimeGenerated) by Machine = tolower(tostring(split(DeviceName, ".")[0]));
+machines
+| join kind=leftouter sensors on Machine
+| where isnull(LastSensorHeartbeat) or LastSensorHeartbeat < ago(silent)
+| project Computer, LastAgentHeartbeat, LastSensorHeartbeat, OSName, OSMajorVersion, ComputerIP, ResourceId
+| order by LastSensorHeartbeat asc, Computer asc

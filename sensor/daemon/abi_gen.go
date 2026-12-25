@@ -3,7 +3,7 @@
 package main
 
 const (
-	YE_ABI_VERSION      = 3
+	YE_ABI_VERSION      = 4
 	YE_BUF              = 32768 // largest record the kernel side can build
 	YE_K_EXEC           = 1     // a program was executed: ProcessCreated
 	YE_K_EXIT           = 2     // the last thread of a process ended: ProcessExited
@@ -35,6 +35,15 @@ const (
 	YE_K_SYSOP          = 35    // one of the rare calls in the YE_SC_* list from YE_SC_OP_FIRST on: struct ye_op says which
 	YE_K_AUDIT          = 39    // what a program reports to the kernel's audit system: struct ye_rec_audit, for ye-kern alone
 	YE_K_NOTICE         = 40    // the sensor reporting on a process: struct ye_notice
+	YE_K_DIR            = 41    // a directory was made: DirectoryCreated
+	YE_K_RMDIR          = 42    // a directory was removed: DirectoryDeleted
+	YE_K_FILE_NODE      = 43    // mknod: a file, a device node, a named pipe or a socket: FileCreated
+	YE_K_FILE_TIMES     = 44    // the times of a file were set to given values: FileTimesChanged
+	YE_K_FILE_ATTR      = 45    // an extended attribute, an access list or a flag of a file (immutable) changed: FileAttributesChanged
+	YE_K_FILE_READ      = 46    // any regular file was opened for reading; only when asked for: FileRead
+	YE_K_FILE_DENIED    = 47    // the kernel refused an operation on a file (EACCES, EPERM): FileAccessDenied
+	YE_K_OP_DENIED      = 48    // the kernel refused another call that is looked at: OperationDenied
+	YE_K_RAWDEV         = 49    // a disk, the memory of the machine or an input device was opened, past every file system: RawDeviceOpened. YE_F_REQUEST: the device, as the kernel numbers it
 	YE_K_MAX            = 64    // every kind is below this; also the distance between the counter groups
 	YE_FL_ARGV_TRUNC    = 0x1   // argv was longer than the capture limit
 	YE_FL_COMPAT        = 0x2   // the syscall came in through the 32-bit entry
@@ -49,6 +58,7 @@ const (
 	YE_FL_USERNS        = 0x400  // the process is in a user namespace of its own: anybody may make one and mount what they like in it
 	YE_FL_PIDNS         = 0x800  // the process is in a PID namespace of its own: process ids it passes are not the host's
 	YE_FL_BOUND         = 0x1000 // YE_K_UDP: sent from a port the program chose, below the peer's, which is what the answers of a server look like; a sample
+	YE_PF_OTHERNS       = 0x4    // the walk ended in a mount namespace that is not the one of the process: this is where another process sees the file
 	YE_PF_TRUNC         = 0x1    // too deep or too long; the root end is missing
 	YE_PF_PSEUDO        = 0x2    // not reachable from a mount root (memfd, pipe, deleted root)
 	YE_F_IDS            = 1      // struct ye_ids
@@ -86,7 +96,18 @@ const (
 	YE_F_NOTICE         = 45     // struct ye_notice
 	YE_F_OP             = 46     // struct ye_op
 	YE_F_FSTYPE         = 47     // string: file system type of a mount
+	YE_F_CAPEFF         = 49     // u64: the capabilities in effect of the process, one bit each
+	YE_F_TIMES          = 50     // the two times as the process passed them, 32 bytes at most; YE_F_FLAGS says in which form (YE_TF_*)
+	YE_F_SIZE           = 51     // u64: the length a file was cut or extended to
+	YE_F_VALUE          = 52     // bytes: the start of the value of an extended attribute, 64 bytes, NUL padded
 	YE_F_CAPS           = 48     // bytes: the value of a security.capability attribute (struct vfs_ns_cap_data)
+	YE_TF_TIMESPEC      = 0      // seconds and nanoseconds; the nanoseconds can say "now" or "leave it"
+	YE_TF_TIMEVAL       = 2      // seconds and microseconds
+	YE_TF_UTIMBUF       = 4      // two numbers of seconds
+	YE_AT_SET           = 1      // YE_F_NAME was set, to a value of YE_F_SIZE bytes
+	YE_AT_REMOVE        = 2      // YE_F_NAME was removed
+	YE_AT_IFLAGS        = 3      // the inode flags were set to YE_F_FLAGS (FS_IOC_SETFLAGS, chattr)
+	YE_AT_XFLAGS        = 4      // the same through the other call, with numbers of its own (FS_IOC_FSSETXATTR)
 	YE_SC_OPEN          = 1      // flags in arg 1
 	YE_SC_OPENAT        = 2      // flags in arg 2
 	YE_SC_CREAT         = 3      // no flags to look at
@@ -94,7 +115,7 @@ const (
 	YE_SC_UNLINK        = 5      // path in arg 0
 	YE_SC_UNLINKAT      = 6      // dirfd in arg 0, path in arg 1, flags in arg 2
 	YE_SC_RENAME        = 7      // old path in arg 0, new path in arg 1
-	YE_SC_RENAMEAT      = 8      // renameat and renameat2
+	YE_SC_RENAMEAT      = 8      // old dirfd, old path, new dirfd, new path
 	YE_SC_CHMOD         = 9      // path in arg 0, mode in arg 1
 	YE_SC_FCHMOD        = 10     // descriptor in arg 0, mode in arg 1
 	YE_SC_FCHMODAT      = 11     // fchmodat and fchmodat2
@@ -116,21 +137,62 @@ const (
 	YE_SC_SOCKETCALL    = 27     // 32-bit x86 only: the number of the socket call in arg 0
 	YE_SC_BIND          = 28     // descriptor in arg 0; only UDP sockets bound to a port of the caller's choice
 	YE_SC_SETXATTRAT    = 29     // setxattrat (Linux 6.13): dirfd in arg 0, path in arg 1, flags in arg 2, attribute in arg 3, value and size behind arg 4
-	YE_SC_OP_FIRST      = 40     // from here on: rare calls, one handler for all of them, reported as YE_K_SYSOP
-	YE_SC_MOUNT         = 40     // source in arg 0, target in arg 1, type in arg 2, flags in arg 3
-	YE_SC_MOVE_MOUNT    = 41     // the new mount API (util-linux 2.39 and later): target dirfd in arg 2, target in arg 3
-	YE_SC_UMOUNT        = 42     // target in arg 0, flags in arg 1
-	YE_SC_SETNS         = 43     // descriptor in arg 0, kind of namespace in arg 1
-	YE_SC_UNSHARE       = 44     // CLONE_NEW* flags in arg 0
-	YE_SC_SETTIME       = 45     // clock_settime (clock in arg 0) and settimeofday
-	YE_SC_SETHOSTNAME   = 46     // name in arg 0, length in arg 1
-	YE_SC_KEXEC         = 47     // kexec_load and kexec_file_load
-	YE_SC_URING         = 48     // io_uring_setup: entries in arg 0
-	YE_SC_DELMOD        = 49     // delete_module: name in arg 0
-	YE_SC_VMWRITE       = 50     // process_vm_writev: process id in arg 0
-	YE_SC_CHROOT        = 51     // path in arg 0
-	YE_SC_PIVOT         = 52     // pivot_root: new root in arg 0, where the old one goes in arg 1
-	YE_SC_RAWSOCK       = 53     // socket: family in arg 0, type in arg 1, protocol in arg 2; only raw and packet sockets
+	YE_SC_MKDIR         = 30     // path in arg 0, mode in arg 1
+	YE_SC_MKDIRAT       = 31     // dirfd in arg 0, path in arg 1, mode in arg 2
+	YE_SC_RMDIR         = 32     // path in arg 0
+	YE_SC_MKNOD         = 33     // path in arg 0, type and mode in arg 1, device in arg 2
+	YE_SC_MKNODAT       = 34     // the same behind a dirfd in arg 0
+	YE_SC_TRUNCATE      = 35     // path in arg 0, new length in arg 1
+	YE_SC_FTRUNCATE     = 36     // descriptor in arg 0, new length in arg 1
+	YE_SC_UTIMENSAT     = 37     // dirfd in arg 0, path in arg 1, two struct timespec in arg 2
+	YE_SC_UTIMES        = 38     // path in arg 0, two struct timeval in arg 1
+	YE_SC_FUTIMESAT     = 39     // the same behind a dirfd in arg 0
+	YE_SC_UTIME         = 40     // path in arg 0, struct utimbuf in arg 1
+	YE_SC_UTIMENSAT64   = 41     // 32-bit programs with 64-bit times: as utimensat
+	YE_SC_RMXATTR       = 42     // removexattr, lremovexattr: path in arg 0, attribute in arg 1
+	YE_SC_FRMXATTR      = 43     // descriptor in arg 0, attribute in arg 1
+	YE_SC_RMXATTRAT     = 44     // removexattrat (Linux 6.13): dirfd in arg 0, path in arg 1, flags in arg 2, attribute in arg 3
+	YE_SC_CHOWN16       = 45     // the first chown of the 32-bit x86 and ARM tables: ids of 16 bits, 65535 for "leave it"
+	YE_SC_FCHOWN16      = 46     // the same with a descriptor
+	YE_SC_EXEC          = 47     // execve: path in arg 0; looked at only when it was refused
+	YE_SC_EXECAT        = 48     // execveat: dirfd in arg 0, path in arg 1; the same
+	YE_SC_IOCTL         = 49     // descriptor in arg 0, request in arg 1: of all requests three (ye_ioctl_of)
+	YE_SC_CONNECT       = 50     // descriptor in arg 0, address in arg 1: only unix sockets on the watch list
+	YE_SC_LISTEN        = 51     // descriptor in arg 0: only for a socket that got its port here (see ye_tcp_change)
+	YE_SC_OPENHANDLE    = 52     // open_by_handle_at: flags in arg 2; an open, and a rare call
+	YE_SC_TRUNCATE64    = 53     // 32-bit programs: the length in two arguments
+	YE_SC_FTRUNCATE64   = 54     // the same with a descriptor
+	YE_SC_RENAMEAT2     = 55     // as renameat, with flags in arg 4
+	YE_SC_SETATTR       = 56     // file_setattr (Linux 6.17): dirfd in arg 0, path in arg 1, struct file_attr in arg 2, flags in arg 4
+	YE_SC_OP_FIRST      = 64     // from here on: rare calls, one handler for all of them, reported as YE_K_SYSOP
+	YE_SC_MOUNT         = 64     // source in arg 0, target in arg 1, type in arg 2, flags in arg 3
+	YE_SC_MOVE_MOUNT    = 65     // the new mount API (util-linux 2.39 and later): target dirfd in arg 2, target in arg 3
+	YE_SC_UMOUNT        = 66     // target in arg 0, flags in arg 1
+	YE_SC_SETNS         = 67     // descriptor in arg 0, kind of namespace in arg 1
+	YE_SC_UNSHARE       = 68     // CLONE_NEW* flags in arg 0
+	YE_SC_SETTIME       = 69     // clock_settime (clock in arg 0) and settimeofday
+	YE_SC_SETHOSTNAME   = 70     // name in arg 0, length in arg 1
+	YE_SC_KEXEC         = 71     // kexec_load and kexec_file_load
+	YE_SC_URING         = 72     // io_uring_setup: entries in arg 0
+	YE_SC_DELMOD        = 73     // delete_module: name in arg 0
+	YE_SC_VMWRITE       = 74     // process_vm_writev: process id in arg 0
+	YE_SC_CHROOT        = 75     // path in arg 0
+	YE_SC_PIVOT         = 76     // pivot_root: new root in arg 0, where the old one goes in arg 1
+	YE_SC_RAWSOCK       = 77     // socket: family in arg 0, type in arg 1, protocol in arg 2; only raw and packet sockets
+	YE_SC_VMREAD        = 78     // process_vm_readv: process id in arg 0
+	YE_SC_KILL          = 79     // kill, rt_sigqueueinfo: process id (or 0, -1, a negative group) in arg 0, signal in arg 1
+	YE_SC_TGKILL        = 80     // tgkill, rt_tgsigqueueinfo: process id in arg 0, thread in arg 1, signal in arg 2
+	YE_SC_TKILL         = 81     // thread id in arg 0, signal in arg 1
+	YE_SC_PIDFDKILL     = 82     // pidfd_send_signal: descriptor of a process in arg 0, signal in arg 1
+	YE_SC_CLONENS       = 83     // not a call of its own: a new process has namespaces its parent does not have; CLONE_NEW* in arg 0, its id in arg 1, for a new thread that of the thread in arg 2
+	YE_SC_UNIXCONN      = 84     // a connect to a unix socket on the watch list; from YE_SC_CONNECT
+	YE_SC_ADJTIME       = 85     // adjtimex: struct timex in arg 0; only a step of the clock
+	YE_SC_CLOCKADJ      = 86     // clock_adjtime: clock in arg 0, struct timex in arg 1; the same
+	YE_SC_SETDOMAIN     = 87     // setdomainname: name in arg 0, length in arg 1
+	YE_SC_MODLOAD       = 88     // init_module, finit_module: only when it was refused, ye_kmod has the others
+	YE_SC_OTHER         = 89     // a call the configuration names ("syscalls"): written as it is, whether it succeeded or not
+	YE_SC_TIOCSTI       = 90     // ioctl(TIOCSTI): a character put into the input of the terminal at the descriptor in arg 0; from YE_SC_IOCTL
+	YE_SC_HANDLE        = 91     // open_by_handle_at: a file opened by its number, past every directory on the way; from YE_SC_OPENHANDLE
 	YE_ST_SUBMIT        = 0      // + kind: records handed to the ring buffer
 	YE_ST_DROP          = 64     // + kind: ring buffer was full
 	YE_ST_RATE          = 128    // + kind: suppressed by the per-process rate limit
@@ -141,6 +203,7 @@ const (
 	YE_ST_AUDITLOST     = 196    // times the kernel could not deliver an audit message; written by ye-kern, not by a program
 	YE_ST_REPLY         = 197    // datagrams a UDP server sent from its port, beyond the sample that is reported: not a loss
 	YE_ST_MAX           = 200    // number of slots
+	YE_ST_STRIDE        = 256    // every CPU has slots of its own, this many apart: ye-kern adds them up
 	YE_N_RATE_LIMIT     = 1      // this process hit the file-event rate limit; about = record kind
 	YE_N_SKIPPED        = 2      // a syscall result that did not come from the kernel; about = syscall class
 	YE_N_MISMATCH       = 3      // the fd a syscall returned held something else; about = record kind
@@ -149,10 +212,12 @@ const (
 	YE_CFG_NOPREEMPT    = 0x2    // programs can be preempted here: see ye_enter and ye_done_by_first in yelloweye.bpf.c
 	YE_CFG_WATCH        = 0x4    // look the name of every opened file up in ye_watch
 	YE_CFG_MADE         = 0x8    // the kernel does not mark a file it just created (before 4.19): ye_create does
+	YE_CFG_CLONE_NS     = 0x20   // compare the namespaces of a new process with its parent's
 	YE_CFG_TWICE_UDP    = 0x10   // the UDP programs can be preempted here and have a second copy: see ye_done_by_first
 	YE_WATCH_NAME       = 32     // bytes of a key
 	YE_W_READ_BASE      = 0x1    // a file of this name opened for reading
 	YE_W_READ_DIR       = 0x2    // a file in a directory of this name opened for reading
+	YE_W_SOCKET         = 0x8    // a unix socket of this name that something connects to
 	YE_W_WRITE_BASE     = 0x4    // a file of this name on a kernel file system (/proc, /sys, cgroup) opened for writing
 	YE_FR_EVENT         = 1      // one record
 	YE_FR_STATS         = 2      // struct ye_stats_frame
@@ -163,4 +228,5 @@ const (
 	YE_AUDIT_TEXT       = 16384  // the longest message libaudit sends is 8970 bytes: sudo's, with the command in hex
 	YE_AUDIT_SHORT      = 1024   // room for the text in the records of nearly all
 	YE_NAME_WORDS       = 64
+	YE_RAW_MAJORS       = 6
 )

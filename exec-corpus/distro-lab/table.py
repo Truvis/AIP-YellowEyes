@@ -1,12 +1,42 @@
 #!/usr/bin/env python3
-"""table.py DIR [DIR ...]: the results of run.py as Markdown. Exit status 1 if something failed.
+"""table.py [--auditd] DIR [DIR ...]: the results of run.py as Markdown. Exit status 1 if something failed.
 
-Of a guest that is in several directories the last one counts."""
+Of a guest that is in several directories the last one counts. --auditd: they are from run.py --auditd."""
 import json, os, re, sys
+
+
+def auditd(found):
+    """What replace-auditd.sh did on each image, phase by phase (auditd.sh)."""
+    phases = {"replace": "In its place", "after": "After a restart", "undo": "`--undo`", "line": "The one line", "gone": "`--uninstall`"}
+    print("| Image | auditd there | " + " | ".join(phases.values()) + " | Checks |")
+    print("|---|---|" + "---|" * len(phases) + "---|")
+    bad, notes, total = 0, [], 0
+    for n, (d, r) in sorted(found.items()):
+        parts = dict(re.findall(r"^---- (\w+)\n(.*?)(?=^---- |\Z)", open(f"{d}/{n}/auditd.txt").read(), re.S | re.M))
+        first = parts.get("rules", "")
+        there = "without `auditctl`, so without rules" if "without auditctl" in first else "with rules and `-f 2`"
+        cells = []
+        for p in phases:
+            ok, no = (len(re.findall(rf"^{w} ", parts.get(p, ""), re.M)) for w in ("ok", "NO"))
+            cells.append("refused, as it has to" if "it refuses on a kernel without BPF" in parts.get(p, "") else f"{ok} of {ok + no}")
+        fails = [x for x in r["rows"] if not x[1]]
+        bad, total = bad + bool(fails), total + len(r["rows"])
+        notes += [f"- **{n}**: {x[0]}: {x[2]}" for x in fails]
+        print(f"| {n} | {there} | " + " | ".join(cells) + f" | {len(r['rows']) - len(fails)} of {len(r['rows'])} |")
+    print(f"\n{len(found)} images, {total} checks, {bad} with a failure.")
+    if notes:
+        print("\n" + "\n".join(notes))
+    return bool(bad)
 
 
 def main():
     found = {}
+    if "--auditd" in sys.argv:
+        for d in [x for x in sys.argv[1:] if x != "--auditd"]:
+            for n in os.listdir(d):
+                if os.path.exists(f"{d}/{n}/result.json"):
+                    found[n] = d, json.load(open(f"{d}/{n}/result.json"))
+        return auditd(found)
     for d in sys.argv[1:]:
         for n in sorted(os.listdir(d)):
             if os.path.exists(f"{d}/{n}/result.json"):

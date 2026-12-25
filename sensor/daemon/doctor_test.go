@@ -88,7 +88,7 @@ func fakeHost(t *testing.T, files map[string]string) doctorOpts {
 		auditing: func() (bool, error) { t.Error("nobody asked for logons"); return false, nil }}
 }
 
-const kernReady = `{"kern":"0.4.0","abi":3,"release":"6.8.0","machine":"x86_64","lockdown":"integrity","btf":true,"loaded":true,"snapshot":"full",
+const kernReady = `{"kern":"0.4.0","abi":4,"release":"6.8.0","machine":"x86_64","lockdown":"integrity","btf":true,"loaded":true,"snapshot":"full",
 "modules_active":"process,file,network,kernel","result":"ready","hint":"","programs":{"ye_exec":{"ok":true,"reason":""},"ye_kmod":{"ok":false,"reason":"kernel has no module support"}}}`
 
 // diagnose runs the doctor with JSON output and returns the findings by the name of the check,
@@ -178,7 +178,7 @@ func TestDoctorFindings(t *testing.T) {
 	}
 	procOnly := func(o *doctorOpts) {
 		o.runKern = func(...string) ([]byte, int, error) {
-			return []byte(`{"kern":"0.4.0","abi":3,"result":"proc_only","missing":["ye_exec"],"programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 3, nil
+			return []byte(`{"kern":"0.4.0","abi":4,"result":"proc_only","missing":["ye_exec"],"programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 3, nil
 		}
 	}
 	cases := []struct {
@@ -201,7 +201,7 @@ func TestDoctorFindings(t *testing.T) {
 		{"loader is a directory", func(o *doctorOpts) { o.kern = filepath.Dir(o.kern) }, nil, want{"loader", "fail", "the ye-kern program itself", 1}},
 		{"loader from another build", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(strings.Replace(kernReady, `"abi":3`, `"abi":9`, 1)), 0, nil
+				return []byte(strings.Replace(kernReady, `"abi":4`, `"abi":9`, 1)), 0, nil
 			}
 		}, nil, want{"loader", "fail", "same build", 1}},
 		{"loader prints garbage", func(o *doctorOpts) {
@@ -210,13 +210,13 @@ func TestDoctorFindings(t *testing.T) {
 			want{"loader", "fail", "SHA256SUMS", 1}},
 		{"degraded", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"lite","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
+				return []byte(`{"kern":"0.4.0","abi":4,"loaded":true,"snapshot":"lite","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
 				"programs":{"ye_sys_exit":{"ok":false,"reason":"the kernel has no task storage for BPF"}}}`), 3, nil
 			}
 		}, nil, want{"kernel programs", "warn", "ActionsMissing", 3}},
 		{"cannot run", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.4.0","abi":3,"result":"cannot_run","hint":"use another collector","programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 12, nil
+				return []byte(`{"kern":"0.4.0","abi":4,"result":"cannot_run","hint":"use another collector","programs":{"ye_exec":{"ok":false,"reason":"no ring buffer"}}}`), 12, nil
 			}
 		}, nil, want{"kernel programs", "fail", "use another collector", 1}},
 		{"only the fallback is possible", procOnly, nil, want{"kernel programs", "fail", "--fallback", 1}},
@@ -231,7 +231,7 @@ func TestDoctorFindings(t *testing.T) {
 		{"a mistake in the configuration", nil, map[string]string{defaultConfig: `{"profil": "minimal"}`}, want{"configuration", "fail", "--check-config", 1}},
 		{"not loaded", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.4.0","abi":3,"result":"not_verified"}`), 10, nil
+				return []byte(`{"kern":"0.4.0","abi":4,"result":"not_verified"}`), 10, nil
 			}
 		}, nil, want{"kernel programs", "warn", "as root", 3}},
 		{"output directory open to others", func(o *doctorOpts) { os.Chmod(o.outDir, 0o777) }, nil, want{"output directory", "fail", "chmod 0750", 1}},
@@ -256,7 +256,7 @@ func TestDoctorFindings(t *testing.T) {
 		{"descriptor limit as usual", func(o *doctorOpts) { o.nofile = 1024 }, nil, want{"open file limit", "", "", 0}},
 		{"no startup snapshot", func(o *doctorOpts) {
 			o.runKern = func(...string) ([]byte, int, error) {
-				return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"unavailable","modules_active":"process,file,network,kernel","result":"degraded","missing":[],"programs":{}}`), 3, nil
+				return []byte(`{"kern":"0.4.0","abi":4,"loaded":true,"snapshot":"unavailable","modules_active":"process,file,network,kernel","result":"degraded","missing":[],"programs":{}}`), 3, nil
 			}
 		}, nil, want{"kernel programs", "warn", "Snapshot", 3}},
 	}
@@ -340,7 +340,7 @@ func TestDoctorJournaldSocket(t *testing.T) {
 func TestDoctorDegradedNamesEventTypes(t *testing.T) {
 	o := fakeHost(t, nil)
 	o.runKern = func(...string) ([]byte, int, error) {
-		return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"lite","modules_active":"process,file,kernel","result":"degraded","missing":["ye_tcp_state"],
+		return []byte(`{"kern":"0.4.0","abi":4,"loaded":true,"snapshot":"lite","modules_active":"process,file,kernel","result":"degraded","missing":["ye_tcp_state"],
 		"programs":{"ye_tcp_state":{"ok":false,"reason":"the kernel offers no inet_sock_set_state tracepoint to BPF"},"ye_kmod":{"ok":false,"reason":"kernel has no module support"}}}`), 3, nil
 	}
 	by, code := diagnose(t, o)
@@ -354,7 +354,7 @@ func TestDoctorDegradedNamesEventTypes(t *testing.T) {
 	// that module, accepted connections are what is lost.
 	o.modules = "process,network"
 	o.runKern = func(...string) ([]byte, int, error) {
-		return []byte(`{"kern":"0.4.0","abi":3,"loaded":true,"snapshot":"full","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
+		return []byte(`{"kern":"0.4.0","abi":4,"loaded":true,"snapshot":"full","modules_active":"process,network","result":"degraded","missing":["ye_sys_exit"],
 		"programs":{"ye_sys_exit":{"ok":false,"reason":"the kernel has no task storage for BPF"}}}`), 3, nil
 	}
 	by, _ = diagnose(t, o)
@@ -459,7 +459,7 @@ func TestDoctorTestsTheRunningSensor(t *testing.T) {
 // find that out by itself, from the running sensor or from the unit, and to judge the sensor by
 // what it can do there.
 func TestDoctorKnowsTheFallback(t *testing.T) {
-	const cannot = `{"kern":"0.5.0","abi":3,"release":"5.4.0","machine":"x86_64","btf":false,"loaded":false,"snapshot":"full","missing":["bpf"],"modules_active":"process,kernel,logon","result":"proc_only","hint":"","programs":{"ye_exec":{"ok":false,"reason":"the kernel has no BTF"}}}`
+	const cannot = `{"kern":"0.5.0","abi":4,"release":"5.4.0","machine":"x86_64","btf":false,"loaded":false,"snapshot":"full","missing":["bpf"],"modules_active":"process,kernel,logon","result":"proc_only","hint":"","programs":{"ye_exec":{"ok":false,"reason":"the kernel has no BTF"}}}`
 	const dropIn = "/etc/systemd/system/yelloweyed.service.d/20-fallback.conf"
 	host := func(files map[string]string) doctorOpts {
 		files["/sys/kernel/btf/vmlinux"] = "-"
@@ -507,7 +507,9 @@ func TestDoctorAuditing(t *testing.T) {
 		err           error
 		want          string
 	}{
-		{"process,logon", ready, false, nil, ""},      // the program reads the messages, on or off
+		{"process,logon", ready, false, nil, "info"}, // the program reads the messages of others, on or off; the kernel's own come only while it is on
+		{"process,logon", ready, true, nil, ""},
+		{"process,logon", ready, false, syscall.EPERM, ""},
 		{"process", kernReady, false, nil, ""},        // no logons asked for
 		{"process,logon", kernReady, true, nil, "ok"}, // no such program: it depends on the host
 		{"process,logon", kernReady, false, nil, "warn"},

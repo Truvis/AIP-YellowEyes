@@ -62,6 +62,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -82,7 +85,7 @@
 /* The version of this binary: --version prints it and the hello message carries it ("kern").
  * It is the loader's own number. The number the two sides have to agree on is another one,
  * YE_ABI_VERSION in ye_abi.h, which every record carries and the daemon checks per record. */
-#define YE_KERN_VERSION "0.5.0"
+#define YE_KERN_VERSION "0.6.0"
 
 /* State of the process. stop is set by the signal handler and read by the main loop, hence its
  * type. obuf collects frames between writes, so that a batch of records costs one write(2).
@@ -93,11 +96,14 @@ static char obuf[1 << 20];  /* frames waiting to be written to stdout */
 static size_t olen;  /* bytes of obuf in use */
 static struct ye_cfg cfg;            /* the settings for the kernel programs: load_set() writes them into the object */
 static int compat_sys;               /* use the variants of the syscall programs for kernels before 5.11 */
-static __u64 skip_classes;           /* --skip-classes: system call classes left out of the tables, one bit each */
+static __u64 skip_classes;           /* --skip-classes: classes from YE_SC_OP_FIRST on whose successful calls are not wanted, one bit each */
+static __u16 others[2][512];         /* --syscalls, --syscalls32: calls to write down as they are, by number */
+static int nothers[2];
 static __u64 received[YE_K_MAX];     /* records taken out of the ring, by kind */
 static __u64 audit_lost;             /* times the kernel said that audit messages were lost (audit.c) */
 static __u64 ring_high;              /* most bytes seen waiting in the ring since the last stats frame */
-static const volatile __u64 *stats;  /* the kernel programs' counters, mapped read-only */
+static const volatile __u64 *stats;  /* the kernel programs' counters, mapped read-only: YE_ST_STRIDE for every CPU */
+static int ncpus = 1;                /* how many there can be on this host */
 
 /* TERM, INT and HUP end the main loop; the end of main() then hands over what is in the ring. */
 static void on_signal(int sig) { (void)sig; stop = 1; }
@@ -283,21 +289,53 @@ static void on_audit(const struct ye_rec_audit *r, size_t len)
 /* libbpf calls this for every record it takes out of the ring (ring_buffer__consume). The record
  * is counted by kind, for the comparison in emit_stats(), and framed as it is. The kind is the
  * only byte of a record this process ever looks at, except for the audit messages (on_audit).
- * Returning 0 tells libbpf to go on. */
+ * Returning 0 tells libbpf to go on. A negative number makes it stop behind this record, which happens
+ * when a round has taken its share (see drain). */
+#define ROUND_BYTES (4U << 20)       /* how much one round takes out of the ring before it looks at anything else */
+#define ROUND_OVER (-0x59)           /* a value no error has */
+static size_t round_left;
 static int on_record(void *ctx, void *data, size_t len)
 {
+    int over = len >= round_left;
+
     (void)ctx;
+    round_left -= over ? round_left : len;
     if (len >= sizeof(struct ye_hdr)) {
         __u8 kind = ((const struct ye_hdr *)data)->kind;
         if (kind < YE_K_MAX)
             received[kind]++;
         if (kind == YE_K_AUDIT) {
             on_audit(data, len);
-            return 0;
+            return over ? ROUND_OVER : 0;
         }
     }
     out_frame(YE_FR_EVENT, data, len);
-    return 0;
+    return over ? ROUND_OVER : 0;
+}
+
+/* Take records out of the ring, one round's worth. libbpf goes on for as long as it finds anything, and while
+ * somebody floods the host with events there is always more: without an end to a round no stats frame would be
+ * sent, no audit message read and no signal to stop looked at. Returns 1 when the round ended early and more is
+ * waiting, 0 when the ring was emptied, a negative number for an error of the ring. */
+static int drain(struct ring_buffer *rb)
+{
+    round_left = ROUND_BYTES;
+    int r = ring_buffer__consume(rb);
+    return r == ROUND_OVER ? 1 : r < 0 ? r : 0;
+}
+
+/* The records that are in the ring now, and not those that arrive meanwhile: on a busy host there would be no
+ * end to it. */
+static void drain_now(struct ring_buffer *rb)
+{
+    struct ring *r = ring_buffer__ring(rb, 0);
+    unsigned long end = r ? ring__producer_pos(r) : 0, at = r ? ring__consumer_pos(r) : 0;
+
+    while (r && at < end && !stop) {
+        unsigned long before = at;
+        if (drain(rb) < 0 || (at = ring__consumer_pos(r)) == before)
+            break;
+    }
 }
 
 /* The value of an option that is a set of bits: decimal, or hex with 0x. */
@@ -335,38 +373,59 @@ struct sc { long nr; __u8 cls; __u8 mod; };
 static __u64 class_kinds(int cls)
 {
 #define K(k) (1ULL << (k))
+#define FD K(YE_K_FILE_DENIED)       /* nearly every call can be refused, and that is an event of its own */
+#define OD K(YE_K_OP_DENIED)
     switch (cls) {
     case YE_SC_OPEN: case YE_SC_OPENAT: case YE_SC_CREAT: case YE_SC_OPENAT2:
-        return K(YE_K_FILE_CREATE) | K(YE_K_FILE_WRITE) | K(YE_K_FILE_SENS);
-    case YE_SC_UNLINK: case YE_SC_UNLINKAT: return K(YE_K_FILE_DELETE);
-    case YE_SC_RENAME: case YE_SC_RENAMEAT: return K(YE_K_FILE_RENAME);
-    case YE_SC_CHMOD: case YE_SC_FCHMOD: case YE_SC_FCHMODAT: return K(YE_K_FILE_CHMOD);
-    case YE_SC_CHOWN: case YE_SC_FCHOWN: case YE_SC_FCHOWNAT: return K(YE_K_FILE_CHOWN);
-    case YE_SC_SETXATTR: case YE_SC_FSETXATTR: case YE_SC_SETXATTRAT: return K(YE_K_FILE_CAPS);
-    case YE_SC_LINK: case YE_SC_LINKAT: return K(YE_K_FILE_LINK);
-    case YE_SC_SYMLINK: case YE_SC_SYMLINKAT: return K(YE_K_FILE_SYMLINK);
-    case YE_SC_MEMFD: return K(YE_K_MEMFD);
-    case YE_SC_PTRACE: return K(YE_K_PTRACE);
-    case YE_SC_SETID: case YE_SC_SETFSID: return K(YE_K_CRED);
-    case YE_SC_BPF: return K(YE_K_BPF_LOAD);
-    case YE_SC_ACCEPT: return K(YE_K_TCP_ACCEPT);
-    case YE_SC_BIND: return K(YE_K_UDP_BIND);
-    case YE_SC_SOCKETCALL: return K(YE_K_TCP_ACCEPT) | K(YE_K_UDP_BIND) | K(YE_K_SYSOP);
+        return K(YE_K_FILE_CREATE) | K(YE_K_FILE_WRITE) | K(YE_K_FILE_SENS) | K(YE_K_FILE_READ) | K(YE_K_RAWDEV) | FD;
+    case YE_SC_OPENHANDLE: return K(YE_K_FILE_CREATE) | K(YE_K_FILE_WRITE) | K(YE_K_FILE_SENS) | K(YE_K_FILE_READ) | K(YE_K_RAWDEV) | K(YE_K_SYSOP) | OD;
+    case YE_SC_UNLINK: return K(YE_K_FILE_DELETE) | FD;
+    case YE_SC_UNLINKAT: return K(YE_K_FILE_DELETE) | K(YE_K_RMDIR) | FD;
+    case YE_SC_MKDIR: case YE_SC_MKDIRAT: return K(YE_K_DIR) | FD;
+    case YE_SC_RMDIR: return K(YE_K_RMDIR) | FD;
+    case YE_SC_MKNOD: case YE_SC_MKNODAT: return K(YE_K_FILE_NODE) | FD;
+    case YE_SC_TRUNCATE: case YE_SC_FTRUNCATE: case YE_SC_TRUNCATE64: case YE_SC_FTRUNCATE64: return K(YE_K_FILE_WRITE) | FD;
+    case YE_SC_UTIMENSAT: case YE_SC_UTIMENSAT64: case YE_SC_UTIMES: case YE_SC_FUTIMESAT: case YE_SC_UTIME: return K(YE_K_FILE_TIMES) | FD;
+    case YE_SC_RENAME: case YE_SC_RENAMEAT: case YE_SC_RENAMEAT2: return K(YE_K_FILE_RENAME) | FD;
+    case YE_SC_CHMOD: case YE_SC_FCHMOD: case YE_SC_FCHMODAT: return K(YE_K_FILE_CHMOD) | FD;
+    case YE_SC_CHOWN: case YE_SC_FCHOWN: case YE_SC_FCHOWNAT: case YE_SC_CHOWN16: case YE_SC_FCHOWN16: return K(YE_K_FILE_CHOWN) | FD;
+    case YE_SC_SETXATTR: case YE_SC_FSETXATTR: case YE_SC_SETXATTRAT: return K(YE_K_FILE_CAPS) | K(YE_K_FILE_ATTR) | FD;
+    case YE_SC_RMXATTR: case YE_SC_FRMXATTR: case YE_SC_RMXATTRAT: case YE_SC_SETATTR: return K(YE_K_FILE_ATTR) | FD;
+    case YE_SC_IOCTL: return K(YE_K_FILE_ATTR) | K(YE_K_SYSOP) | FD;
+    case YE_SC_EXEC: case YE_SC_EXECAT: return FD;
+    case YE_SC_LINK: case YE_SC_LINKAT: return K(YE_K_FILE_LINK) | FD;
+    case YE_SC_SYMLINK: case YE_SC_SYMLINKAT: return K(YE_K_FILE_SYMLINK) | FD;
+    case YE_SC_MEMFD: return K(YE_K_MEMFD) | OD;
+    case YE_SC_PTRACE: return K(YE_K_PTRACE) | OD;
+    case YE_SC_SETID: return K(YE_K_CRED) | OD;
+    case YE_SC_SETFSID: return K(YE_K_CRED);
+    case YE_SC_BPF: return K(YE_K_BPF_LOAD) | OD;
+    case YE_SC_ACCEPT: return K(YE_K_TCP_ACCEPT) | OD;
+    case YE_SC_BIND: return K(YE_K_UDP_BIND) | OD;
+    case YE_SC_LISTEN: return K(YE_K_TCP_LISTEN);
+    case YE_SC_CONNECT: return (skip_classes >> (YE_SC_UNIXCONN - YE_SC_OP_FIRST) & 1 ? 0 : K(YE_K_SYSOP)) | FD | OD;
+    case YE_SC_SOCKETCALL: return K(YE_K_TCP_ACCEPT) | K(YE_K_TCP_LISTEN) | K(YE_K_UDP_BIND) | K(YE_K_SYSOP) | FD | OD;
+    case YE_SC_MODLOAD: return OD;
+    case YE_SC_OTHER: return K(YE_K_SYSOP);
     }
-    return cls >= YE_SC_OP_FIRST ? K(YE_K_SYSOP) : 0;
+    if (cls < YE_SC_OP_FIRST)
+        return 0;
+    return (skip_classes >> (cls - YE_SC_OP_FIRST) & 1 ? 0 : K(YE_K_SYSOP)) | OD;
 #undef K
+#undef FD
+#undef OD
 }
 
 /* Native syscall numbers for the architecture this was compiled for.
  *
- * Several numbers share a class where the handler does not need to tell them apart: renameat and
- * renameat2, fchmodat and fchmodat2, the six set*id calls. Where the arguments sit in other
+ * Several numbers share a class where the handler does not need to tell them apart: chown and
+ * lchown, fchmodat and fchmodat2, the six set*id calls. Where the arguments sit in other
  * places the classes differ (open, openat, creat, openat2).
  * The #ifdef lines keep the table compiling on architectures that never had the older calls
  * (arm64 has no open, unlink or rename, only the forms with a directory descriptor).
  * Calls newer than Linux 5.0 are written as numbers, because the headers of the build host may be
  * older than the calls; from 424 on every architecture uses the same ones.
- * 521, 528 and 540 are the calls of this list that the x32 table numbers differently. The
+ * The numbers from 512 on are the calls of this list that the x32 table numbers differently. The
  * programs remove the x32 bit from a number before they look it up, so every other x32 call
  * arrives here under its native number. */
 static const struct sc NATIVE[] = {
@@ -388,7 +447,7 @@ static const struct sc NATIVE[] = {
 #ifdef SYS_renameat
     { SYS_renameat, YE_SC_RENAMEAT, M_FILE },
 #endif
-    { SYS_renameat2, YE_SC_RENAMEAT, M_FILE },
+    { SYS_renameat2, YE_SC_RENAMEAT2, M_FILE },
 #ifdef SYS_link
     { SYS_link, YE_SC_LINK, M_FILE },
 #endif
@@ -421,6 +480,12 @@ static const struct sc NATIVE[] = {
     { 521 /* x32 ptrace */, YE_SC_PTRACE, M_KERNEL },
     { 528 /* x32 kexec_load */, YE_SC_KEXEC, M_KERNEL },
     { 540 /* x32 process_vm_writev */, YE_SC_VMWRITE, M_KERNEL },
+    { 514 /* x32 ioctl */, YE_SC_IOCTL, M_FILE | M_KERNEL },
+    { 520 /* x32 execve */, YE_SC_EXEC, M_FILE },
+    { 524 /* x32 rt_sigqueueinfo */, YE_SC_KILL, M_KERNEL },
+    { 536 /* x32 rt_tgsigqueueinfo */, YE_SC_TGKILL, M_KERNEL },
+    { 539 /* x32 process_vm_readv */, YE_SC_VMREAD, M_KERNEL },
+    { 545 /* x32 execveat */, YE_SC_EXECAT, M_FILE },
 #endif
     { SYS_setuid, YE_SC_SETID, M_KERNEL },
     { SYS_setgid, YE_SC_SETID, M_KERNEL },
@@ -454,6 +519,52 @@ static const struct sc NATIVE[] = {
     { SYS_process_vm_writev, YE_SC_VMWRITE, M_KERNEL },
     { SYS_chroot, YE_SC_CHROOT, M_KERNEL },
     { SYS_pivot_root, YE_SC_PIVOT, M_KERNEL },
+#ifdef SYS_mkdir
+    { SYS_mkdir, YE_SC_MKDIR, M_FILE },
+#endif
+    { SYS_mkdirat, YE_SC_MKDIRAT, M_FILE },
+#ifdef SYS_rmdir
+    { SYS_rmdir, YE_SC_RMDIR, M_FILE },
+#endif
+#ifdef SYS_mknod
+    { SYS_mknod, YE_SC_MKNOD, M_FILE },
+#endif
+    { SYS_mknodat, YE_SC_MKNODAT, M_FILE },
+    { SYS_truncate, YE_SC_TRUNCATE, M_FILE },
+    { SYS_ftruncate, YE_SC_FTRUNCATE, M_FILE },
+    { SYS_utimensat, YE_SC_UTIMENSAT, M_FILE },
+#ifdef SYS_utimes
+    { SYS_utimes, YE_SC_UTIMES, M_FILE },
+#endif
+#ifdef SYS_futimesat
+    { SYS_futimesat, YE_SC_FUTIMESAT, M_FILE },
+#endif
+#ifdef SYS_utime
+    { SYS_utime, YE_SC_UTIME, M_FILE },
+#endif
+    { SYS_removexattr, YE_SC_RMXATTR, M_FILE },
+    { SYS_lremovexattr, YE_SC_RMXATTR, M_FILE },
+    { SYS_fremovexattr, YE_SC_FRMXATTR, M_FILE },
+    { 466 /* removexattrat */, YE_SC_RMXATTRAT, M_FILE },
+    { 469 /* file_setattr */, YE_SC_SETATTR, M_FILE },
+    { SYS_execve, YE_SC_EXEC, M_FILE },
+    { SYS_execveat, YE_SC_EXECAT, M_FILE },
+    { SYS_ioctl, YE_SC_IOCTL, M_FILE | M_KERNEL },
+    { SYS_open_by_handle_at, YE_SC_OPENHANDLE, M_FILE | M_KERNEL },
+    { SYS_connect, YE_SC_CONNECT, M_NETWORK | M_KERNEL },
+    { SYS_listen, YE_SC_LISTEN, M_NETWORK },
+    { SYS_process_vm_readv, YE_SC_VMREAD, M_KERNEL },
+    { SYS_kill, YE_SC_KILL, M_KERNEL },
+    { SYS_rt_sigqueueinfo, YE_SC_KILL, M_KERNEL },
+    { SYS_tgkill, YE_SC_TGKILL, M_KERNEL },
+    { SYS_rt_tgsigqueueinfo, YE_SC_TGKILL, M_KERNEL },
+    { SYS_tkill, YE_SC_TKILL, M_KERNEL },
+    { 424 /* pidfd_send_signal */, YE_SC_PIDFDKILL, M_KERNEL },
+    { SYS_adjtimex, YE_SC_ADJTIME, M_KERNEL },
+    { SYS_clock_adjtime, YE_SC_CLOCKADJ, M_KERNEL },
+    { SYS_setdomainname, YE_SC_SETDOMAIN, M_KERNEL },
+    { SYS_init_module, YE_SC_MODLOAD, M_KERNEL },
+    { SYS_finit_module, YE_SC_MODLOAD, M_KERNEL },
 };
 
 #ifdef __x86_64__
@@ -467,9 +578,9 @@ static const struct sc NATIVE[] = {
 static const struct sc COMPAT[] = {
     { 5, YE_SC_OPEN, M_FILE }, { 8, YE_SC_CREAT, M_FILE }, { 295, YE_SC_OPENAT, M_FILE }, { 437, YE_SC_OPENAT2, M_FILE },
     { 10, YE_SC_UNLINK, M_FILE }, { 301, YE_SC_UNLINKAT, M_FILE }, { 38, YE_SC_RENAME, M_FILE }, { 302, YE_SC_RENAMEAT, M_FILE },
-    { 353, YE_SC_RENAMEAT, M_FILE }, { 15, YE_SC_CHMOD, M_FILE }, { 94, YE_SC_FCHMOD, M_FILE }, { 306, YE_SC_FCHMODAT, M_FILE },
-    { 452, YE_SC_FCHMODAT, M_FILE }, { 182, YE_SC_CHOWN, M_FILE }, { 16, YE_SC_CHOWN, M_FILE }, { 212, YE_SC_CHOWN, M_FILE },
-    { 198, YE_SC_CHOWN, M_FILE }, { 95, YE_SC_FCHOWN, M_FILE }, { 207, YE_SC_FCHOWN, M_FILE }, { 298, YE_SC_FCHOWNAT, M_FILE },
+    { 353, YE_SC_RENAMEAT2, M_FILE }, { 15, YE_SC_CHMOD, M_FILE }, { 94, YE_SC_FCHMOD, M_FILE }, { 306, YE_SC_FCHMODAT, M_FILE },
+    { 452, YE_SC_FCHMODAT, M_FILE }, { 182, YE_SC_CHOWN16, M_FILE }, { 16, YE_SC_CHOWN16, M_FILE }, { 212, YE_SC_CHOWN, M_FILE },
+    { 198, YE_SC_CHOWN, M_FILE }, { 95, YE_SC_FCHOWN16, M_FILE }, { 207, YE_SC_FCHOWN, M_FILE }, { 298, YE_SC_FCHOWNAT, M_FILE },
     { 226, YE_SC_SETXATTR, M_FILE }, { 227, YE_SC_SETXATTR, M_FILE }, { 228, YE_SC_FSETXATTR, M_FILE }, { 463, YE_SC_SETXATTRAT, M_FILE }, { 9, YE_SC_LINK, M_FILE },
     { 303, YE_SC_LINKAT, M_FILE }, { 83, YE_SC_SYMLINK, M_FILE }, { 304, YE_SC_SYMLINKAT, M_FILE }, { 356, YE_SC_MEMFD, M_KERNEL },
     { 26, YE_SC_PTRACE, M_KERNEL }, { 357, YE_SC_BPF, M_KERNEL }, { 23, YE_SC_SETID, M_KERNEL }, { 46, YE_SC_SETID, M_KERNEL },
@@ -482,6 +593,16 @@ static const struct sc COMPAT[] = {
     { 25, YE_SC_SETTIME, M_KERNEL }, { 79, YE_SC_SETTIME, M_KERNEL }, { 264, YE_SC_SETTIME, M_KERNEL }, { 404, YE_SC_SETTIME, M_KERNEL },
     { 74, YE_SC_SETHOSTNAME, M_KERNEL }, { 283, YE_SC_KEXEC, M_KERNEL }, { 425, YE_SC_URING, M_KERNEL }, { 129, YE_SC_DELMOD, M_KERNEL },
     { 348, YE_SC_VMWRITE, M_KERNEL }, { 61, YE_SC_CHROOT, M_KERNEL }, { 217, YE_SC_PIVOT, M_KERNEL },
+    { 39, YE_SC_MKDIR, M_FILE }, { 296, YE_SC_MKDIRAT, M_FILE }, { 40, YE_SC_RMDIR, M_FILE }, { 14, YE_SC_MKNOD, M_FILE },
+    { 297, YE_SC_MKNODAT, M_FILE }, { 92, YE_SC_TRUNCATE, M_FILE }, { 93, YE_SC_FTRUNCATE, M_FILE }, { 193, YE_SC_TRUNCATE64, M_FILE },
+    { 194, YE_SC_FTRUNCATE64, M_FILE }, { 320, YE_SC_UTIMENSAT, M_FILE }, { 412, YE_SC_UTIMENSAT64, M_FILE }, { 271, YE_SC_UTIMES, M_FILE },
+    { 299, YE_SC_FUTIMESAT, M_FILE }, { 30, YE_SC_UTIME, M_FILE }, { 235, YE_SC_RMXATTR, M_FILE }, { 236, YE_SC_RMXATTR, M_FILE },
+    { 237, YE_SC_FRMXATTR, M_FILE }, { 466, YE_SC_RMXATTRAT, M_FILE }, { 469, YE_SC_SETATTR, M_FILE }, { 11, YE_SC_EXEC, M_FILE },
+    { 358, YE_SC_EXECAT, M_FILE }, { 54, YE_SC_IOCTL, M_FILE | M_KERNEL }, { 342, YE_SC_OPENHANDLE, M_FILE | M_KERNEL },
+    { 362, YE_SC_CONNECT, M_NETWORK | M_KERNEL }, { 363, YE_SC_LISTEN, M_NETWORK }, { 347, YE_SC_VMREAD, M_KERNEL },
+    { 37, YE_SC_KILL, M_KERNEL }, { 178, YE_SC_KILL, M_KERNEL }, { 270, YE_SC_TGKILL, M_KERNEL }, { 335, YE_SC_TGKILL, M_KERNEL },
+    { 238, YE_SC_TKILL, M_KERNEL }, { 424, YE_SC_PIDFDKILL, M_KERNEL }, { 124, YE_SC_ADJTIME, M_KERNEL }, { 343, YE_SC_CLOCKADJ, M_KERNEL },
+    { 405, YE_SC_CLOCKADJ, M_KERNEL }, { 121, YE_SC_SETDOMAIN, M_KERNEL }, { 128, YE_SC_MODLOAD, M_KERNEL }, { 350, YE_SC_MODLOAD, M_KERNEL },
 };
 #elif defined(__aarch64__)
 /* 32-bit ARM numbers (arch/arm/tools/syscall.tbl), for 32-bit programs on a 64-bit ARM kernel. */
@@ -489,9 +610,9 @@ static const struct sc COMPAT[] = {
 static const struct sc COMPAT[] = {
     { 5, YE_SC_OPEN, M_FILE }, { 8, YE_SC_CREAT, M_FILE }, { 322, YE_SC_OPENAT, M_FILE }, { 437, YE_SC_OPENAT2, M_FILE },
     { 10, YE_SC_UNLINK, M_FILE }, { 328, YE_SC_UNLINKAT, M_FILE }, { 38, YE_SC_RENAME, M_FILE }, { 329, YE_SC_RENAMEAT, M_FILE },
-    { 382, YE_SC_RENAMEAT, M_FILE }, { 15, YE_SC_CHMOD, M_FILE }, { 94, YE_SC_FCHMOD, M_FILE }, { 333, YE_SC_FCHMODAT, M_FILE },
-    { 452, YE_SC_FCHMODAT, M_FILE }, { 182, YE_SC_CHOWN, M_FILE }, { 16, YE_SC_CHOWN, M_FILE }, { 212, YE_SC_CHOWN, M_FILE },
-    { 198, YE_SC_CHOWN, M_FILE }, { 95, YE_SC_FCHOWN, M_FILE }, { 207, YE_SC_FCHOWN, M_FILE }, { 325, YE_SC_FCHOWNAT, M_FILE },
+    { 382, YE_SC_RENAMEAT2, M_FILE }, { 15, YE_SC_CHMOD, M_FILE }, { 94, YE_SC_FCHMOD, M_FILE }, { 333, YE_SC_FCHMODAT, M_FILE },
+    { 452, YE_SC_FCHMODAT, M_FILE }, { 182, YE_SC_CHOWN16, M_FILE }, { 16, YE_SC_CHOWN16, M_FILE }, { 212, YE_SC_CHOWN, M_FILE },
+    { 198, YE_SC_CHOWN, M_FILE }, { 95, YE_SC_FCHOWN16, M_FILE }, { 207, YE_SC_FCHOWN, M_FILE }, { 325, YE_SC_FCHOWNAT, M_FILE },
     { 226, YE_SC_SETXATTR, M_FILE }, { 227, YE_SC_SETXATTR, M_FILE }, { 228, YE_SC_FSETXATTR, M_FILE }, { 463, YE_SC_SETXATTRAT, M_FILE }, { 9, YE_SC_LINK, M_FILE },
     { 330, YE_SC_LINKAT, M_FILE }, { 83, YE_SC_SYMLINK, M_FILE }, { 331, YE_SC_SYMLINKAT, M_FILE }, { 385, YE_SC_MEMFD, M_KERNEL },
     { 26, YE_SC_PTRACE, M_KERNEL }, { 386, YE_SC_BPF, M_KERNEL }, { 23, YE_SC_SETID, M_KERNEL }, { 46, YE_SC_SETID, M_KERNEL },
@@ -504,8 +625,33 @@ static const struct sc COMPAT[] = {
     { 262, YE_SC_SETTIME, M_KERNEL }, { 404, YE_SC_SETTIME, M_KERNEL }, { 74, YE_SC_SETHOSTNAME, M_KERNEL }, { 347, YE_SC_KEXEC, M_KERNEL },
     { 401, YE_SC_KEXEC, M_KERNEL }, { 425, YE_SC_URING, M_KERNEL }, { 129, YE_SC_DELMOD, M_KERNEL }, { 377, YE_SC_VMWRITE, M_KERNEL },
     { 61, YE_SC_CHROOT, M_KERNEL }, { 218, YE_SC_PIVOT, M_KERNEL },
+    { 39, YE_SC_MKDIR, M_FILE }, { 323, YE_SC_MKDIRAT, M_FILE }, { 40, YE_SC_RMDIR, M_FILE }, { 14, YE_SC_MKNOD, M_FILE },
+    { 324, YE_SC_MKNODAT, M_FILE }, { 92, YE_SC_TRUNCATE, M_FILE }, { 93, YE_SC_FTRUNCATE, M_FILE }, { 193, YE_SC_TRUNCATE64, M_FILE },
+    { 194, YE_SC_FTRUNCATE64, M_FILE }, { 348, YE_SC_UTIMENSAT, M_FILE }, { 412, YE_SC_UTIMENSAT64, M_FILE }, { 269, YE_SC_UTIMES, M_FILE },
+    { 326, YE_SC_FUTIMESAT, M_FILE }, { 235, YE_SC_RMXATTR, M_FILE }, { 236, YE_SC_RMXATTR, M_FILE }, { 237, YE_SC_FRMXATTR, M_FILE },
+    { 466, YE_SC_RMXATTRAT, M_FILE }, { 469, YE_SC_SETATTR, M_FILE }, { 11, YE_SC_EXEC, M_FILE }, { 387, YE_SC_EXECAT, M_FILE },
+    { 54, YE_SC_IOCTL, M_FILE | M_KERNEL }, { 371, YE_SC_OPENHANDLE, M_FILE | M_KERNEL }, { 283, YE_SC_CONNECT, M_NETWORK | M_KERNEL },
+    { 284, YE_SC_LISTEN, M_NETWORK }, { 376, YE_SC_VMREAD, M_KERNEL }, { 37, YE_SC_KILL, M_KERNEL }, { 178, YE_SC_KILL, M_KERNEL },
+    { 268, YE_SC_TGKILL, M_KERNEL }, { 363, YE_SC_TGKILL, M_KERNEL }, { 238, YE_SC_TKILL, M_KERNEL }, { 424, YE_SC_PIDFDKILL, M_KERNEL },
+    { 124, YE_SC_ADJTIME, M_KERNEL }, { 372, YE_SC_CLOCKADJ, M_KERNEL }, { 405, YE_SC_CLOCKADJ, M_KERNEL },
+    { 121, YE_SC_SETDOMAIN, M_KERNEL }, { 128, YE_SC_MODLOAD, M_KERNEL }, { 379, YE_SC_MODLOAD, M_KERNEL },
 };
 #endif
+
+/* Is this row of a table to be entered: its module on, and one of its events wanted? */
+static int row_on(const struct sc *r, int mods)
+{
+    return r->mod & mods && class_kinds(r->cls) & cfg.kinds;
+}
+
+/* Has the call nr a row in the table, entered or not? */
+static int own_row(const struct sc *t, size_t n, unsigned nr)
+{
+    for (size_t j = 0; j < n; j++)
+        if (t[j].nr == (long)nr)
+            return 1;
+    return 0;
+}
 
 /* Write the rows of one table into a syscall map (ye_sys or ye_sys32): the key is the syscall
  * number, the value the class. Rows whose module or events are off are skipped. Their calls stay at 0,
@@ -520,11 +666,46 @@ static void fill_table(struct bpf_object *obj, const char *map, const struct sc 
     for (size_t i = 0; i < n; i++) {
         __u32 k = (__u32)t[i].nr;
         __u8 v = t[i].cls;
-        if (!(t[i].mod & mods) || !(class_kinds(v) & cfg.kinds) || (skip_classes >> v & 1))
+        if (!row_on(&t[i], mods))
             continue;
         if (bpf_map_update_elem(fd, &k, &v, BPF_ANY))
             die("cannot fill %s[%u]: %s", map, k, strerror(errno));
     }
+}
+
+/* The calls the configuration names (--syscalls): written down as they are. Only where the table has nothing: a
+ * call that has an event of its own keeps it, and one whose event is switched off stays off, which is
+ * why this asks the table of rows and not the map. Returns how many were entered. */
+static int fill_others(struct bpf_object *obj, const char *map, const struct sc *t, size_t n, int which)
+{
+    int fd = bpf_object__find_map_fd_by_name(obj, map), entered = 0;
+    __u8 v = YE_SC_OTHER;
+
+    for (int i = 0; i < nothers[which]; i++) {
+        __u32 k = others[which][i];
+
+        if (own_row(t, n, k))
+            continue;
+        if (bpf_map_update_elem(fd, &k, &v, BPF_ANY))
+            die("cannot fill %s[%u]: %s", map, k, strerror(errno));
+        entered++;
+    }
+    return entered;
+}
+
+/* --syscalls and --syscalls32: numbers with commas between them. max: the size of the map. */
+static void parse_others(const char *opt, const char *s, int which, unsigned max)
+{
+    char *copy = strdup(s), *save = NULL;
+
+    if (!copy)
+        die("out of memory");
+    for (char *tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        if (nothers[which] == (int)(sizeof(others[0]) / sizeof(others[0][0])))
+            die("%s: more than %d calls", opt, nothers[which]);
+        others[which][nothers[which]++] = (__u16)parse_uint(opt, tok, max - 1);
+    }
+    free(copy);
 }
 
 /* Give up everything that made this process privileged. Called once, after the last operation
@@ -549,6 +730,46 @@ void drop_privileges(void)
         die("capset: %s", strerror(errno));
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
         die("no_new_privs: %s", strerror(errno));
+}
+
+/* The last step before the main loop: from here on this process takes records out of memory it has mapped,
+ * reads two sockets' worth of descriptors and writes to one pipe, and a system-call filter holds it to that.
+ * It has no privileges by then (drop_privileges); this takes away what everybody has: opening files,
+ * sockets, new processes. The unit's own filter is about the daemon as well and has to allow those. A call
+ * outside the list fails with EPERM and does not end the process: what a C library does in a corner nobody
+ * has seen must not be the end of the sensor. A kernel without filters runs without this one. */
+static void seal(void)
+{
+#if defined(__x86_64__)
+#define SEAL_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define SEAL_ARCH AUDIT_ARCH_AARCH64
+#endif
+#ifdef SEAL_ARCH
+    static const int ok[] = {
+        SYS_read, SYS_write, SYS_writev, SYS_recvfrom, SYS_recvmsg, SYS_epoll_pwait, SYS_epoll_ctl, SYS_close, SYS_bpf,
+#ifdef SYS_epoll_wait
+        SYS_epoll_wait,
+#endif
+        SYS_mmap, SYS_munmap, SYS_mremap, SYS_brk, SYS_madvise, SYS_futex, SYS_clock_gettime, SYS_gettimeofday,
+        SYS_rt_sigreturn, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_restart_syscall, SYS_getpid, SYS_gettid, SYS_tgkill,
+        SYS_exit, SYS_exit_group,
+    };
+    enum { N = sizeof(ok) / sizeof(ok[0]) };
+    struct sock_filter f[N + 6];
+    int n = 0;
+
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
+    f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SEAL_ARCH, 0, N + 1);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+    for (int i = 0; i < N; i++)
+        f[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32)ok[i], (__u8)(N - i), 0);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
+    f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    struct sock_fprog p = { .len = (unsigned short)n, .filter = f };
+    if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p) && verbose)
+        fprintf(stderr, "ye-kern: runs without a system-call filter of its own: %s\n", strerror(errno));
+#endif
 }
 
 /* --modules: a comma-separated list, turned into M_* bits. An unknown name ends the start
@@ -599,23 +820,47 @@ static void note_backlog(struct ring_buffer *rb)
     }
 }
 
-/* One stats frame. The order matters: the counters are copied first and the ring is emptied
- * second. A program counts a record only after it is in the ring, so every record counted in
- * the copy must have come out by the time the ring is empty. If one has not, something other
- * than this process took it (or it was lost): that is reported, never assumed away. */
+/* One counter, over all CPUs. */
+static __u64 counter(int slot)
+{
+    __u64 v = 0;
+
+    for (int i = 0; i < ncpus; i++)
+        v += stats[(size_t)i * YE_ST_STRIDE + (size_t)slot];
+    return v;
+}
+
+/* One stats frame. The order matters: the counters are copied first, then the end of the ring is
+ * noted, and then records are taken out up to that place. A program counts a record only after it is
+ * in the ring, so every record counted in the copy must have come out by then. If one has not,
+ * something other than this process took it (or it was lost): that is reported, never assumed away.
+ * A record that a program has reserved and not finished holds up everything behind it. Then the place
+ * is not reached, and the comparison is left to the next frame instead of being made too early. */
 static void emit_stats(struct ring_buffer *rb, const struct progs *pr)
 {
     struct ye_stats_frame f;
 
     memset(&f, 0, sizeof(f));
     for (int k = 0; k < YE_ST_MAX; k++)
-        f.st[k] = stats[k];
+        f.st[k] = counter(k);
     f.st[YE_ST_AUDITLOST] = audit_lost;
+    f.st[YE_ST_RATE + YE_K_AUDIT] += audit_held;
     note_backlog(rb);
-    ring_buffer__consume(rb);
-    for (int k = 0; k < YE_K_MAX; k++)
-        if (f.st[YE_ST_SUBMIT + k] > received[k])
-            f.unaccounted += f.st[YE_ST_SUBMIT + k] - received[k];
+    static __u64 unaccounted;        /* what the last comparison came to */
+    struct ring *r = ring_buffer__ring(rb, 0);
+    unsigned long end = r ? ring__producer_pos(r) : 0, at = r ? ring__consumer_pos(r) : 0;
+    while (r && at < end) {
+        unsigned long before = at;
+        if (drain(rb) < 0 || (at = ring__consumer_pos(r)) == before)
+            break;
+    }
+    if (at >= end) {
+        unaccounted = 0;
+        for (int k = 0; k < YE_K_MAX; k++)
+            if (f.st[YE_ST_SUBMIT + k] > received[k])
+                unaccounted += f.st[YE_ST_SUBMIT + k] - received[k];
+    }
+    f.unaccounted = unaccounted;
     /* How often the kernel skipped a program because the same program was already running on that
      * CPU (recursion_misses in bpf_prog_info). An event that happened at such a moment was not
      * seen at all, so the daemon reports every increase as loss. All ones means "could not ask"
@@ -637,13 +882,30 @@ static void emit_stats(struct ring_buffer *rb, const struct progs *pr)
     for (int i = 0; i < 32 && f.prog_misses != ~0ULL; i++)
         f.prog_misses += missed[i];
     /* The high-water mark of the period that ends here and the size of the ring; then a new period. */
-    struct ring *r = ring_buffer__ring(rb, 0);
     if (r) {
         f.ring_avail = ring_high;
         f.ring_size = ring__size(r);
     }
     ring_high = 0;
     out_frame(YE_FR_STATS, &f, sizeof(f));
+}
+
+/* The numbers of the character devices through which a disk or a keyboard can be had besides the device made
+ * for it. A driver that is loaded later is not among them. */
+static void raw_majors(__u32 *out, FILE *f)
+{
+    static const char *const want[YE_RAW_MAJORS] = { "nvme", "nvme-generic", "bsg", "hidraw", "dax", "ublk-char" };
+    char line[128], name[64];
+    unsigned nr;
+
+    memset(out, 0, YE_RAW_MAJORS * sizeof(*out));
+    while (f && fgets(line, sizeof(line), f) && strncmp(line, "Block", 5))
+        if (sscanf(line, "%u %63s", &nr, name) == 2)
+            for (int i = 0; i < YE_RAW_MAJORS; i++)
+                if (!strcmp(name, want[i]))
+                    out[i] = nr;
+    if (f)
+        fclose(f);
 }
 
 /* Mark a name of the watch list in the settings (ye_cfg.names). */
@@ -1094,6 +1356,9 @@ static struct bpf_object *load_set(unsigned mask, __u32 ring_bytes, const char *
     m = bpf_object__find_map_by_name(obj, "ye_made");
     if (m && !(cfg.flags & YE_CFG_MADE) && !(mask & (P_CREATE | P_CREATE_N)))
         bpf_map__set_autocreate(m, false);
+    m = bpf_object__find_map_by_name(obj, "ye_stats");
+    if (m)
+        bpf_map__set_max_entries(m, (__u32)ncpus * YE_ST_STRIDE);
     int rc = bpf_object__load(obj);
     if (rc) {
         *err = rc < 0 ? -rc : (errno ? errno : EINVAL);
@@ -1443,7 +1708,7 @@ static int active_modules(int mods, unsigned set, char *buf, size_t n)
 
 /* The programs a set of modules needs. The three process programs always. ye_sys_exit as soon
  * as any other module is on: file and kernel events come from it, and for the network module
- * the accepted connections. ye_sys_enter only with --verify-entry and only for the file and
+ * the accepted connections and what was refused. ye_sys_enter only with --verify-entry and only for the file and
  * kernel modules: the classes it marks (unlink, rename, chmod, link, symlink and ptrace, whose
  * events rest on the return value alone) belong to those two. ye_tcp_state for the network
  * module, the two UDP programs with it when a UDP event is wanted, ye_kmod for the kernel module. The snapshot programs are not decided here:
@@ -1537,7 +1802,8 @@ static const struct { const char *name; int group; } MAYBE[] = {
     { "iov_iter___new.__iov", 3 }, { "iov_iter___old.iov", 3 },
     { "iov_iter___ubuf.", 0 }, { "iter_type___ye", 0 }, { "cgroup_subsys_id___ye", 0 },
     { "task_struct.thread_pid", 0 }, { "task_struct.self_exec_id", 0 }, { "task_struct.loginuid", 0 }, { "task_struct.sessionid", 0 },
-    { "task_struct.thread_info", 0 }, { "task_struct.seccomp", 0 },
+    { "task_struct.thread_info", 0 }, { "task_struct.seccomp", 0 }, { "task_struct.io_uring", 0 }, { "signal_struct.pids", 0 },
+    { "nsproxy.cgroup_ns", 0 }, { "nsproxy.time_ns_for_children", 0 },
 };
 enum { NGROUPS = 4 };
 
@@ -2138,6 +2404,50 @@ static int self_test(void)
     EXPECT(hits < 10, "the filter of watched names lets nearly everything through");
     memset(cfg.names, 0, sizeof(cfg.names));
 
+    /* Which rows are entered, and the calls that the configuration names. */
+    {
+        const struct sc unl = { 87, YE_SC_UNLINK, M_FILE }, ex = { 59, YE_SC_EXEC, M_FILE }, io = { 16, YE_SC_IOCTL, M_FILE | M_KERNEL };
+        __u64 was = cfg.kinds;
+
+        cfg.kinds = ~0ULL;
+        EXPECT(row_on(&unl, M_FILE) && !row_on(&unl, M_KERNEL | M_NETWORK) && row_on(&io, M_KERNEL) && row_on(&io, M_FILE), "a call is looked at for the modules it belongs to");
+        cfg.kinds = 1ULL << YE_K_FILE_DELETE;
+        EXPECT(row_on(&unl, M_FILE) && !row_on(&ex, M_FILE), "a call none of whose events is wanted is not looked at");
+        cfg.kinds = 1ULL << YE_K_FILE_DENIED;
+        EXPECT(row_on(&unl, M_FILE) && row_on(&ex, M_FILE), "refusals alone: the calls that can be refused are looked at");
+        cfg.kinds = 1ULL << YE_K_EXEC;
+        for (size_t i = 0; i < sizeof(NATIVE) / sizeof(NATIVE[0]); i++)
+            EXPECT(!row_on(&NATIVE[i], ALL), "programs only: no system call is looked at");
+        cfg.kinds = was;
+        nothers[0] = nothers[1] = 0;
+        parse_others("--syscalls", "101,87,434", 0, 512);
+        parse_others("--syscalls32", "0", 1, 512);
+        EXPECT(nothers[0] == 3 && others[0][0] == 101 && others[0][1] == 87 && others[0][2] == 434 && nothers[1] == 1 && !others[1][0], "a list of calls is read");
+        EXPECT(own_row(&unl, 1, 87) && !own_row(&unl, 1, 434), "a call with an event of its own is not one of the others");
+        nothers[0] = nothers[1] = 0;
+        EXPECT(parse_mask("--kinds", "0xffffffffffffffff") == ~0ULL && parse_mask("--kinds", "16") == 16, "a set of bits, all 64 of them");
+    }
+
+    /* The devices that get their number when the host starts: of those of the first half, by the whole name. */
+    static char devs[] = "Character devices:\n  1 mem\n 10 misc\n246 hidraw\n240 nvme-subsystem\n241 nvme\n\nBlock devices:\n  8 sd\n248 bsg\n";
+    __u32 majors[YE_RAW_MAJORS], sum = 0;
+    raw_majors(majors, fmemopen(devs, sizeof(devs) - 1, "r"));
+    for (int i = 0; i < YE_RAW_MAJORS; i++)
+        sum += majors[i];
+    EXPECT(sum == 246 + 241, "the numbers of hidraw and nvme, and no others");
+    raw_majors(majors, NULL);
+    EXPECT(!majors[0] && !majors[YE_RAW_MAJORS - 1], "without /proc/devices there are none");
+
+    /* A flood of one type of audit message holds up no other. */
+    int types = 0, held = 0;
+    for (unsigned t = 1000; t < 1800; t++)
+        types += from_kernel(t);
+    EXPECT(types > 3 && types < 16, "as many places for counting as there are types");
+    for (int i = 0; i < 3000; i++)      /* may cross into the next second once */
+        held += too_many(1326);
+    EXPECT(held >= 1900 && !too_many(1404) && !too_many(1400) && !too_many(1006), "seccomp messages are held back after some hundred, and a change of the policy is not");
+    audit_held = 0;
+
     /* The two small tables. */
     EXPECT(resource_hint(EMFILE) && resource_hint(ENFILE) && resource_hint(ENOMEM) && !resource_hint(EPERM) && !resource_hint(EINVAL), "resource errors have a hint, others do not");
     EXPECT(prog_bit("ye_sys_exit") == P_SYS_EXIT && prog_bit("ye_snap_lite") == P_SNAP_LITE && prog_bit("nonsense") == 0, "program names");
@@ -2178,7 +2488,7 @@ int main(int argc, char **argv)
         { "reserve-pct", 1, 0, 'F' }, { "snapshot-lite", 0, 0, 'L' }, { "check", 0, 0, 'C' }, { "check-btf", 1, 0, 'b' },
         { "json", 0, 0, 'j' }, { "strict", 0, 0, 'S' }, { "test-fail", 1, 0, 'T' }, { "self-test", 0, 0, 'Z' },
         { "kinds", 1, 0, 'K' }, { "skip-classes", 1, 0, 'X' }, { "seen", 1, 0, 'W' }, { "watch", 1, 0, 'N' }, { "fallback", 0, 0, 'f' },
-        { "udp-variant", 1, 0, 'U' }, { "syscall-variant", 1, 0, 'Y' }, { "preempt-guard", 1, 0, 'G' }, { 0, 0, 0, 0 },
+        { "syscalls", 1, 0, 'O' }, { "syscalls32", 1, 0, 'o' }, { "udp-variant", 1, 0, 'U' }, { "syscall-variant", 1, 0, 'Y' }, { "preempt-guard", 1, 0, 'G' }, { 0, 0, 0, 0 },
     };
     /* Records pass through this process with the command lines as the kernel saw them, before
      * the daemon has removed secrets. Not dumpable: a crash writes no core file with them, and
@@ -2188,7 +2498,7 @@ int main(int argc, char **argv)
 
     cfg.kinds = ~0ULL;
     cfg.seen_s = 60;
-    while ((c = getopt_long(argc, argv, "m:r:w:R:B:p:s:nPvVEF:LCb:jST:ZK:X:W:N:fY:G:", opts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "m:r:w:R:B:p:s:nPvVEF:LCb:jST:ZK:X:W:N:fY:G:O:o:U:", opts, NULL)) != -1) {
         switch (c) {
         case 'm': mods = parse_modules(optarg); break;
         case 'r': ring_mb = parse_uint("--ring-mb", optarg, 1024); break;
@@ -2209,13 +2519,15 @@ int main(int argc, char **argv)
         /* The kinds the daemon cannot do without are always in: it follows processes by them. */
         case 'K': cfg.kinds = parse_mask("--kinds", optarg) | 1ULL << YE_K_EXEC | 1ULL << YE_K_EXIT | 1ULL << YE_K_FORK | 1ULL << YE_K_SNAP | 1ULL << YE_K_NOTICE; break;
         case 'X': skip_classes = parse_mask("--skip-classes", optarg); break;
+        case 'O': parse_others("--syscalls", optarg, 0, 1024); break;
+        case 'o': parse_others("--syscalls32", optarg, 1, 512); break;
         case 'W': cfg.seen_s = parse_uint("--seen", optarg, 86400); break;
         case 'N': { /* --watch BITS:NAME. A name longer than the key is cut, as the programs cut it. */
             char *colon = strchr(optarg, ':');
             if (!colon || colon[1] == 0 || nwatch == (int)(sizeof(watch) / sizeof(watch[0])))
                 die("--watch: '%s' is not BITS:NAME, or there are more than %zu names", optarg, sizeof(watch) / sizeof(watch[0]));
             *colon = 0;
-            watch[nwatch].bits = parse_uint("--watch", optarg, 7);
+            watch[nwatch].bits = parse_uint("--watch", optarg, YE_W_READ_BASE | YE_W_READ_DIR | YE_W_WRITE_BASE | YE_W_SOCKET);
             snprintf(watch[nwatch].name, sizeof(watch[0].name), "%s", colon + 1);
             name_seen(watch[nwatch].name);
             nwatch++;
@@ -2245,6 +2557,7 @@ int main(int argc, char **argv)
                   "               [--rate N --burst N] [--reserve-pct N] [--verify-entry] [--poll-ms N]\n"
                   "               [--stats-ms N] [--no-snapshot] [--snapshot-lite] [--strict] [--fallback] [-v]\n"
                   "               [--kinds MASK] [--skip-classes MASK] [--seen SECONDS] [--watch BITS:NAME]...\n"
+                  "               [--syscalls NR,...] [--syscalls32 NR,...]\n"
                   "       ye-kern --probe             load and attach as a run would, print what is attached, exit\n"
                   "       ye-kern --check [--json]    say what this kernel can run and why not; attaches nothing\n"
                   "       ye-kern --check-btf FILE    the same against a copy of another kernel's /sys/kernel/btf/vmlinux\n"
@@ -2265,11 +2578,16 @@ int main(int argc, char **argv)
     if (poll_ms < 1)
         poll_ms = 1;
 
-    /* Of socketcall(2) the kernel module wants one half and the network module the other. */
+    /* A few calls belong to two modules (socketcall, ioctl, open_by_handle_at, connect), and are in the table when
+     * either is on. What the other one would report is switched off here. */
     if (!(mods & M_NETWORK))
-        cfg.kinds &= ~(1ULL << YE_K_TCP_ACCEPT | 1ULL << YE_K_UDP_BIND);
+        cfg.kinds &= ~(1ULL << YE_K_TCP_ACCEPT | 1ULL << YE_K_TCP_LISTEN | 1ULL << YE_K_UDP_BIND);
     if (!(mods & M_KERNEL))
         cfg.kinds &= ~(1ULL << YE_K_SYSOP);
+    if (!(mods & M_FILE))
+        for (int k = 0; k < YE_K_MAX; k++)
+            if ((k >= YE_K_FILE_CREATE && k <= YE_K_FILE_LAST) || (k >= YE_K_DIR && k <= YE_K_FILE_DENIED))
+                cfg.kinds &= ~(1ULL << k);
 
     /* From here on libbpf's messages go through print_fn(): kept for summarize(), printed with -v. */
     libbpf_set_print(print_fn);
@@ -2307,11 +2625,21 @@ int main(int argc, char **argv)
     /* Any number does when there is none to be had this early: it is a second line of defence. */
     if (syscall(SYS_getrandom, &cfg.seed, sizeof(cfg.seed), 1 /* GRND_NONBLOCK */) != sizeof(cfg.seed))
         cfg.seed = now_ms() * 0x9e3779b97f4a7c15ULL ^ (__u64)getpid();
+    /* Two fifths of the reserve are out of reach for everything but processes, logons and program loads. */
     cfg.file_limit = reserve_pct ? (__u32)((__u64)ring_bytes * (100 - reserve_pct) / 100) : 0;
+    cfg.busy_limit = reserve_pct ? (__u32)((__u64)ring_bytes * (500 - 2 * reserve_pct) / 500) : 0;
+    cfg.op_skip = skip_classes;
+    raw_majors(cfg.raw_major, fopen("/proc/devices", "re"));
     cfg.flags = verify_entry ? YE_CFG_VERIFY_ENTRY : 0;
+    /* The name of every opened file is looked at only when somebody wants to know. */
     for (int i = 0; i < nwatch; i++)
-        if (watch[i].bits & (YE_W_READ_BASE | YE_W_READ_DIR))
+        if ((watch[i].bits & (YE_W_READ_BASE | YE_W_READ_DIR)) && (cfg.kinds >> YE_K_FILE_SENS & 1))
             cfg.flags |= YE_CFG_WATCH;
+    if ((cfg.kinds >> YE_K_SYSOP & 1) && !(skip_classes >> (YE_SC_CLONENS - YE_SC_OP_FIRST) & 1))
+        cfg.flags |= YE_CFG_CLONE_NS;
+    ncpus = libbpf_num_possible_cpus();
+    if (ncpus < 1)
+        die("cannot tell how many CPUs this host has");
     struct utsname un;
     uname(&un);
     pick_variants(&f, un.release, un.version);
@@ -2359,9 +2687,14 @@ int main(int argc, char **argv)
     /* The system calls of every module asked for. A module is reported as not running only
      * when none of its programs is (active_modules), so nothing of such a module can arrive
      * through ye_sys_exit either. */
+    int named = 0;
     fill_table(obj, "ye_sys", NATIVE, sizeof(NATIVE) / sizeof(NATIVE[0]), mods);
+    if (cfg.kinds >> YE_K_SYSOP & 1)
+        named = fill_others(obj, "ye_sys", NATIVE, sizeof(NATIVE) / sizeof(NATIVE[0]), 0);
 #ifdef HAVE_COMPAT
     fill_table(obj, "ye_sys32", COMPAT, sizeof(COMPAT) / sizeof(COMPAT[0]), mods);
+    if (cfg.kinds >> YE_K_SYSOP & 1)
+        named += fill_others(obj, "ye_sys32", COMPAT, sizeof(COMPAT) / sizeof(COMPAT[0]), 1);
 #endif
     /* The watch list. The same name can be given for several uses: the bits add up. */
     int wfd = bpf_object__find_map_fd_by_name(obj, "ye_watch");
@@ -2378,7 +2711,7 @@ int main(int argc, char **argv)
      * Without this, a process able to open the maps (root can, by id) could empty the syscall
      * tables or lift the rate limit, and the sensor would go quiet without stopping. The programs
      * still write the maps that hold their own state. ye_stats follows a few lines down. */
-    static const char *const frozen[] = { "ye_sys", "ye_sys32", "ye_watch", "ye_sock", "ye_rate", "ye_seen", "ye_scratch", "ye_dnsbuf", "ye_snapbuf",
+    static const char *const frozen[] = { "ye_sys", "ye_sys32", "ye_watch", "ye_sock", "ye_rate", "ye_seen", "ye_scratch", "ye_dnsbuf", "ye_callbuf", "ye_snapbuf",
                                           "ye_entered", "ye_entered_c", "ye_made", "ye_did" };
     for (size_t i = 0; i < sizeof(frozen) / sizeof(frozen[0]); i++)
         freeze(obj, frozen[i]);
@@ -2387,7 +2720,7 @@ int main(int argc, char **argv)
      * for this purpose; the length is rounded up to whole pages. Reading memory needs no system
      * call and no privilege, so the numbers stay readable after the capabilities are gone. */
     long page = sysconf(_SC_PAGESIZE);
-    size_t stats_len = ((YE_ST_MAX * sizeof(__u64)) + (size_t)page - 1) & ~((size_t)page - 1);
+    size_t stats_len = (((size_t)ncpus * YE_ST_STRIDE * sizeof(__u64)) + (size_t)page - 1) & ~((size_t)page - 1);
     stats = mmap(NULL, stats_len, PROT_READ, MAP_SHARED, bpf_object__find_map_fd_by_name(obj, "ye_stats"), 0);
     if (stats == MAP_FAILED) {
         int e = errno;
@@ -2557,10 +2890,10 @@ int main(int argc, char **argv)
     char hello[4096], lock[128];
     int hl = snprintf(hello, sizeof(hello),
                       "{\"kern\":\"" YE_KERN_VERSION "\",\"abi\":%d,\"release\":\"%s\",\"machine\":\"%s\",\"rung\":\"tracepoint\","
-                      "\"variant\":\"%s\",\"udp_hook\":\"%s\",\"audit\":\"%s\",\"preempt_guard\":%s,\"kinds\":%llu,\"seen_s\":%u,\"watch\":%d,\"modules\":%d,\"active\":\"%s\",\"programs\":[%s],\"skipped\":{%s},\"missing\":{%s},\"snapshot\":\"%s\",\"ring_bytes\":%u,\"wake_bytes\":%u,"
+                      "\"variant\":\"%s\",\"udp_hook\":\"%s\",\"audit\":\"%s\",\"preempt_guard\":%s,\"kinds\":%llu,\"seen_s\":%u,\"watch\":%d,\"named_calls\":%d,\"modules\":%d,\"active\":\"%s\",\"programs\":[%s],\"skipped\":{%s},\"missing\":{%s},\"snapshot\":\"%s\",\"ring_bytes\":%u,\"wake_bytes\":%u,"
                       "\"rate\":%u,\"burst\":%u,\"file_limit\":%u,\"verify_entry\":%s,\"uid\":%u,\"lockdown\":\"%s\"}",
                       YE_ABI_VERSION, rel, mach, compat_sys ? "older" : "current", udp_kprobe ? "kprobe" : "fentry", audit_from_program ? "program" : audit_fd >= 0 ? "messages" : "none", cfg.flags & YE_CFG_NOPREEMPT ? "true" : "false",
-                      (unsigned long long)cfg.kinds, cfg.seen_s, nwatch, mods, act, names, skipped, missing,
+                      (unsigned long long)cfg.kinds, cfg.seen_s, nwatch, named, mods, act, names, skipped, missing,
                       snap_mode, ring_bytes, wake_bytes, rate, burst, cfg.file_limit,
                       verify_entry ? "true" : "false", (unsigned)geteuid(), read_lockdown(lock, sizeof(lock)));
     if (hl < 0 || (size_t)hl >= sizeof(hello))
@@ -2594,7 +2927,7 @@ int main(int argc, char **argv)
          * is what makes a read() return after 64 tasks and not after all of them. The ring is
          * emptied in between: a host with thousands of processes would otherwise overflow it. */
         while ((got = read(snap_fd, tmp, sizeof(tmp))) > 0 || (got < 0 && errno == EINTR && !stop)) {
-            ring_buffer__consume(rb);
+            drain_now(rb);
             flush_out();
         }
         if (got < 0) {
@@ -2603,7 +2936,7 @@ int main(int argc, char **argv)
         }
         close(snap_fd);
         bpf_link__destroy(snap_link);
-        ring_buffer__consume(rb);
+        drain_now(rb);
     }
     /* Sent in every case, also when there was no snapshot to run. */
     out_frame(YE_FR_SNAPDONE, snap_cut, strlen(snap_cut));
@@ -2618,15 +2951,18 @@ int main(int argc, char **argv)
     if (audit_fd >= 0)
         epoll_ctl(efd, EPOLL_CTL_ADD, audit_fd, &aev);
     __u64 last_stats = now_ms();
+    int more = 0;                    /* the last round left something: do not wait */
+    seal();
     /* The loop ends on a signal (stop), or when epoll or the ring report an error. The shutdown
      * below is the same in both cases. A daemon that went away is noticed in flush_out(). */
     while (!stop) {
         struct epoll_event ev;
-        int n = epoll_wait(efd, &ev, 1, (int)poll_ms);
+        int n = epoll_wait(efd, &ev, 1, more ? 0 : (int)poll_ms);
         if (n < 0 && errno != EINTR)
             break;
         note_backlog(rb);
-        if (ring_buffer__consume(rb) < 0)
+        more = drain(rb);
+        if (more < 0)
             break;
         /* After the ring, so that the process a message is about is known to the daemon first. */
         if (audit_fd >= 0)
@@ -2643,7 +2979,7 @@ int main(int argc, char **argv)
      * was handed over. */
     for (int i = 0; i < nlinks; i++)
         bpf_link__destroy(links[i]);
-    while (ring_buffer__consume(rb) > 0)
+    while (drain(rb) > 0)
         ;
     emit_stats(rb, &pr);
     flush_out();

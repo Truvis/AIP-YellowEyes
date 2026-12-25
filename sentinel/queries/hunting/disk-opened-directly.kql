@@ -1,0 +1,26 @@
+// Programs that opened a disk for writing, past the file system on it: that is how wipers work, and how a
+// boot sector is changed. One row per program and host, those with the most disks first.
+// ATT&CK: T1561.001, T1561.002
+// Sources: https://www.sentinelone.com/labs/acidpour-new-embedded-wiper-variant-of-acidrain-appears-in-ukraine/
+//   (a wiper that goes through the devices of /dev, dm-N among them),
+//   https://attack.mitre.org/detectionstrategies/DET0137 (dd, shred and others on /dev/sda)
+// Needs: the balanced profile.
+// Misses: files that are overwritten one by one (rm, shred FILE), whatever a program of the list below is
+//   told to do (mkfs over a disk with data is on it), /dev/ubi* (a device number that changes), io_uring.
+// Expect: installers of systems, imaging and backup agents, virtual machines on raw disks.
+let lookback = 1d;
+// The programs that make and look after file systems, partitions and volumes, by their whole path.
+let tools = @"^(/usr)?/s?bin/(mkfs(\.\w+)?|mke2fs|mkswap|fsck(\.\w+)?|e2fsck|tune2fs|resize2fs|xfs_\w+|btrfs|fdisk|sfdisk|cfdisk|gdisk|sgdisk|parted|partprobe|growpart|lvm|lvmetad|dmsetup|mdadm|mdmon|multipathd|cryptsetup|blkdiscard|blockdev|hdparm|smartctl|smartd|swapon|swapoff|losetup|grub-install|grub2-install|grub-bios-setup|grub2-bios-setup)$|^(/usr)?/lib/(systemd|udisks2)/|^/usr/libexec/(udisks2|lvm2)/";
+LinuxDeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "RawDeviceOpened"
+| extend d = parse_json(AdditionalFields)
+| extend Device = tostring(d.Device)
+// By the number, whatever name the device was opened by: 21 is /dev/sg*, 90 is /dev/mtd*.
+| where tostring(d.FileType) == "block_device" or Device matches regex @"^(21|90):"
+| where tostring(d.OpenFlags) has_any ("O_WRONLY", "O_RDWR")
+| where not(InitiatingProcessFolderPath matches regex tools)
+| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), DiskCount = dcount(Device), Disks = make_set(strcat(FolderPath, " (", Device, ")"), 20),
+            CommandLines = make_set(InitiatingProcessCommandLine, 5), LoginUid = max(LoginUid)
+          by DeviceName, InitiatingProcessFolderPath, InitiatingProcessAccountName, InitiatingProcessParentFileName, ContainerId
+| order by DiskCount desc, LastSeen desc

@@ -27,13 +27,25 @@ else echo 'yelabusr:Yelab-12345-x' | chpasswd && did passwd; fi
 usermod -aG yelabgrp yelabusr && did addgroup
 sudo -u nobody /bin/true yelab-sudo && did sudo
 su -s /bin/sh yelabusr -c '/bin/true yelab-su' && did su
-systemd-run --wait --unit=yelab-unit /bin/true yelab-unit-arg || systemd-run --unit=yelab-unit /bin/true yelab-unit-arg; did unit
+systemd-run --wait --unit=yelab-unit /bin/true yelab-unit-arg || systemd-run --unit=yelab-unit /bin/true yelab-unit-arg; did unit; did service
 mkdir -p /mnt/yelab && mount -t tmpfs yelab /mnt/yelab && did mount && umount /mnt/yelab
 if modprobe -n dummy; then modprobe dummy && did module; rmmod dummy; fi
 if have unshare; then unshare -m /bin/true yelab-ns && did namespace; fi
 userdel -r yelabusr && did userdel
 groupdel yelabgrp && did groupdel
 rm -f /etc/yelab-append
+runuser -u nobody -- cat /etc/shadow; have runuser && did denied
+mkdir $T/yelab-dir && did mkdir
+touch -d 2001-02-03 $T/yelab-suid && did touch
+sleep 300 & for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(cat /proc/$!/comm)" = sleep ] && break; sleep 0.2; done      # until then it is another bash
+kill -KILL $! && did signal
+if have getenforce && [ "$(getenforce)" = Enforcing ]; then setenforce 0 && did selinux; setenforce 1; fi
+# What the kernel itself reports, and only while its auditing is on.
+if have auditctl && auditctl -s | grep -qE 'enabled[ =]1'; then
+  auditctl -a always,exit -F arch=b64 -S acct -k yelab-rule && did auditrule && auditctl -d always,exit -F arch=b64 -S acct -k yelab-rule
+  ip link set dev lo promisc on && did promisc; ip link set dev lo promisc off
+  if have nft; then nft add table inet yelab_fw && did firewall && nft delete table inet yelab_fw; fi
+fi
 sleep 2
 }
 # The script comes in on stdin: it is read to the end before the first program starts.

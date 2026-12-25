@@ -72,6 +72,8 @@ func fakeProc(t *testing.T) procView {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(root, "100", "comm"), []byte("sshd\n"), 0o644)
+	// Named to mislead, and started 5 seconds after the kernel.
+	os.WriteFile(filepath.Join(root, "100", "stat"), []byte("100 (ss) S 1 (d) S 1 100 100 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 500 12345 1 184"), 0o644)
 	os.WriteFile(filepath.Join(root, "100", "cmdline"), []byte("sshd\x00-D\x00"), 0o644)
 	return procView{root: root}
 }
@@ -102,21 +104,27 @@ func TestProcViewAndCache(t *testing.T) {
 		t.Errorf("no view, and the placeholder got the name %q: that is this test's own name, read from /proc", p.FileName)
 	}
 	c.proc = on
-	if p := c.unknown(100, 2, "root"); p.FileName != "sshd" {
-		t.Errorf("with a view the placeholder is named %q, want sshd", p.FileName)
+	if p := c.unknown(100, 5_004_000_000, "root"); p.FileName != "ss) S 1 (d" || !p.odd {
+		t.Errorf("with a view the placeholder is named %q, marked %v", p.FileName, p.odd)
+	}
+	if p := c.unknown(100, 7e9, "root"); p.FileName != "" {
+		t.Errorf("the placeholder got the name of another process with its number: %q", p.FileName)
 	}
 
 	// The sweep for lost exits: without a view it must not drop the living.
 	c = newCache(0)
-	c.put(&Proc{Pid: 999, Start: 5})
+	c.put(&Proc{Pid: uint32(os.Getpid()), Start: 5}) // not in the view, and in the /proc of this test
 	c.put(&Proc{Pid: 100, Start: 6})
 	now := uint64(100e9)
 	if n := c.sweep(now); n != 0 || c.size() != 2 {
 		t.Errorf("no view: the sweep dropped %d, %d left; want 0 and 2", n, c.size())
 	}
 	c.proc = on
-	if n := c.sweep(now); n != 1 || c.size() != 1 || c.get(100, 6) == nil {
-		t.Errorf("with a view: the sweep dropped %d, %d left; want the one that is gone", n, c.size())
+	if n := c.sweep(now); n != 1 || c.size() != 2 {
+		t.Errorf("with a view: the sweep found %d gone, %d left; want one, and both still there: its last events may be on their way", n, c.size())
+	}
+	if c.reap(now + graveNs + 1); c.size() != 1 || c.get(100, 6) == nil {
+		t.Errorf("%d left; want the one that is not gone", c.size())
 	}
 }
 

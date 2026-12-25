@@ -5,19 +5,40 @@
 // the window, the ids seen are counted with 2 minutes of slack on both sides (ReportId order
 // and TimeGenerated order can differ by the reader's delay), and the difference is what is
 // missing. The newest 15 minutes are left out: events still on their way would look lost.
+// Every session starts with ReportId 1. Where it began inside the window (a heartbeat says how long
+// the sensor has been running), counting starts there, so a lost beginning shows as well.
 // Not covered: events lost at the very end of a session leave no hole. sensor-silence.kql
 // covers a sensor that stops reporting.
+// Not for a transport that is given some event types only ("events" of an output in the sensor's
+// configuration): what it does not get are holes on purpose. The heartbeat counts them as
+// WithheldByOutput.
 let start = ago(1d);
 let end = ago(15m);
 let slack = 2m;
+// The longest time in "repeats" of the sensors' configuration (default: 10m). An event that counts
+// repeats has a new id and the time of the last repeat, so it can be this much older than the ids
+// next to it. Such events do not decide where a session begins or ends, and the scan reaches back
+// far enough to find them. Raise this if a configuration has a longer one.
+let repeats = 1h;
+// elsewhere: sessions with a heartbeat from before the scan, or from the future. How long a sensor has
+// been running is counted on a clock that stands still while the host is suspended, and the time of
+// an event is wrong until a host has set its clock. Such a session seems to begin inside the window
+// when it did not, and its first ids lie outside of what is read here.
+let elsewhere = LinuxSensorEvents_CL
+    | where TimeGenerated between ((start - 7d) .. (start - slack - repeats)) or TimeGenerated > now() + slack
+    | where ActionType == "SensorHeartbeat"
+    | distinct SensorBootId;
 // sessions: the lowest and the highest id of every sensor session that shows in the window.
 let sessions = LinuxSensorEvents_CL
     | where TimeGenerated between (start .. end)
-    | summarize FirstId = min(ReportId), LastId = max(ReportId) by DeviceName, SensorBootId;
+    | where not(AdditionalFields has "RepeatCount")
+    | extend Started = iff(ActionType == "SensorHeartbeat", TimeGenerated - tolong(parse_json(AdditionalFields).UptimeSec) * 1s, datetime(null))
+    | summarize FirstId = min(ReportId), LastId = max(ReportId), Started = min(Started) by DeviceName, SensorBootId
+    | extend FirstId = iff(Started > start + slack and SensorBootId !in (elsewhere), 1, FirstId);
 // How often each id was seen (Copies), in the window widened by the slack; then only the ids
 // inside the range of their session.
 LinuxSensorEvents_CL
-| where TimeGenerated between ((start - slack) .. (end + slack))
+| where TimeGenerated between ((start - slack - repeats) .. (end + slack))
 | summarize Copies = count() by DeviceName, SensorBootId, ReportId
 | lookup kind=inner sessions on DeviceName, SensorBootId
 | where ReportId between (FirstId .. LastId)

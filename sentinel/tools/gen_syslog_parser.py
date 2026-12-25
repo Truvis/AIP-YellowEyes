@@ -4,8 +4,8 @@
 The sensor can send every event as a syslog message whose text is the same JSON object it
 writes to the files (--syslog). Collected by the Azure Monitor Agent, those messages land
 in the Syslog table with the JSON in SyslogMessage. This function turns them back into rows
-with exactly the columns and types of LinuxSensorEvents_CL, so every query in the kit runs
-on either transport. It is generated so that it cannot drift from the table.
+with exactly the columns and types of LinuxSensorEvents_CL and the time of the collector as
+one more, so every query in the kit runs on either transport. It is generated so that it cannot drift from the table.
 
   python3 -I sentinel/tools/gen_syslog_parser.py            write the function
   python3 -I sentinel/tools/gen_syslog_parser.py --check    exit 1 if the file is out of date
@@ -26,11 +26,13 @@ CONVERT = {"string": "tostring", "long": "tolong", "int": "toint", "boolean": "t
 HEADER = """\
 // params: lookback:timespan = 1d
 // The sensor's events when they arrive through syslog (--syslog) and the Syslog table: the same
-// columns and types as LinuxSensorEvents_CL. Generated from table.json by tools/gen_syslog_parser.py.
-// TimeGenerated is the sensor's event time, taken from the JSON. The Syslog table's own
-// TimeGenerated is when the collector handled the message, and only that column can limit the
+// columns and types as LinuxSensorEvents_CL, and CollectorTime. Generated from table.json by
+// tools/gen_syslog_parser.py.
+// TimeGenerated is the sensor's event time, taken from the JSON. CollectorTime is the Syslog
+// table's own TimeGenerated: when the collector handled the message. Only that can limit the
 // scan, so lookback filters on it with 15 minutes of slack. Filter again on the event time
-// if the exact window matters.
+// if the exact window matters. The queries that go by the time of arrival (sensor-silence,
+// sensor-integrity) need CollectorTime in the place of ingestion_time().
 // The sensor writes \\u003b for every semicolon, because Log Analytics removes semicolons from
 // syslog messages; parse_json restores them.
 Syslog
@@ -55,6 +57,7 @@ def build() -> str:
             parts.append('FilePath = ""')  # set by the agent for file collection only
         else:
             parts.append(f"{name} = {CONVERT[typ]}(j.{name})")
+    parts.append("CollectorTime = TimeGenerated")  # in one project every expression sees the columns that came in, not the new ones
     lines, line = [], "| project "
     for i, p in enumerate(parts):
         piece = p + ("," if i < len(parts) - 1 else "")

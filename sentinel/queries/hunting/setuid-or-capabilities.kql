@@ -1,0 +1,28 @@
+// Files that were made setuid or given capabilities, and by whom: whoever starts such a file has the
+// rights of its owner, or the capabilities, from then on.
+// ATT&CK: T1548.001
+// Source: https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1548.001/T1548.001.md
+// Misses: packages (the installers below are left out); a file that was setuid before and is only moved,
+//   or comes with a mounted file system; setgid alone (it is routine on directories, and the event does
+//   not say what a directory is). The owner is not in the event: setuid matters most when it is root.
+// Expect: software installed by hand (make install, tar as root), image builds, yum and dnf up to version
+//   4 (they install from inside Python), sandboxes of browsers and container tools (newuidmap).
+let lookback = 1d;
+let installers = dynamic(["/usr/bin/dpkg", "/usr/bin/rpm", "/usr/bin/dnf5", "/usr/bin/microdnf", "/usr/bin/rpm-ostree", "/usr/bin/pacman", "/sbin/apk",
+    "/usr/bin/dockerd", "/usr/bin/containerd", "/usr/lib/snapd/snapd"]);
+LinuxDeviceFileEvents
+| where Timestamp > ago(lookback)
+// FileCreated as well: open and mkdir take a mode, so a file can be setuid from its first moment.
+| where ActionType in ("FileModeChanged", "FileCreated", "FileCapabilitiesChanged")
+| where InitiatingProcessFolderPath !in (installers)
+| extend d = parse_json(AdditionalFields)
+| extend Given = case(
+    ActionType == "FileCapabilitiesChanged" and isnotempty(tostring(d.Permitted)), strcat("capabilities ", tostring(d.Permitted)),
+    ActionType == "FileCapabilitiesChanged" and isnotempty(tostring(d.Inheritable)), strcat("inheritable capabilities ", tostring(d.Inheritable)),
+    ActionType != "FileCapabilitiesChanged" and FileMode matches regex @"^[4-7][0-7][0-7][0-7]$", strcat("setuid, mode ", FileMode),
+    "")
+| where Given != ""
+// LoginUid is the account that logged in, also behind sudo.
+| project Timestamp, DeviceName, FolderPath, Given, InitiatingProcessAccountName, LoginUid, InitiatingProcessFolderPath, InitiatingProcessCommandLine,
+          InitiatingProcessParentFileName, ContainerId, InUserNamespace = tobool(d.UserNamespace) == true
+| order by Timestamp desc

@@ -16,16 +16,19 @@
 // LastReason is taken from the heartbeat with the newest sensor timestamp, so after a clock
 // change it can be an older one; silence itself does not depend on the host clock.
 // Raise the threshold if --heartbeat is longer than 1m or ingestion delay is high.
+// A host is its DeviceId and its name: two hosts that are both called localhost are two rows.
+// Not covered: a host that has been silent for more than the 7 days, and one that never reported.
+// sensor-missing.kql finds both, from the heartbeats of the Azure Monitor Agent.
 LinuxSensorEvents_CL
 | where TimeGenerated > ago(7d)
 | where ActionType == "SensorHeartbeat"
 // Arrived is when the workspace received the row. Per device: the latest arrival, and the
 // heartbeat with the newest sensor time for the details.
 | extend Arrived = ingestion_time()
-| summarize LastArrived = max(Arrived), arg_max(TimeGenerated, SensorVersion, SensorBootId, AdditionalFields) by DeviceName
+| summarize LastArrived = max(Arrived), arg_max(TimeGenerated, SensorVersion, SensorBootId, AdditionalFields) by DeviceId, DeviceName
 | where LastArrived < ago(15m)
 | extend h = parse_json(AdditionalFields)
 | extend LastReason = tostring(h.Reason)
 | project DeviceName, LastArrived, SilentFor = now() - LastArrived, LastHeartbeat = TimeGenerated, LastReason,
-          KernExitCode = toint(h.KernExitCode), KernError = tostring(h.KernError), SensorVersion, SensorBootId
+          KernExitCode = toint(h.KernExitCode), KernError = tostring(h.KernError), SensorVersion, DeviceId, SensorBootId
 | order by LastArrived asc

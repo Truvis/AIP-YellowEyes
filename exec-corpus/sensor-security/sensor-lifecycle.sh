@@ -81,7 +81,11 @@ for i in $(seq 1 "$ROUNDS"); do
   K=$(pgrep -P "$SPID" | head -n1)
   case $way in
     term) kill -TERM "$SPID" ;;
-    int)  kill -INT "$SPID" ;;
+    int)  # A shell starts its background jobs with this signal ignored; it means nothing to the sensor before it asks for it.
+          for _ in $(seq 1 1000); do
+            ign=$(awk '/^SigIgn/ {print $2}' "/proc/$SPID/status" 2>/dev/null); (( 16#${ign:-0} & 2 )) || break; sleep 0.002
+          done
+          kill -INT "$SPID" ;;
     hup)  kill -HUP "$SPID" ;;
     kill-daemon) kill -KILL "$SPID" ;;
     term-kern) if [[ -n $K ]]; then kill -TERM "$K"; else kill -TERM "$SPID"; fi ;;

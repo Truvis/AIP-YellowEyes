@@ -3,6 +3,7 @@
 // Sentinel through files and, in the format of Elastic, to a second system over syslog.
 {
   "profile": "balanced",
+  "detail": "full",                  // the raw details of verbose, with the events of balanced
   "modules": ["process", "file", "network", "kernel", "logon"],
 
   "events": {
@@ -10,6 +11,8 @@
     "FileOwnerChanged": true,        // not in the profile
     "ListeningConnectionCreated.Udp": false,
   },
+
+  "syscalls": ["default", "!syslog", "setpriority"],
 
   "filters": [
     // A rule that keeps has to come before the one it makes an exception to.
@@ -21,6 +24,9 @@
     { "name": "session files of PHP", "action": "drop", "events": ["FileCreated", "FileModified", "FileDeleted"],
       "when": { "FolderPath": "/var/lib/php/sessions/sess_*" }, "unless": { "InitiatingProcessFileName": ["sh", "bash", "dash"] } },
     { "name": "io_uring of the database", "action": "drop", "events": "IoUringCreated", "when": { "UnitName": "mariadb.service" } },
+    // Rules that tag take nothing away: what fits carries the word in AdditionalFields.Tags.
+    { "name": "accounts", "action": "tag", "tag": "identity", "when": { "FolderPath": ["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/sudoers", "/etc/sudoers.d/*"] } },
+    { "name": "accounts, by their tools", "action": "tag", "tag": "identity", "events": "ProcessCreated", "when": { "FileName": ["useradd", "usermod", "visudo"] } },
     { "name": "links to nowhere", "action": "drop", "events": "FileCreated", "when": { "AdditionalFields.SymlinkTarget": "/dev/null" } },
   ],
   "profile_filters": true,
@@ -35,10 +41,11 @@
   "watch": {
     "read": ["default", "/etc/ssl/private/*", "/srv/app/config/secrets.yml", "!*/.ssh/id_deploy"],
     "write": ["default", "/proc/sys/net/ipv4/conf/all/route_localnet"],
+    "sockets": ["default", "/run/app/admin.sock"],
   },
 
   "output": {
-    "files": { "drop": ["ProcessComm", "ProcessTty"] },
+    "files": { "drop": ["ProcessComm", "ProcessTty", "AdditionalFields.FileDevice"] },
     "syslog": {
       "format": "ecs",
       "events": ["ProcessCreated", "ConnectionSuccess", "LogonSuccess", "LogonFailed", "SensitiveFileRead"],
@@ -47,5 +54,5 @@
     "stdout": { "columns": ["ActionType", "FileName", "FolderPath", "InitiatingProcessFileName"], "rename": { "DeviceName": "host" }, "additional_fields": "object" },
   },
 
-  "options": { "keep-hours": 48, "rate": 1000, "burst": 4000 },
+  "options": { "keep-hours": 48, "max-mb": 8192, "rate": 1000, "burst": 4000 },
 }

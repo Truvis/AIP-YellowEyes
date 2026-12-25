@@ -81,9 +81,11 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 	if d := s.cnt.decodeErr - s.prevCnt.decodeErr; d > 0 {
 		s.dropped("decode", d, "", now)
 	}
-	if lost := s.outputLost(); lost > s.prevLost {
+	// An output that is down loses the report about its losses as well. So the first one is written at once
+	// and after that one a minute, with everything since the last.
+	if lost := s.outputLost(); lost > s.prevLost && !recent(now, s.lastLost, time.Minute) {
 		d := lost - s.prevLost
-		s.prevLost = lost
+		s.prevLost, s.lastLost = lost, now
 		s.dropped("output", d, "", now)
 		// Also say it where an operator looks first (the journal), but not once per second.
 		if now.Sub(s.lastOutLog) >= time.Minute {
@@ -100,6 +102,9 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 	}
 	copy(s.prev, st)
 	s.prevCnt = s.cnt
+	if s.live {
+		s.clock.sync() // a step of the wall clock shows within a second
+	}
 	s.logonTick(now, false)
 	s.writeRepeats(now, false)
 
@@ -117,6 +122,12 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 		s.heartbeat("interval", now)
 		s.startCanary()
 	}
+}
+
+// recent reports whether t is less than d ago. A time that lies ahead is not: the clock was set back.
+func recent(now, t time.Time, d time.Duration) bool {
+	age := now.Sub(t)
+	return age > -2*time.Second && age < d
 }
 
 // The heartbeat is decided when ye-kern's statistics frame arrives, about once a second. A
@@ -178,7 +189,7 @@ func (s *Sensor) dropped(reason string, count int64, byKind string, now time.Tim
 	if byKind != "" {
 		a.Raw("ByKind", byKind)
 	}
-	e.S("AdditionalFields", a.String())
+	e.AF(&a)
 	s.emit(e, now)
 }
 
@@ -188,7 +199,9 @@ func (s *Sensor) dropped(reason string, count int64, byKind string, now time.Tim
 // this one event type whether a host is covered: which modules run, which event types cannot
 // arrive, whether anything was lost, and whether the self-check still passes.
 func (s *Sensor) heartbeat(reason string, now time.Time) {
-	s.clock.sync()
+	if s.live {
+		s.clock.sync()
+	}
 	s.lastBeat = now
 	// The totals over all record kinds, from the last statistics frame.
 	var sub, drop, rate uint64
@@ -211,6 +224,11 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	if s.sw != nil {
 		a.S("Profile", s.sw.profile)
 		a.S("ActionsOff", s.sw.off(s.modules)) // switched off on purpose, by the profile or the configuration
+		if s.raw {
+			a.S("Detail", "full")
+		} else {
+			a.S("Detail", "basic")
+		}
 	}
 	a.S("Config", s.config)     // where the settings come from: builtin, missing (the file given is not there), or the start of the file's SHA-256
 	a.S("Snapshot", s.snapshot) // how processes older than the sensor were learned: full, lite (command lines from /proc), none (not asked for), unavailable (asked for, cannot run here)
@@ -228,11 +246,14 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	}
 	a.I("Written", s.cnt.written)
 	if len(s.written) > 0 {
-		a.Raw("WrittenByAction", countsJSON(s.written))
+		a.Raw("WrittenByAction", countsJSON(s.writtenBy()))
 	}
 	if n := s.filt.dropped(); n > 0 {
 		a.I("Filtered", n)
-		a.Raw("FilteredByRule", s.filt.json())
+		a.Raw("FilteredByRule", s.filt.json(false))
+	}
+	if v := s.filt.json(true); v != "" {
+		a.Raw("TaggedByRule", v)
 	}
 	if s.reps != nil {
 		a.I("RepeatsCounted", s.reps.total)
@@ -256,6 +277,11 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	a.I("Unaccounted", int64(s.prevUnacct))
 	a.I("DecodeErrors", s.cnt.decodeErr)
 	a.I("OutputErrors", s.outputLost())
+	for _, k := range s.sinks {
+		if fs, ok := k.(*fileSink); ok && fs.early > 0 {
+			a.I("FilesRemovedEarly", fs.early) // to stay within --max-mb or --min-free-mb: a slow reader has missed them
+		}
+	}
 	a.I("UnknownActors", s.cnt.unknownActor)
 	if s.prev != nil {
 		a.I("NoOwner", int64(s.prev[YE_ST_NOOWNER]))
@@ -297,7 +323,7 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	if s.hello != "" {
 		a.Raw("Kern", s.hello)
 	}
-	e.S("AdditionalFields", a.String())
+	e.AF(&a)
 	s.emit(e, now)
 	lg.Debugf("heartbeat (%s): written %d, kernel submitted %d, dropped %d, rate limited %d, unaccounted %d, cache %d, ring high water %d, self-check %s",
 		reason, s.cnt.written, sub, drop, rate, s.prevUnacct, s.cache.size(), s.ringHigh, s.canary.state(now))

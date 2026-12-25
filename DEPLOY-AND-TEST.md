@@ -1,16 +1,16 @@
 # Deploy and Test: Yelloweye for Microsoft Sentinel
 
-TachTech Detection Engineering · Runbook · 23 November 2026, last changed 24 December 2026 (kit v11)
+TachTech Detection Engineering · Runbook · 23 November 2026, last changed 25 December 2026 (kit v12)
 
 **What this deploys.** The Sentinel side of the Linux telemetry design: a custom table (`LinuxSensorEvents_CL`), a data collection rule that has Azure Monitor Agent (AMA) read the sensor's JSON Lines from `/var/log/yelloweye/`, six Defender-shaped workspace functions and a parser for the syslog transport. It also covers testing collection on lab hosts with the exec corpus, building and testing the kit's reference sensor (phase 2b), and the canary for the sensor itself once yelloweye writes the Defender profile.
 
-**What was proven before handover (sandbox, 2026-11-23; the sensor 2026-12-24).**
+**What was proven before handover (sandbox, 2026-11-23; the sensor 2026-12-25).**
 - The corpus harness restores host state byte for byte in seven modes, including SIGINT and SIGTERM while snoopy was live in `/etc/ld.so.preload`: 37 of 37 checks passed (`exec-corpus/dev/selftest.sh`). Kit v3 also attacks its own tooling as an unprivileged user (pre-planted work directory, symlinks, writable ancestors, noexec mounts, hostile path text, foreign output directories, tampered prebuilt binaries): 29 of 29 refused (`exec-corpus/dev/security-selftest.sh`).
 - The rendered REST bodies validate against Microsoft's published API specs: DCR 2023-03-11, Tables and SavedSearches 2025-02-01.
 - All KQL parses and type-checks with Microsoft's Kusto.Language analyzer against the table schema. Generated events pass the event contract.
 - Each checker caught every one of its deliberately broken inputs: 30 of 30 checks passed (`sentinel/tools/selftest_kit.py`), including the redaction transform's corpus, a function allowlist for DCR transforms and the health queries run as models over synthetic events.
 - A stand-in eBPF process sensor wrote contract-valid events that scored 30 of 30 on the corpus.
-- The reference sensor in `sensor/` (ref-0.7.0, loader 0.5.0) passed its telemetry acceptance test, the diagnostics, loss, outage, health-query, hardening and lifecycle tests, ran on 35 distribution kernels from 3.10 to 7.3 in an emulator, and was installed with the one-line installer on the cloud images of 23 distribution releases there. The numbers are in `README.md`, "Testing and evidence", and in `exec-corpus/results/v11/`; what was found and fixed is in `REVIEW-V11.md`. Cost, threat model and query design: `REVIEW-V4.md`.
+- The reference sensor in `sensor/` (ref-0.8.0, loader 0.6.0) passed its telemetry acceptance test, the diagnostics, loss, outage, health-query, hardening and lifecycle tests, ran on 35 distribution kernels from 3.10 to 7.3 in an emulator, and was installed with the one-line installer on the cloud images of 23 distribution releases there. The numbers are in `README.md`, "Testing and evidence", and in `exec-corpus/results/v12/`; what was found and fixed is in `REVIEW-V12.md`. Cost, threat model and query design: `REVIEW-V4.md`.
 - Kit v8 added comments to every source file and changed no code. Its binaries differ from v7's in line numbers only, and the tests above passed again on them (`REVIEW-V8.md`, sections 2 and 3). Reading the code turned up 17 findings, which kit v10 fixed.
 - Kit v9 gave the kit its name, Yelloweye, and changed nothing else: one table renamed every identifier, file, path and message, and the tests above passed again on the renamed build (`REVIEW-V9.md`). A host that ran an earlier sensor and a workspace deployed from an earlier kit each need a step by hand (`REVIEW-V9.md`, section 4).
 - Earlier security and performance findings: `SECURITY-AND-PERFORMANCE.md` (kit v3).
@@ -54,7 +54,7 @@ npm --prefix tools/kqlcheck install
 py -3 tools\selftest_kit.py
 ```
 
-**Pass:** `30 passed, 0 failed`. Without Node.js it prints `SKIP kqlcheck.js` and reports 29 checks. `redaction.py --test` needs `pip install google-re2` to test under RE2 (it falls back to Python `re`).
+**Pass:** `33 passed, 0 failed`. Without Node.js it prints `SKIP  kqlcheck.js` and reports 29 checks. `redaction.py --test` needs `pip install google-re2` to test under RE2 (it falls back to Python `re`).
 
 ---
 
@@ -90,7 +90,7 @@ uname -r; ls -l /sys/kernel/btf/vmlinux; cat /sys/kernel/security/lsm; cat /sys/
 **Pass, per host:**
 - `/var/lib/exec-corpus/out/results.md` shows eBPF `sched_process_exec` equal to the "run" count (30 unless rows say `not run`). auditd shows the same, if auditd runs there.
 - `uring-check.sh` shows the syscall-entry hook MISSED for both io_uring rows, while the TCP-stack tracepoint and fanotify show `seen`. fanotify file names need kernel 5.9 or later.
-- Record per kernel (`exec-corpus/results/v11/kernel-lab.md` has the answers for 35 distribution kernels): BTF present (CO-RE works without BTFHub), `bpf` in the LSM list (BPF LSM hooks usable), lockdown mode. This decides the file module's hook path in section 5.2 of the research doc.
+- Record per kernel (`exec-corpus/results/v12/kernel-lab.md` has the answers for 35 distribution kernels): BTF present (CO-RE works without BTFHub), `bpf` in the LSM list (BPF LSM hooks usable), lockdown mode. This decides the file module's hook path in section 5.2 of the research doc.
 
 **If eBPF shows `n/a`:** read `/var/lib/exec-corpus/out/bpftrace.err`. Kernel too old, no BTF, or lockdown in confidentiality mode means this host class gets the sensor's own fallback (`--fallback`: processes, credentials, logons) or needs auditd as a provider.
 
@@ -254,7 +254,7 @@ sudo -u azuremonitoragent sh -c 'head -c 200 /var/log/yelloweye/events-*.json'  
 
 The glob is quoted inside `sh -c` on purpose. The directory is 0750, so your own shell can't list it and would pass the `*` through unexpanded. AMA's account can list it.
 
-The generator prints how many events it appended: 17 per host per round, so 102 for this command. Each event carries `SensorVersion = "synthetic-1"` and only documentation IP ranges. `--gap` skips 3 ReportIds per host per round on purpose, to exercise the gap query.
+The generator prints how many events it appended: 24 per host per round, so 144 for this command. Each event carries `SensorVersion = "synthetic-1"` and only documentation IP ranges. `--gap` skips 3 ReportIds per host per round on purpose, to exercise the gap query.
 
 ### 3.6 Verify in Sentinel (Logs blade)
 
@@ -287,7 +287,7 @@ The sensor can also send every event as a syslog message carrying the same JSON 
 
 1. Sensor: add `--syslog` with a target to its command line (in the unit: `ExecStart=`). Messages go out as facility `local0`, level info, tag `yelloweye`, in the traditional format (RFC 3164) that rsyslog and syslog-ng read as installed. Three targets, best first for volume: a socket rsyslog reads itself (`unixgram:/run/yelloweye-syslog.sock`, one `imuxsock` input line in rsyslog), `tcp:127.0.0.1:PORT` to a local listener (the unit's network sandbox must be opened for localhost), or `unixgram:/dev/log`, which on a systemd host is journald (fine for a quiet host on Debian and Ubuntu; on RHEL use one of the first two). `sensor/TROUBLESHOOTING.md`, section 6, has each set-up. `/dev/log` is reachable inside the unit's sandbox. [VERIFIED: sandbox, `exec-corpus/results/v7/sensor-systemd.md`, the syslog rows]
 2. DCR: add a Linux Syslog data source for facility `local0` with minimum level Info to a rule associated with the host. Facility and level are chosen per data source. [VERIFIED: [syslog collection with AMA](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/data-collection-syslog)] The kit's DCR template covers the file transport only.
-3. Query: `LinuxSensorEventsSyslog(1d)` returns the same 50 columns and types as `LinuxSensorEvents_CL`. In any query of the kit, replace `LinuxSensorEvents_CL | where TimeGenerated > ago(1d)` with `LinuxSensorEventsSyslog(1d)`. For `sensor-silence.kql` and `sensor-integrity.kql`, which decide on arrival time, use the Syslog table's own `TimeGenerated` as the arrival time. [INFERENCE: that column is set by the collector, per the same page]
+3. Query: `LinuxSensorEventsSyslog(1d)` returns the same 50 columns and types as `LinuxSensorEvents_CL`, and `CollectorTime`. In any query of the kit, replace `LinuxSensorEvents_CL | where TimeGenerated > ago(1d)` with `LinuxSensorEventsSyslog(1d)`. For `sensor-silence.kql` and `sensor-integrity.kql`, which decide on arrival time, also replace `ingestion_time()` with `CollectorTime`: the Syslog table's own `TimeGenerated`. [INFERENCE: that column is set by the collector, per the same page]
 4. Check: `LinuxSensorEventsSyslog(1h) | summarize count() by ActionType`, and with both transports on, compare the counts with the table's.
 
 Limits to know before relying on it:
@@ -342,6 +342,7 @@ Limits to know before relying on it:
 | `INSTALL.md` | What a host needs, the one-line installer and its options, updating, many hosts, hosts without internet or without systemd, containers, uninstalling |
 | `get.sh` | The one-line installer |
 | `shipping/` | Sending the events on: destinations, templates, the shipper's unit, configurations for other agents, SQL for what lands in a bucket; see its README |
+| `REVIEW-V12.md` | Kit v12: in the place of auditd, everything on by default, four reviews and what they found, what it costs next to auditd |
 | `REVIEW-V11.md` | Kit v11: the installer, shipping, every combination of settings, 23 distributions, and what all of that found in the sensor |
 | `REVIEW-V10.md` | Kit v10: 35 kernels, two independent security reviews and their 30 findings, new event types, the configuration file, cost, and what was not tested |
 | `REVIEW-V9.md` | Kit v9: the rename to Yelloweye, the proof that nothing else changed, the tests run again, and what a host or a workspace set up from v8 has to change |
@@ -359,8 +360,9 @@ Limits to know before relying on it:
 | `exec-corpus/dev/` | The tools that test the tests: planted bugs for the scorers, the query models and the diagnostics test, the installer's self-test, and two build guards (`bpf_floors.py`, `btf_tracepoints.py`) |
 | `exec-corpus/kernel-lab/` | Boots the kernels of real distributions in an emulator and runs the acceptance test in each; needs no root |
 | `exec-corpus/distro-lab/` | Runs the one-line installer on the cloud images of real distributions in an emulator |
+| `exec-corpus/auditd/` | The same acts under auditd and under the sensor, compared rule by rule |
 | `exec-corpus/config-matrix/`, `exec-corpus/shipping/` | Every combination of the settings, and every destination of the shipper |
-| `exec-corpus/results/v11/`, `v10/`, `v9/`, `v8/`, `v7/`, `v6/`, `v5/`, `v4/` | Results quoted in `REVIEW-V11.md`, `REVIEW-V10.md`, `REVIEW-V9.md`, `REVIEW-V8.md`, `REVIEW-V7.md`, `REVIEW-V6.md`, `REVIEW-V5.md` and `REVIEW-V4.md`. Those of v8 and earlier are kept as the tests wrote them, under the kit's old names |
+| `exec-corpus/results/v12/`, `v11/`, `v10/`, `v9/`, `v8/`, `v7/`, `v6/`, `v5/`, `v4/` | Results quoted in `REVIEW-V12.md`, `REVIEW-V11.md`, `REVIEW-V10.md`, `REVIEW-V9.md`, `REVIEW-V8.md`, `REVIEW-V7.md`, `REVIEW-V6.md`, `REVIEW-V5.md` and `REVIEW-V4.md`. Those of v8 and earlier are kept as the tests wrote them, under the kit's old names |
 | `branding/` | The name and the logo: SVG and PNG files, the tools that draw and check them, and how the name was picked |
 | `sentinel/table.json` | Table definition; the single source of truth for columns |
 | `sentinel/contract.json` | Required fields per ActionType |
@@ -374,7 +376,8 @@ Limits to know before relying on it:
 | `sentinel/tools/check_bodies.py` | Validate bodies against the vendored Microsoft REST specs plus cross-checks |
 | `sentinel/tools/validate_events.py` | Event-contract validator for sensor output |
 | `sentinel/tools/gen_events.py` | Synthetic events |
-| `sentinel/tools/kqlcheck/` | KQL parse and type check (Node.js) |
+| `sentinel/queries/hunting/` | Thirteen hunting queries, each with its ATT&CK technique, its source, what it needs and what it misses |
+| `sentinel/tools/kqlcheck/` | KQL parse and type check (`kqlcheck.js`), a runner that executes the queries over JSON events without a workspace (`kqlrun.js`), and the tests of both and of the queries (Node.js) |
 | `sentinel/tools/redaction.py` | Command-line secret redaction rules; compiles them into the DCR transform; tests them under RE2 |
 | `sentinel/tools/volume_estimate.py` | Billable GB/day per ActionType and column from a sample of sensor output |
 | `sentinel/tools/fuzz_validate_events.py` | Property-based fuzzing of the validator (hypothesis) |

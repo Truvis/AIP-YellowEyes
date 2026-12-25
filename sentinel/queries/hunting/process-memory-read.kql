@@ -1,0 +1,26 @@
+// A process that read the memory of another one: with process_vm_readv, or from its /proc/PID/mem. Passwords and
+// keys are there in clear text while a program works with them. One row per pair of programs.
+// ATT&CK: T1003.007
+// Sources: https://attack.mitre.org/techniques/T1003/007/ (MimiPenguin and LaZagne do it),
+//   https://attack.mitre.org/detectionstrategies/DET0593
+// Needs: nothing beyond the minimal profile.
+// Misses: memory read after an attach with ptrace alone (process-injection.kql has the attach), core dumps,
+//   a debugger that is allowed to and used for this: its target tells.
+// Expect: gdb, strace, delve, profilers and crash reporters; monitoring agents that look into processes. On a
+//   server a target such as sshd, gnome-keyring-daemon, vsftpd or a web server is worth the time.
+let lookback = 1d;
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(lookback)
+| where ActionType in ("ProcessMemoryRead", "SensitiveFileRead")
+| extend d = parse_json(AdditionalFields)
+// The process whose memory file was opened, null for every other file.
+| extend MemoryOf = tolong(extract(@"^/proc/([0-9]+)/(task/[0-9]+/)?mem$", 1, FolderPath))
+| extend How = case(
+    ActionType == "ProcessMemoryRead", "process_vm_readv",
+    ActionType == "SensitiveFileRead" and isnotnull(MemoryOf) and MemoryOf != InitiatingProcessId, "/proc/PID/mem",
+    "")
+| where How != ""
+| extend Target = case(isnotempty(tostring(d.TargetFileName)), tostring(d.TargetFileName), How == "/proc/PID/mem", strcat("pid ", tostring(MemoryOf)), "unknown")
+| summarize Times = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), How = make_set(How), CommandLines = make_set(InitiatingProcessCommandLine, 5), LoginUid = max(LoginUid)
+          by DeviceName, InitiatingProcessFolderPath, InitiatingProcessAccountName, Target, ContainerId
+| order by Times asc, LastSeen desc

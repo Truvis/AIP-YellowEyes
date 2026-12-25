@@ -107,7 +107,8 @@ func FuzzRecord(f *testing.F) {
 				// "unknown" stands for a program that had ended before its file could be asked for. The
 				// event about that program says so; one that only names it as the actor need not.
 				gone := m[k] == unknown && (k == "InitiatingProcessFolderPath" || strings.Contains(a, "ImageUnavailable"))
-				if v, ok := m[k].(string); ok && !gone && !strings.HasPrefix(v, "/") && !strings.Contains(a, "PathUnresolved") {
+				if v, ok := m[k].(string); ok && !gone && !strings.HasPrefix(v, "/") && !strings.Contains(a, "PathUnresolved") &&
+					!strings.HasPrefix(v, ".../") {
 					t.Fatalf("%s is not absolute and not marked unresolved: %q", k, l)
 				}
 			}
@@ -163,28 +164,80 @@ func FuzzSyslogFit(f *testing.F) {
 	})
 }
 
-// FuzzRedact: redaction never panics, never grows a line without bound, and the needle
-// pre-filter never changes the result.
+// plant is every way redaction knows to give a secret on a command line. The S at the end of the
+// last argument stands for the secret.
+var plant = [][]string{
+	{"app", "--password", "S"}, {"app", "--PASSWD", "S"}, {"app", "--passphrase", "S"}, {"app", "--pass", "S"}, {"app", "--pwd", "S"},
+	{"app", "--secret", "S"}, {"app", "--client-secret", "S"}, {"app", "--token", "S"}, {"app", "--access_token", "S"}, {"app", "--api-key", "S"},
+	{"app", "--apikey", "S"}, {"app", "--access-key", "S"}, {"app", "--secret-key", "S"}, {"app", "--db-password", "S"}, {"app", "-token", "S"},
+	{"keytool", "-storepass", "S"}, {"keytool", "-keypass", "S"}, {"app", "--password=S"}, {"app", "-token=S"}, {"app", "--api-key=S"},
+	{"env", "DB_PASSWORD=S"}, {"env", "x_token_2=S"}, {"env", "MYSQL_PWD=S"}, {"env", "DB_PASS=S"}, {"env", "GPG_PASSPHRASE=S"}, {"env", "API_KEY=S"},
+	{"curl", "-u", "u:S"}, {"curl", "-uu:S"}, {"curl", "-su", "u:S"}, {"curl", "-U", "u:S"}, {"curl", "--user", "u:S"}, {"curl", "--user=u:S"},
+	{"curl", "--proxy-user", "u:S"}, {"curl", "--oauth2-bearer", "S"}, {"curl", "-H", "Authorization: Bearer S"}, {"curl", "-H", "X-Auth-Token: S"},
+	{"mysql", "-pS"}, {"mariadb-dump", "-pS"}, {"sudo", "mysql", "-pS"}, {"sshpass", "-p", "S"}, {"sshpass", "-v", "-pS"}, {"openssl", "enc", "-k", "S"},
+	{"openssl", "rsa", "-passin", "pass:S"}, {"openssl", "rsa", "-passout", "pass:S"}, {"redis-cli", "-a", "S"}, {"docker", "login", "-p", "S"},
+}
+
+// checkRedact holds what is true of every command line: the result is never longer than three
+// times the line, and what has been replaced stays as it is when the result is redacted again
+// with its arguments known or not.
+func checkRedact(t *testing.T, r *redactor, args []byte, exe string, truncated bool) string {
+	t.Helper()
+	line, _, _ := joinArgv(args, true, truncated)
+	out := r.command(line, args, exe, truncated)
+	if len(out) > 3*len(line)+32 {
+		t.Fatalf("redaction grew %d bytes into %d", len(line), len(out))
+	}
+	text := r.apply(line)
+	if len(text) > 3*len(line)+32 {
+		t.Fatalf("redaction grew %d bytes into %d", len(line), len(text))
+	}
+	if again := r.apply(text); again != text {
+		t.Fatalf("not the same the second time: %q, %q, %q", line, text, again)
+	}
+	return out
+}
+
+// FuzzRedact: whatever a command line holds, redaction does not panic and keeps to the rules in
+// checkRedact, and a secret behind each known flag, name or header is gone, whatever it is made
+// of and whatever stands in front of it and after it.
 func FuzzRedact(f *testing.F) {
-	r, err := newRedactor(true)
-	if err != nil {
-		f.Fatal(err)
-	}
-	off, _ := newRedactor(true)
-	off.prefilter = false
-	for _, c := range r.corpus.Positive {
-		f.Add(c[0])
-	}
-	for _, c := range r.corpus.Negative {
-		f.Add(c)
-	}
-	f.Fuzz(func(t *testing.T, s string) {
-		a, b := r.apply(s), off.apply(s)
-		if a != b {
-			t.Fatalf("pre-filter changed the result for %q: %q vs %q", s, a, b)
+	r := newTestRedactor(f)
+	for _, l := range [][]redactCase{r.rules.Positive, r.rules.PositiveArgs, r.rules.Negative} {
+		for _, c := range l {
+			f.Add(area(c.Args...), "x y", uint8(0))
+			f.Add([]byte(c.Line), "pa'ss", uint8(1))
 		}
-		if len(a) > len(s)+len(r.rules)*64 {
-			t.Fatalf("redaction grew %d bytes into %d", len(s), len(a))
+	}
+	for i := range plant {
+		f.Add([]byte("sh\x00-c\x00a \"b 'c"), "corr\"ect ho'rse", uint8(i))
+	}
+	for _, line := range hostile() {
+		f.Add([]byte(line), line[:40], uint8(2))
+		f.Add([]byte("sh\x00-c\x00"+line), "x", uint8(3))
+	}
+	f.Fuzz(func(t *testing.T, args []byte, secret string, n uint8) {
+		checkRedact(t, r, args, "", false)
+		checkRedact(t, r, args, "bash", true)
+
+		// The planted one: marked, so that it can be told from the rest of the line. The marks
+		// keep it from looking like a flag, an empty value, a path or a version, which stay.
+		secret = "q7" + strings.ReplaceAll(secret, "\x00", "") + "7q"
+		p := plant[int(n)%len(plant)]
+		var with []string
+		for i, a := range p {
+			if i == len(p)-1 {
+				a = strings.TrimSuffix(a, "S") + secret
+			}
+			with = append(with, a)
+		}
+		if strings.Contains(string(args), "q7") || strings.Contains(string(args), "7q") {
+			return
+		}
+		for _, line := range [][]byte{area(with...), append(area(with...), args...)} {
+			if out := checkRedact(t, r, line, "", false); strings.Contains(out, "q7") || strings.Contains(out, "7q") {
+				t.Fatalf("%q in %q is still in %q", secret, line, out)
+			}
 		}
 	})
 }

@@ -1,0 +1,28 @@
+// A web, application or database server that starts a shell or an interpreter: a web shell, or a hole
+// in the application. One row per command, the ones that ran least often first.
+// ATT&CK: T1190, T1505.003, T1059.004
+// Source: https://www.volexity.com/blog/2022/06/02/zero-day-exploitation-of-atlassian-confluence/
+//   (the Confluence process started bash, that started Python, and that another bash)
+// Misses: a server that runs the tool itself without a shell; a copy of a shell under another name
+//   (one in /tmp shows in exec-from-memory-or-tmp.kql); code that stays inside the server.
+// Expect: Jenkins and other build servers, Apache's piped logs, mail sent by PHP, Node's workers. What a
+//   server does every day has a high count; take it out by its command line, not by the server.
+let lookback = 1d;
+let servers = @"^(httpd|apache2?|nginx|openresty|lighttpd|caddy|lshttpd|litespeed|php-fpm[0-9.]*|php-cgi[0-9.]*|java|node|dotnet|uwsgi|gunicorn|puma|unicorn|beam\.smp|postgres|mysqld|mariadbd|redis-server)$";
+// Servers that are a script: the program is the interpreter, and the name is in its command line.
+let scriptServers = dynamic(["gunicorn", "uvicorn", "hypercorn", "uwsgi", "waitress", "celery", "puma", "unicorn", "passenger"]);
+// Programs that do nothing but start another one. Behind them the server is the grandparent.
+let wrappers = dynamic(["env", "nohup", "setsid", "timeout", "nice", "ionice", "stdbuf", "xargs", "script", "sudo", "su"]);
+let shells = @"^(sh|bash|dash|ash|zsh|ksh[0-9]*|mksh|csh|tcsh|fish|busybox|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|node|lua[0-9.]*|tclsh[0-9.]*)$";
+LinuxDeviceProcessEvents
+| where Timestamp > ago(lookback) and ActionType == "ProcessCreated"
+| where FileName matches regex shells
+| extend Server = case(
+    InitiatingProcessFileName matches regex servers, InitiatingProcessFileName,
+    InitiatingProcessFileName matches regex @"^(python|ruby|perl)[0-9.]*$" and InitiatingProcessCommandLine has_any (scriptServers), InitiatingProcessFileName,
+    InitiatingProcessFileName in (wrappers) and InitiatingProcessParentFileName matches regex servers, InitiatingProcessParentFileName,
+    "")
+| where Server != ""
+| summarize Times = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), ParentCommandLine = take_any(InitiatingProcessCommandLine)
+          by DeviceName, Server, AccountName, FileName, ProcessCommandLine, ProcessCurrentDirectory, ContainerId, UnitName
+| order by Times asc, LastSeen desc

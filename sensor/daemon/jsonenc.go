@@ -34,19 +34,38 @@ type field struct {
 
 // Event is an ordered list of columns. Empty strings are not added: an absent JSON
 // property becomes a null column, which is what the table expects.
-// rid is where ReportId stands in the list; Sensor.begin sets it.
+// rid is where ReportId stands in the list, and act the number of the event type (actionIndex);
+// Sensor.begin sets both. half: 1 for the UDP half of an event type that has two. ns: the names in it are what somebody may have made them to be: the process is
+// in a user namespace of its own, a path is of another mount namespace or its beginning is missing, or
+// the name of a program is only what the process calls itself (filter.go, rule.match).
+// The columns from a0 to a1 are the same for every event of a process, and actor is their JSON text
+// (Sensor.addActor); nil when there is none.
 type Event struct {
-	f   []field
-	rid int
-	ns  bool // the process is in a user namespace of its own (filter.go)
+	f      []field
+	rid    int
+	act    int
+	half   int
+	ns     bool
+	a0, a1 int
+	actor  []byte
 }
 
 // Reset empties the event for reuse and keeps its memory. S adds a string column unless the
 // string is empty. I adds an integer column, always: 0 is a value. B adds a boolean column.
-func (e *Event) Reset() { e.f, e.rid, e.ns = e.f[:0], 0, false }
+func (e *Event) Reset() { *e = Event{f: e.f[:0]} }
 func (e *Event) S(k, v string) {
 	if v != "" {
+		if len(v) > maxText {
+			v = cutString(v, maxText)
+		}
 		e.f = append(e.f, field{k: k, t: fStr, s: v})
+	}
+}
+
+// AF adds AdditionalFields. It is not cut: half of a JSON object is none. af sees to its size.
+func (e *Event) AF(a *af) {
+	if v := a.String(); v != "" {
+		e.f = append(e.f, field{k: "AdditionalFields", t: fStr, s: v})
 	}
 }
 func (e *Event) I(k string, n int64) { e.f = append(e.f, field{k: k, t: fInt, n: n}) }
@@ -57,6 +76,15 @@ func (e *Event) B(k string, b bool) {
 	}
 	e.f = append(e.f, field{k: k, t: fBool, n: n})
 }
+
+// maxText is the longest string that goes into a column or a member of AdditionalFields. What the kernel
+// programs send is shorter (4 KiB of a path or a command line); this holds for whatever else is read or
+// passed on, so that no event is larger than what follows can take (Log Analytics cuts a column at 32 KiB).
+const maxText = 12 << 10
+
+// maxMembers is about how large all members of AdditionalFields may get together, as they are written: a
+// control character takes six bytes there, and a file name can consist of nothing else.
+const maxMembers = 24 << 10
 
 // find returns a column, nil when the event does not have it.
 func (e *Event) find(k string) *field {
@@ -80,6 +108,7 @@ func (e *Event) Get(k string) (string, bool) {
 func (e *Event) Set(k, v string) {
 	if f := e.find(k); f != nil {
 		f.s = v
+		e.actor = nil
 	}
 }
 
@@ -94,6 +123,26 @@ var plain = func() (t [256]bool) {
 	}
 	return
 }()
+
+// allPlain reports whether the eight bytes of x can all be copied: none is a control character or DEL, a
+// quote, a backslash or beyond ASCII, nor a semicolon. Each line leaves the top bit of a byte set where
+// the byte is what it looks for (and perhaps in the one above it, which only costs the look byte by byte).
+func allPlain(x uint64) bool {
+	const ones, tops = 0x0101010101010101, 0x8080808080808080
+	quote, back, del, semi := x^(ones*'"'), x^(ones*'\\'), x^(ones*0x7f), x^(ones*';')
+	hit := x | (x-ones*0x20)&^x
+	hit |= (quote - ones) &^ quote
+	hit |= (back - ones) &^ back
+	hit |= (del - ones) &^ del
+	hit |= (semi - ones) &^ semi
+	return hit&tops == 0
+}
+
+// eight is the eight bytes of s from i on as a number.
+func eight(s string, i int) uint64 {
+	_ = s[i+7]
+	return uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 | uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+}
 
 // appendJSONString appends s as a JSON string literal. Going through s from the left:
 //   - a run of plain bytes is copied as it is;
@@ -111,6 +160,9 @@ func appendJSONString(dst []byte, s string, ascii bool) []byte {
 	for i := 0; i < len(s); {
 		// Most of every string is plain ASCII: copy such a run in one piece.
 		j := i
+		for j+8 <= len(s) && allPlain(eight(s, j)) {
+			j += 8
+		}
 		for j < len(s) && plain[s[j]] {
 			j++
 		}
@@ -172,11 +224,16 @@ func appendU(dst []byte, r rune) []byte {
 // appendJSONString, an integer is written in decimal, a boolean as true or false.
 func render(dst []byte, e *Event, ascii bool) []byte {
 	dst = append(dst, '{')
-	for i := range e.f {
-		f := &e.f[i]
+	for i := 0; i < len(e.f); i++ {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
+		if i == e.a0 && e.actor != nil && !ascii {
+			dst = append(dst, e.actor...)
+			i = e.a1 - 1
+			continue
+		}
+		f := &e.f[i]
 		dst = append(dst, '"')
 		dst = append(dst, f.k...) // keys are compile-time column names
 		dst = append(dst, '"', ':')
@@ -196,6 +253,12 @@ func appendValue(dst []byte, f *field, ascii bool) []byte {
 	return appendJSONString(dst, f.s, ascii)
 }
 
+// renderColumns is the text of some columns by themselves, as render writes it.
+func renderColumns(f []field) []byte {
+	b := render(nil, &Event{f: f}, false)
+	return b[1 : len(b)-1]
+}
+
 // af builds the JSON text that goes into the AdditionalFields column: a small JSON object of
 // its own, stored as a string. S adds a string member, I a number, T a marker (the value true)
 // and Raw a value that is JSON already. Nothing added gives the empty string, and the column
@@ -207,7 +270,7 @@ type af struct{ b []byte }
 // one, then writes the member's name.
 func (a *af) key(k string) {
 	if len(a.b) == 0 {
-		a.b = append(make([]byte, 0, 192), '{') // room for nearly every event, in one piece
+		a.b = append(make([]byte, 0, 256), '{') // room for nearly every event, in one piece
 	} else {
 		a.b = append(a.b, ',')
 	}
@@ -215,13 +278,43 @@ func (a *af) key(k string) {
 	a.b = append(a.b, k...)
 	a.b = append(a.b, '"', ':')
 }
-func (a *af) S(k, v string)       { a.key(k); a.b = appendJSONString(a.b, v, false) }
+func (a *af) S(k, v string) {
+	room := min(maxText, max(maxMembers-len(a.b), 256))
+	if len(v) > room {
+		v = cutString(v, room)
+	}
+	a.key(k)
+	at := len(a.b)
+	a.b = appendJSONString(a.b, v, false)
+	for n := len(v); len(a.b)-at > room+64; { // it has grown by its escapes
+		n = n * room / (len(a.b) - at)
+		a.b = appendJSONString(a.b[:at], cutString(v, n), false)
+	}
+}
 func (a *af) I(k string, n int64) { a.key(k); a.b = strconv.AppendInt(a.b, n, 10) }
-func (a *af) T(k string)          { a.key(k); a.b = append(a.b, "true"...) }
-func (a *af) Raw(k, json string)  { a.key(k); a.b = append(a.b, json...) }
+
+// H adds a number as text in hexadecimal: flags, addresses, sets of bits.
+func (a *af) H(k string, n uint64) {
+	a.key(k)
+	a.b = append(a.b, '"', '0', 'x')
+	a.b = strconv.AppendUint(a.b, n, 16)
+	a.b = append(a.b, '"')
+}
+func (a *af) T(k string)         { a.key(k); a.b = append(a.b, "true"...) }
+func (a *af) Raw(k, json string) { a.key(k); a.b = append(a.b, json...) }
 func (a *af) String() string {
 	if len(a.b) == 0 {
 		return ""
 	}
 	return string(append(a.b, '}'))
+}
+
+// addMember puts one more member into the text an af has made.
+func addMember(text, k, v string) string {
+	var a af
+	a.S(k, v)
+	if text == "" {
+		return a.String()
+	}
+	return text[:len(text)-1] + "," + a.String()[1:]
 }

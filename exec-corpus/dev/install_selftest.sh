@@ -49,6 +49,17 @@ case "$*" in
   "is-active yelloweyed.service") cat "$d/state"; [ "$(cat "$d/state")" = active ] ;;
   "is-active -q yelloweyed.service") [ -e "$d/running" ]; exit ;;
   "show -p ExecMainStatus --value yelloweyed.service") cat "$d/code" ;;
+  "is-active -q auditd.service") [ -e "$d/auditd" ]; exit ;;
+  "is-active auditd.service") if [ -e "$d/auditd" ]; then echo active; else echo inactive; exit 3; fi ;;
+  "stop auditd.service") rm -f "$d/auditd"; [ ! -e "$d/stoprules" ] || : > "$d/../audit/rules" ;;      # ExecStopPost=auditctl -R audit-stop.rules
+  "restart yelloweye-audit.service") sed -n 's/^ExecStart=//p' /etc/systemd/system/yelloweye-audit.service | sh ;;
+  "show -p LoadState auditd.service") if [ -e "$d/nounit" ]; then echo LoadState=not-found; else echo LoadState=loaded; fi ;;
+  "is-enabled auditd.service") if [ -e "$d/disabled" ]; then echo disabled; exit 1; fi; echo enabled ;;
+  "is-enabled -q auditd.service") [ ! -e "$d/disabled" ]; exit ;;
+  "disable auditd.service") [ -e "$d/sticky" ] || : > "$d/disabled" ;;
+  "enable auditd.service") rm -f "$d/disabled" ;;
+  "is-enabled"*" audit-rules.service") exit 1 ;;
+  "start auditd.service") [ ! -e "$d/noauditd" ] && : > "$d/auditd"; exit ;;
 esac
 exit 0
 EOF
@@ -83,7 +94,7 @@ inns() {
   unshare -m bash -c '
     stubs=$1; shift
     mount -t tmpfs none /run && mkdir -p /run/systemd/system || exit 97
-    mount -t tmpfs none /usr/local && mkdir /usr/local/lib || exit 97
+    mount -t tmpfs -o size=200m none /usr/local && mkdir /usr/local/lib || exit 97     # one check fills it, and it is memory
     if [ -n "${YE_OLDLIB:-}" ]; then mkdir /usr/local/lib/yelloweye && touch /usr/local/lib/yelloweye/yelloweyed /usr/local/lib/yelloweye/ye-kern; fi      # as v10 left it
     mount -t tmpfs none /var/log && mkdir /run/etc && cp -a /etc/. /run/etc/ && mount --bind /run/etc /etc || exit 97
     mount -t tmpfs none /etc/systemd/system || exit 97
@@ -181,7 +192,144 @@ for bad in "--profile loud" "--keep-hours soon" "--keep-hours" "--config /nonexi
 done
 row "$([[ -z $wrong ]] && echo PASS || echo FAIL)" "five wrong uses of these options: refused before anything is done" "accepted:${wrong:- none}"
 
-# 3d. A kernel whose programs are partly kprobes (arm64 before 6.4) on a distribution that leaves
+# Installing again brings the same default: there is nothing to put beside a configuration that is this
+# default with the profile and the hours of the first time in it. Not so when there is more in it.
+answer 255 active 0 "yelloweyed: started: (stand-in)"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'bash "$1" --enable --profile minimal --keep-hours 72 && bash "$1" --enable; rc=$?; echo "FIRST: $(ls /etc/yelloweye | tr "\n" " ")"
+  echo "{\"profile\": \"minimal\"}" > /etc/yelloweye/yelloweyed.json; bash "$1" --enable; echo "SECOND: $(ls /etc/yelloweye | tr "\n" " ")"; exit $rc' _ "$INSTALL" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"FIRST: yelloweyed.json "$'\n'* && $out == *"SECOND: yelloweyed.json yelloweyed.json.new "* ]] && echo PASS || echo FAIL)" \
+  "installed again: no yelloweyed.json.new while the default is the one the configuration was made from" "$(brief 'FIRST|SECOND')"
+# --profile takes the default file as it is, whichever profile that one has.
+wrong=""
+for has in balanced verbose; do
+  rm -rf "${T:?}/default"; mkdir "$T/default"; cp -a "$KIT"/sensor/install.sh "$KIT"/sensor/yelloweyed* "$KIT/sensor/bin" "$T/default/"
+  sed -i -E "s/^  \"profile\": \"[a-z]+\",/  \"profile\": \"$has\",/" "$T/default/yelloweyed.json"
+  answer 255 active 0 "yelloweyed: started: (stand-in)"
+  # shellcheck disable=SC2016
+  out=$(inns bash -c 'bash "$1" --enable --profile minimal; rc=$?; grep "^  .profile.:" /etc/yelloweye/yelloweyed.json; exit $rc' _ "$T/default/install.sh" 2>&1); rc=$?
+  [[ $rc -eq 0 && $out == *'  "profile": "minimal",'* ]] || wrong+=" $has"
+done
+row "$([[ -z $wrong ]] && echo PASS || echo FAIL)" "--profile minimal, with a default file that says balanced and one that says verbose: minimal is installed" "wrong with:${wrong:- none}"
+
+# 3d. An update on a disk that is full, with the sensor running: its program is held open, so taking its
+# name away gives no space back. What was there has to be whole afterwards.
+answer 255 active 0 "yelloweyed: started: (stand-in)"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'bash "$1" --enable || exit 98; L=/usr/local/libexec/yelloweye; before=$(cat $L/yelloweyed $L/ye-kern | cksum); exec 9< $L/yelloweyed
+  cat /dev/zero > /usr/local/fill 2>/dev/null; truncate -s -1M /usr/local/fill
+  bash "$1" --enable; rc=$?; [ "$before" = "$(cat $L/yelloweyed $L/ye-kern | cksum)" ] && echo "WHOLE: $(ls -A $L | tr "\n" " ")"; exit $rc' _ "$INSTALL" 2>&1); rc=$?
+row "$([[ $rc -eq 1 && $out == *"What was there is untouched"* && $out == *"WHOLE: ye-kern yelloweyed "$'\n'* ]] && echo PASS || echo FAIL)" \
+  "an update on a full disk: it fails and says so, and the programs that were there are whole" "$(brief 'untouched|WHOLE')"
+
+# 3e. In the place of auditd, and back. auditctl is a stand-in with the rules in a file next to it.
+mkdir "$T/audit"
+# shellcheck disable=SC2016
+cat > "$T/audit/auditctl" <<'EOF'
+#!/bin/sh
+d=$(dirname "$0")
+echo "auditctl $*" >> "$d/../stubs/calls"
+case "$1" in
+  -l) cat "$d/rules" ;;
+  -s) echo "enabled 1"; echo "failure $(cat "$d/failure")" ;;
+  -f) echo "$2" > "$d/failure" ;;
+  -D) : > "$d/rules" ;;
+  -a) echo "$*" >> "$d/rules" ;;
+  -d) grep -v never,task "$d/rules" > "$d/rules.new"; cat "$d/rules.new" > "$d/rules" ;;
+  -R) grep '^-[aw]' "$2" > "$d/rules" ;;
+esac
+EOF
+# In the way of the host's own, which would talk to its kernel: the stand-in for auditctl does that work.
+printf '#!/bin/sh\nexit 1\n' > "$T/audit/augenrules"; chmod 0755 "$T/audit/augenrules"
+chmod 0755 "$T/audit/auditctl"
+# staged <a rule>: auditd runs with it, the sensor is about to be installed
+staged() { answer 255 active 0 "yelloweyed: started: (stand-in)"; : > "$T/stubs/running"; : > "$T/stubs/auditd"; rm -f "$T/stubs/noauditd" "$T/stubs/disabled" "$T/stubs/sticky" "$T/stubs/stoprules"; echo "$1" > "$T/audit/rules"; echo 1 > "$T/audit/failure"; }
+# before <a call> <a later one>: in this order in the calls
+before() { awk -v a="$1" -v b="$2" '$0 == a { x = NR } $0 == b && x { ok = 1 } END { exit !ok }' "$T/stubs/calls"; }
+REPLACE=$KIT/sensor/replace-auditd.sh
+staged '-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(PATH=$T/audit:$PATH inns bash -c 'export PATH=$3:$PATH; C=/etc/yelloweye/yelloweyed.json
+  bash "$1" --enable --keep-hours 48 && bash "$2" --show && echo "SHOWN: $(grep -c lab_hosts $C) $(ls "$3/../stubs/auditd")" && bash "$2" || exit 98
+  echo "TAKEN: $(grep -c "\"tag\": \"lab_hosts\"" $C) $(grep -c "\"keep-hours\": 48" $C) $(tr "\n" " " < /etc/yelloweye/auditd-before)"; grep yelloweye-audit.service "$3/../stubs/calls"; was=$(cksum < $C)
+  bash "$2" && [ "$was" = "$(cksum < $C)" ] && echo "AGAIN: the same"' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"SHOWN: 0 "*auditd* && $out == *"TAKEN: "[1-9]" 1 auditd.service "* && $out == *"restart yelloweye-audit.service"* && $out == *"AGAIN: the same"* && ! -e $T/stubs/auditd ]] && before "systemctl restart yelloweyed.service" "systemctl stop auditd.service" && echo PASS || echo FAIL)" \
+  "replace-auditd.sh: --show changes nothing; the sensor has the rule's key and its hours before auditd stops; a second time changes nothing" "$(brief 'SHOWN|TAKEN|AGAIN')"
+staged '-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable && bash "$2" && bash "$1" --uninstall; rc=$?; echo "LEFT: $(ls /etc/systemd/system /etc/yelloweye | tr "\n" " ")"; exit $rc' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && -e $T/stubs/auditd && $out != *"LEFT: "*auditd* && $out != *"LEFT: "*yelloweye-audit* ]] && before "systemctl enable auditd.service" "systemctl disable --now yelloweyed.service" && before "systemctl start auditd.service" "systemctl disable --now yelloweyed.service" && echo PASS || echo FAIL)" \
+  "--uninstall of a sensor in auditd's place: auditd runs again before the sensor stops" "$(brief LEFT)"
+# A host that is to stop when an audit record is lost: not with nobody there to take them. And --undo where auditd
+# never stopped: it has not loaded its rules again by itself.
+staged '-w /etc/hosts -p wa -k lab_hosts'; echo 2 > "$T/audit/failure"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; mkdir -p /etc/audit/rules.d; echo "-w /etc/hosts -p wa -k lab_hosts" | tee /etc/audit/audit.rules > /etc/audit/rules.d/lab.rules
+  bash "$1" --enable && bash "$2" --show && echo "SHOWN: $(cat "$3/failure")" && bash "$2" || exit 98; grep -h "^ExecStart=.* -f " /etc/systemd/system/yelloweye-audit.service
+  : > "$3/../stubs/auditd"; bash "$2" --undo; rc=$?; echo "BACK: $(cat "$3/failure") $(grep -c lab_hosts "$3/rules") $(grep -c never "$3/rules")"; exit $rc' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"stop this host"*"SHOWN: 2"* && $out == *"auditctl -f 1"* && $out == *"with 1 rules"* && $out == *"BACK: 2 1 0"* ]] && echo PASS || echo FAIL)" \
+  "replace-auditd.sh on a host with -f 2: it is told, the unit sets -f 1, and --undo puts it back, with the rules, although auditd never stopped" "$(brief 'SHOWN|BACK|ExecStart|with . rules')"
+staged '-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable && bash "$2" || exit 98; : > "$3/../stubs/noauditd"; bash "$1" --uninstall' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 1 && $(installed "$out") == *yelloweyed* && $out == *"so the sensor stays"* ]] && ! grep -qx "systemctl disable --now yelloweyed.service" "$T/stubs/calls" && echo PASS || echo FAIL)" \
+  "--uninstall where auditd does not start any more: the sensor stays, and the reason is given" "$(brief 'sensor stays')"
+staged '-w /etc/hosts -p wa -k lab_hosts'; : > "$T/stubs/stoprules"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable && bash "$2" || exit 98; echo "LEFT: $(cat "$3/rules")"' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 0 && $out == *"LEFT: -a never,task"* ]] && echo PASS || echo FAIL)" \
+  "replace-auditd.sh where auditd's unit switches auditing off after auditd: it is on again, with the one rule" "exit $rc: $(brief 'LEFT')"
+# Two that are easily missed: a unit that stays enabled, and the plugin that many hosts with SELinux have.
+staged '-w /etc/hosts -p wa -k lab_hosts'; : > "$T/stubs/sticky"
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable || exit 98; bash "$2"' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 2 && $out == *"still started with this host: auditd.service"* && $out != *"done: auditd"* ]] && echo PASS || echo FAIL)" \
+  "replace-auditd.sh where auditd cannot be disabled: it says so, and does not say done" "exit $rc: $(brief 'still started')"
+staged '-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; mkdir -p /etc/audit/plugins.d; echo "active = yes" > /etc/audit/plugins.d/sedispatch.conf; bash "$1" --enable && bash "$2" && echo "TAKEN" && bash "$2" --undo || exit 98
+  echo "active = yes" > /etc/audit/plugins.d/other.conf; bash "$2"' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+row "$([[ $rc -eq 1 && $out == *"will not explain new ones"*"done: auditd"*TAKEN*"against it: /etc/audit/plugins.d/other.conf is active"* && $out != *"against it: "*sedispatch* ]] && echo PASS || echo FAIL)" \
+  "replace-auditd.sh where a plugin of auditd is active: refused, except for the one of setroubleshoot, about which it tells" "exit $rc: $(brief 'explain|against it')"
+wrong=""
+staged '-a always,exit -F arch=b64 -S close -F exit=-EIO -F key=lab_close'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable || exit 98; was=$(cksum < /etc/yelloweye/yelloweyed.json); bash "$2"; rc=$?; [ "$was" = "$(cksum < /etc/yelloweye/yelloweyed.json)" ] && echo "SAME"; exit $rc' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+[[ $rc -eq 1 && $out == *"1 not covered"* && $out == *SAME* && -e $T/stubs/auditd ]] || wrong+=" a rule that is not covered"
+staged '-W /etc/hosts -p wa -k lab_hosts
+-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable || exit 98; bash "$2"' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+[[ $rc -eq 1 && $out == *"1 not understood"* && -e $T/stubs/auditd ]] || wrong+=" a rule that is not understood"
+# An exception that is not carried over is no reason: nothing is lost by it. A change made afterwards is one.
+staged '-a never,exit -F arch=b64 -S adjtimex -F uid=0
+-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable || exit 98; bash "$2" && echo "// mine" >> /etc/yelloweye/yelloweyed.json && echo "-w /etc/group -p wa -k lab_group" > "$3/rules" && bash "$2"' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+[[ $rc -eq 1 && $out == *"1 of the exceptions above"*"done: auditd is stopped"*"settings of your own"* ]] || wrong+=" a configuration made from rules and changed since"
+staged '-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; bash "$1" --enable || exit 98; rm -f "$3/../stubs/running"; echo > "$3/rules"; bash "$2" --force' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+[[ $rc -eq 1 && $out == *"--force does not go that far"* && -e $T/stubs/auditd ]] || wrong+=" a sensor that does not run"
+staged '-w /etc/hosts -p wa -k lab_hosts'
+# shellcheck disable=SC2016
+out=$(inns bash -c 'export PATH=$3:$PATH; echo "{\"profile\": \"minimal\", \"options\": {\"heartbeat\": \"5m\"}}" > "$3/own.json"; bash "$1" --enable --config "$3/own.json" || exit 98; bash "$2"; rc=$?; cat /etc/yelloweye/yelloweyed.json; exit $rc' _ "$INSTALL" "$REPLACE" "$T/audit" 2>&1); rc=$?
+[[ $rc -eq 1 && $out == *"settings of your own"* && $out == *'"heartbeat": "5m"'* && -e $T/stubs/auditd ]] || wrong+=" a configuration with settings of one's own"
+row "$([[ -z $wrong ]] && echo PASS || echo FAIL)" "replace-auditd.sh refuses, and auditd and the configuration stay: a rule that is not covered or not understood, settings of one's own, a sensor that does not run even with --force" "not refused:${wrong:- none}"
+if ! PATH=$PATH:/usr/sbin:/sbin command -v auditctl >/dev/null; then
+  # The images of RHEL 10 and its relatives: auditd runs, and the package with auditctl is not there.
+  staged ''
+  # shellcheck disable=SC2016
+  out=$(inns bash -c 'bash "$1" --enable && bash "$2" && echo "TAKEN: $(ls "$3/auditd" 2>/dev/null) $(ls /etc/systemd/system | tr "\n" " ")" && bash "$2" --undo' _ "$INSTALL" "$REPLACE" "$T/stubs" 2>&1); rc=$?
+  row "$([[ $rc -eq 0 && $out == *"TAKEN:  yelloweyed.service "* && $out == *"no auditctl on this host"* && -e $T/stubs/auditd ]] && echo PASS || echo FAIL)" "replace-auditd.sh where auditd runs and auditctl is not installed: auditd stops, the reader is told what is missing, and --undo starts it again" "$(brief 'TAKEN|no auditctl')"
+  staged ''; rm -f "$T/stubs/auditd"; : > "$T/stubs/nounit"
+  # shellcheck disable=SC2016
+  out=$(inns bash -c 'bash "$1" --enable && bash "$2"' _ "$INSTALL" "$REPLACE" 2>&1); rc=$?
+  row "$([[ $rc -eq 0 && $out == *"nothing to replace"* ]] && echo PASS || echo FAIL)" "replace-auditd.sh on a host without auditd: nothing to do, and no error" "exit $rc"
+else row SKIPPED "replace-auditd.sh on a host without auditd: nothing to do, and no error" "auditctl is installed here"; fi
+rm -f "$T/stubs/running" "$T/stubs/auditd" "$T/stubs/noauditd" "$T/stubs/nounit" "$T/stubs/disabled" "$T/stubs/sticky" "$T/stubs/stoprules"
+
+# 3f. A kernel whose programs are partly kprobes (arm64 before 6.4) on a distribution that leaves
 # kprobes to root. ye-kern is a stand-in that adds the word to the real answer; the setting is staged.
 KP=$T/kprobes; KSUB=bin; [[ $(uname -m) != aarch64 ]] || KSUB=bin/aarch64
 mkdir -p "$KP/$KSUB"
@@ -213,7 +361,7 @@ row "$([[ $rc -eq 0 && $out == *"gives kprobes to root only, as all before Linux
   "the same on Linux 4.18: the service starts as root, and it says why" "$(brief 'DROPINS|note:')"
 rm -f "$T/stubs/release"
 
-# 3e. An update of a service that runs: the check does not go through the old sensor.
+# 3g. An update of a service that runs: the check does not go through the old sensor.
 answer 255 active 0 "yelloweyed: started: (stand-in)"; : > "$T/stubs/running"
 out=$(inns bash "$INSTALL" --enable 2>&1); rc=$?; rm -f "$T/stubs/running"
 row "$([[ $rc -eq 0 && $out == *"the service is running and will be updated"* && $out == *"not asked for (--no-live)"* && $out == *"kernel programs"* && $out == *"INSTALLED: ye-kern yelloweyed yelloweyed.service"* ]] && echo PASS || echo FAIL)" \

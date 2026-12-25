@@ -9,6 +9,7 @@ sources:
     fingerprint: {strategy: checksum, lines: 1, ignored_header_bytes: 0}
     read_from: beginning
     oldest_first: true
-    # Look for a new file every five seconds; there is one an hour.
-    glob_minimum_cooldown_ms: 5000
+    # How often Vector looks for a new file, of which there is one an hour, and how often it writes down
+    # how far it is. The second makes two events for the sensor each time, which are then shipped as well.
+    glob_minimum_cooldown_ms: 15000
     max_line_bytes: 1048576

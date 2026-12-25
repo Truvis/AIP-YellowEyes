@@ -1,0 +1,63 @@
+// Auditing, logging and security services that were told to stop, that ended and did not come back, that
+// were killed or frozen; audit rules and SELinux switched off. One row per finding.
+// ATT&CK: T1685, T1685.004 (formerly T1562.001, T1562.012)
+// Sources: https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1562.012/T1562.012.md
+//   (auditctl -e 0, auditctl -D), https://www.atomicredteam.io/docs/atomics/T1685 (rsyslog, systemd-journald)
+// Needs: the balanced profile for services that ended or were killed (ProcessExited, ProcessSignaled). What
+//   the kernel says about its audit settings itself arrives only while auditing is on.
+// Misses: a service that runs on and logs nothing, because its configuration was changed; the end of a
+//   service if a program of that name was started in the same minutes, as in a restart. The sensor cannot
+//   report its own end: that is sensor-silence.kql, and here the command that stopped it.
+// Expect: updates and maintenance, hosts that are shut down for good, images that switch rsyslog off.
+let lookback = 1d;
+let grace = 5m; // a restart takes less
+let services = dynamic(["yelloweyed", "auditd", "rsyslogd", "syslog-ng", "systemd-journald", "osqueryd", "wdavdaemon", "falcon-sensor", "wazuh-agentd", "auditbeat", "filebeat",
+    "elastic-agent", "fluent-bit", "vector", "mdsd", "splunkd"]);
+// The names their units have where these differ.
+let units = dynamic(["rsyslog", "syslog", "osquery", "mdatp", "wazuh-agent", "azuremonitoragent", "yelloweye-shipper"]);
+let processes = LinuxDeviceProcessEvents
+    | where Timestamp > ago(lookback);
+let told = processes
+    | where ActionType == "ProcessCreated"
+    | where (ProcessCommandLine matches regex @"(systemctl|service|chkconfig|update-rc\.d|invoke-rc\.d|rc-service|rc-update|initctl|init\.d/\S+)\s(.*\s)?(stop|disable|mask|kill|off|del|remove)(\s|$)"
+             or ProcessCommandLine matches regex @"^(\S*/)?(pkill|killall)\s" or ProcessCommandLine matches regex @"(StopUnit|MaskUnitFiles|DisableUnitFiles)")
+    | where ProcessCommandLine has_any (services) or ProcessCommandLine has_any (units)
+    | project Timestamp, DeviceName, What = "told to stop", Detail = ProcessCommandLine, AccountName, LoginUid, ParentFileName = InitiatingProcessFileName, ParentCommandLine = InitiatingProcessCommandLine, ContainerId;
+let rules = processes
+    | where ActionType == "ProcessCreated" and FileName == "auditctl"
+    | where ProcessCommandLine matches regex @"\s(-e\s*0|-D)(\s|$)"
+    | project Timestamp, DeviceName, What = "audit rules switched off", Detail = ProcessCommandLine, AccountName, LoginUid, ParentFileName = InitiatingProcessFileName, ParentCommandLine = InitiatingProcessCommandLine, ContainerId;
+let starts = processes
+    | where ActionType == "ProcessCreated" and FileName in (services)
+    | project DeviceName, FileName, ContainerId, StartedAt = Timestamp;
+let ended = processes
+    | where ActionType == "ProcessExited" and FileName in (services) and Timestamp < ago(grace)
+    // A daemon that puts itself into the background ends once right after its start. That is why a start
+    // shortly before counts as well.
+    | join kind=leftouter starts on DeviceName, FileName, ContainerId
+    | summarize Restarted = countif(StartedAt > Timestamp - 1m and StartedAt < Timestamp + grace) by Timestamp, DeviceName, FileName, ProcessId, ContainerId, AdditionalFields
+    | where Restarted == 0
+    | extend d = parse_json(AdditionalFields)
+    | project Timestamp, DeviceName, What = "ended and did not come back",
+              Detail = strcat(FileName, iff(isnotnull(d.Signal), strcat(", killed by signal ", tostring(d.Signal)), strcat(", exit code ", tostring(d.ExitCode)))),
+              AccountName = "", LoginUid = long(null), ParentFileName = "", ParentCommandLine = "", ContainerId;
+// What the kernel says itself, whatever program did it. A frozen service (SIGSTOP) has not ended.
+let said = LinuxSensorEvents_CL
+    | where TimeGenerated > ago(lookback)
+    | where ActionType in ("AuditConfigChanged", "SecurityPolicyChanged", "ProcessSignaled")
+    | extend d = parse_json(AdditionalFields)
+    | where isnull(d.Failed)
+    | extend Operation = tostring(d.Operation), Setting = tostring(d.Setting), Value = tostring(d.Value), Target = tostring(d.TargetFileName), SignalName = tostring(d.SignalName)
+    | extend What = case(
+        ActionType == "AuditConfigChanged" and Setting == "audit_enabled" and Value == "0" and tostring(d.OldValue) != "0", "auditing switched off",
+        ActionType == "AuditConfigChanged" and Operation == "remove_rule", "audit rule removed",
+        ActionType == "SecurityPolicyChanged" and Operation == "set_enforcing" and Value == "0", "SELinux no longer enforces",
+        ActionType == "SecurityPolicyChanged" and Operation == "profile_remove", "AppArmor profile removed",
+        // systemd kills what does not stop when it is told to: that is the end of "told to stop" above.
+        ActionType == "ProcessSignaled" and SignalName in ("SIGKILL", "SIGSTOP") and Target in (services) and InitiatingProcessId != 1, strcat("sent ", SignalName),
+        "")
+    | where What != ""
+    | project Timestamp = TimeGenerated, DeviceName, What, Detail = trim(@"\s+", strcat_delim(" ", Target, tostring(d.RuleKey), tostring(d.RulePath), tostring(d.Profile))), AccountName = InitiatingProcessAccountName, LoginUid,
+              ParentFileName = InitiatingProcessFileName, ParentCommandLine = InitiatingProcessCommandLine, ContainerId;
+union told, rules, ended, said
+| order by DeviceName asc, Timestamp asc

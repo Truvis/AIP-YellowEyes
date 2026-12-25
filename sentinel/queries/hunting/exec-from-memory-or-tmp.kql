@@ -1,0 +1,39 @@
+// Programs and scripts that were started from a file in memory (memfd) or from a directory that every
+// account can write to. One row per program.
+// ATT&CK: T1620 (from memory), T1059.004 (scripts)
+// Sources: https://www.trendmicro.com/en_us/research/26/e/quasar-linux-qlnx-a-silent-foothold-in-the-software-supply-chain.html
+//   (copies itself into a memfd, starts that and deletes the file on disk),
+//   https://www.akamai.com/blog/security-research/dhpcd-cryptominer-hid-four-years (scripts in /dev/shm)
+// Misses: a script read from standard input (curl | sh); a program copied to a directory of the user's
+//   own; other directories that are writable for everybody on this host (find / -xdev -type d -perm -0002).
+// Expect: builds and tests (go test, configure), installers that unpack themselves, Ansible
+//   (~/.ansible/tmp, or /tmp with its settings), scripts of rpm packages (/var/tmp/rpm-tmp.*).
+let lookback = 1d;
+let writable = @"^/(tmp|var/tmp|dev/shm|dev/mqueue|run/shm|run/lock|run/user/[0-9]+)(/|$)";
+let interpreters = @"^(sh|bash|dash|ash|zsh|ksh[0-9]*|python[0-9.]*|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*|node|lua[0-9.]*)$";
+// runc protects itself by starting from a copy in memory. Its parents are named by the whole path, not
+// the copy by its name, which anybody can give.
+let runtimes = dynamic(["/usr/bin/runc", "/usr/sbin/runc", "/usr/local/sbin/runc", "/usr/bin/crun", "/usr/bin/containerd-shim-runc-v2", "/usr/local/bin/containerd-shim-runc-v2",
+    "/usr/bin/dockerd", "/usr/bin/containerd", "/usr/bin/conmon", "/usr/libexec/crio/conmon", "/usr/bin/podman", "/usr/bin/buildkitd"]);
+LinuxDeviceProcessEvents
+| where Timestamp > ago(lookback) and ActionType == "ProcessCreated"
+// The script an interpreter was given: the first word of its command line that is no option. With -c, -e,
+// -m or -r the program is in the command line and there is no file. BusyBox is a shell only under that name.
+| extend Argument = iff(ProcessCommandLine matches regex @"^\S+(\s+-\S+)*\s+-[a-zA-Z]*[cemr](\s|$)", "", extract(@"^(\S*busybox\s+)?\S+(\s+-\S+)*\s+([^\s-]\S*)", 3, ProcessCommandLine))
+| extend Script = case(
+    isnotempty(tostring(parse_json(AdditionalFields).ScriptPath)), tostring(parse_json(AdditionalFields).ScriptPath),
+    not(FileName matches regex interpreters or (FileName == "busybox" and ProcessCommandLine matches regex @"^(\S*busybox\s+)?(\S*/)?(sh|ash)\s")) or Argument == "", "",
+    Argument startswith "/", Argument,
+    strcat(ProcessCurrentDirectory, "/", Argument))
+| extend How = case(
+    IsMemfdExec == true and InitiatingProcessFolderPath !in (runtimes), "from memory",
+    FolderPath matches regex writable, "program in a writable directory",
+    Script matches regex writable, "script in a writable directory",
+    // ld-linux.so /tmp/x: the program is the loader, and what it loads is an argument.
+    IsLoaderExec == true and ProcessCommandLine matches regex @"\s/(tmp|var/tmp|dev/shm|dev/mqueue|run/shm|run/lock|run/user/[0-9]+)/", "through the dynamic loader",
+    "")
+| where How != ""
+| summarize Times = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp), SHA256 = take_any(SHA256),
+            CommandLine = take_any(ProcessCommandLine), ParentCommandLine = take_any(InitiatingProcessCommandLine)
+          by DeviceName, How, FolderPath, Script, AccountName, InitiatingProcessFileName, ContainerId
+| order by Times asc, LastSeen desc

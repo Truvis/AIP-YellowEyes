@@ -21,13 +21,16 @@ LinuxSensorEvents_CL
 | where TimeGenerated > ago(lookback + 2d)
 | where ActionType == "SensorDropped"
 | where ingestion_time() > ago(lookback)
+// A row that arrived twice counts once (a collector that is not sure sends again).
+| summarize arg_min(TimeGenerated, *) by SensorBootId, ReportId
 | extend d = parse_json(AdditionalFields)
 | extend Reason = tostring(d.Reason)
 | where Reason in ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch", "proc_read_blocked")
 // One row per device, session, reason and process: the number of reports, the sum of their
-// counts and what they were about. Reports without a process have empty process columns.
+// counts and what they were about. Reports without a process have empty process columns, and About
+// is an empty list where no report names anything (make_set alone would keep an empty string).
 | summarize Reports = count(), Total = sum(tolong(d.Count)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
-            About = make_set(tostring(d.About), 16), CommandLine = take_any(InitiatingProcessCommandLine)
+            About = make_set_if(tostring(d.About), isnotempty(d.About), 16), CommandLine = take_any(InitiatingProcessCommandLine)
           by DeviceName, SensorBootId, Reason, InitiatingProcessUniqueId, InitiatingProcessId,
              InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessAccountName
 // High: events are missing without a trace (the ring buffer was read by someone else, or file
@@ -39,4 +42,4 @@ LinuxSensorEvents_CL
 | project LastSeen, DeviceName, Severity, Reason, Total, Reports, About, InitiatingProcessFileName,
           InitiatingProcessFolderPath, InitiatingProcessId, InitiatingProcessAccountName, CommandLine,
           FirstSeen, InitiatingProcessUniqueId, SensorBootId
-| order by Severity asc, LastSeen desc
+| order by case(Severity == "High", 1, Severity == "Medium", 2, 3) asc, LastSeen desc

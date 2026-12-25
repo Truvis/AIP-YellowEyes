@@ -60,14 +60,34 @@ int audit_open(char *why, size_t n)
     return fd;
 }
 
-/* The message types that are passed on (ye_audit_type() in bpf/yelloweye.bpf.c has the same list). 1006 (AUDIT_LOGIN) is the kernel's own word that a
- * session id was given out. From 1100 on: what user space programs report about users. The two
- * credential types (1103, 1104, 1110) repeat what the session messages say, and 1107, 1111 to
- * 1130 other than 1112 and 1123 are not about users. */
-static int wanted_type(unsigned t)
+/* The message types that are passed on.
+ * From 1100 to 1199: what programs report (ye_audit_type() in bpf/yelloweye.bpf.c has the same list): about users,
+ * and what systemd says about its services. The two credential types (1103, 1104, 1110) repeat what the
+ * session messages say, and the others there are not about users.
+ * The rest are messages of the kernel itself, none of which needs a rule: that a session id was given out, that
+ * somebody changed the audit rules, that a security module refused something or was changed, that the
+ * firewall got new rules, that a network card listens to everything. Some of them exist only while
+ * auditing is switched on (1305, 1325, 1700), the others are sent at any time. */
+int from_kernel(unsigned t)
 {
     switch (t) {
     case 1006:             /* LOGIN */
+    case 1305:             /* CONFIG_CHANGE: a rule, the switch, the process id of auditd */
+    case 1325:             /* NETFILTER_CFG */
+    case 1326:             /* SECCOMP: a filter ended a process or was told to log */
+    case 1400:             /* AVC: SELinux and AppArmor */
+    case 1403: case 1404: case 1405:             /* MAC_POLICY_LOAD, MAC_STATUS, MAC_CONFIG_CHANGE */
+    case 1700:             /* ANOM_PROMISCUOUS */
+        return 1;
+    }
+    return 0;
+}
+
+static int wanted_type(unsigned t)
+{
+    switch (t) {
+    case 1107:             /* USER_AVC: SELinux, asked by a program (systemd, D-Bus) */
+    case 1130: case 1131:  /* SERVICE_START, SERVICE_STOP */
     case 1100: case 1101:  /* USER_AUTH, USER_ACCT */
     case 1102:             /* USER_MGMT */
     case 1105: case 1106:  /* USER_START, USER_END */
@@ -79,7 +99,37 @@ static int wanted_type(unsigned t)
     case 1132: case 1133:  /* GRP_MGMT, GRP_CHAUTHTOK */
         return 1;
     }
-    return 0;
+    return from_kernel(t);
+}
+
+/* How many messages of the kernel's own are passed on in a second, of each type. Anybody can make a security
+ * module or a filter of their own refuse something as often as they like, and neither logons nor a change of the
+ * policy must wait behind that. The rest is counted. LOGIN is not
+ * limited: it takes privilege, and the daemon follows sessions by it. */
+#define HELD_AFTER 500
+#define HELD_TYPES 16
+unsigned long long audit_held;
+int too_many(unsigned t)
+{
+    static __u64 since;
+    static struct { unsigned type, seen; } per[HELD_TYPES];    /* more places than from_kernel() has types */
+    __u64 now;
+    int i = 0;
+
+    if (t == 1006 || !from_kernel(t))
+        return 0;
+    now = now_ms();
+    if (now - since >= 1000) {
+        since = now;
+        memset(per, 0, sizeof(per));
+    }
+    while (i < HELD_TYPES - 1 && per[i].type && per[i].type != t)
+        i++;
+    per[i].type = t;
+    if (++per[i].seen <= HELD_AFTER)
+        return 0;
+    audit_held++;
+    return 1;
 }
 
 int audit_from_program;
@@ -127,7 +177,7 @@ unsigned audit_read(int fd)
         const struct nlmsghdr *h = (const void *)buf;
         size_t len = (size_t)r - sizeof(*h);
         __u32 type = h->nlmsg_type;
-        if (!wanted_type(type) || len > sizeof(out) - 4 || (type >= 1100 && is_copy(buf + sizeof(*h), len)))
+        if (!wanted_type(type) || len > sizeof(out) - 4 || (!from_kernel(type) && is_copy(buf + sizeof(*h), len)) || too_many(type))
             continue;
         memcpy(out, &type, 4);
         memcpy(out + 4, buf + sizeof(*h), len);

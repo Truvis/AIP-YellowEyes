@@ -2,7 +2,7 @@
 #: setting  AZURE_CONTAINER             name of the container
 #: setting  AZURE_PREFIX=yelloweye      blobs are PREFIX/dt=2026-12-24/hour=18/HOST-<time>-<id>.log.gz
 #: setting  AZURE_BATCH_SECONDS=300     a blob is written when it holds this many seconds
-#: setting  AZURE_BATCH_BYTES=10000000  or this many bytes, before compression
+#: setting  AZURE_BATCH_BYTES=10000000  or this many bytes, as Vector counts them: about twice what the events have before compression
 #: secret   AZURE_CONNECTION_STRING     of the storage account, with its key or (better) a SAS that may only create and write
 #: first    after AZURE_BATCH_SECONDS
 sinks:
@@ -17,5 +17,7 @@ sinks:
     compression: gzip
     encoding: {codec: text}
     framing: {method: newline_delimited}
-    batch: {timeout_secs: @AZURE_BATCH_SECONDS@, max_bytes: @AZURE_BATCH_BYTES@}
+    # Why there are two: s3.yaml.
+    batch: {timeout_secs: @AZURE_BATCH_SECONDS@, max_bytes: @AZURE_BATCH_BYTES@@EVENTS_HELD:-@}
+    batch: {timeout_secs: @AZURE_BATCH_SECONDS@, max_bytes: @AZURE_BATCH_BYTES@@EVENTS_HELD:+, max_events: 500@}
     acknowledgements: {enabled: true}

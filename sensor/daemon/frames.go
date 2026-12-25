@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"unsafe"
 )
 
 // hdrSize is the size of struct ye_hdr. maxFrame is the largest payload accepted: ye-kern never
@@ -36,12 +37,11 @@ var le = binary.LittleEndian
 // The reasons a record or one of its fields is refused. The read loop in main.go counts a
 // record that fails as one decode error (DecodeErrors in the heartbeat).
 var (
-	errShort    = errors.New("record shorter than its header")
-	errABI      = errors.New("record has an unknown ABI version")
-	errLength   = errors.New("record length does not match the frame")
-	errField    = errors.New("field runs past the end of the record")
-	errFieldLen = errors.New("field has the wrong size")
-	errPath     = errors.New("malformed path field")
+	errShort  = errors.New("record shorter than its header")
+	errABI    = errors.New("record has an unknown ABI version")
+	errLength = errors.New("record length does not match the frame")
+	errField  = errors.New("field runs past the end of the record")
+	errPath   = errors.New("malformed path field")
 )
 
 // readFrame returns the next frame. data is only valid until the next call: it points into
@@ -141,8 +141,15 @@ func (r *Record) bytes(id uint16) ([]byte, bool) {
 	return r.f[id], true
 }
 
-// u32 returns a field as a 32-bit number. A field that is shorter than four bytes is reported
-// as absent.
+// u64 returns a field as a 64-bit number, u32 as a 32-bit one. A field that is
+// too short for it is reported as absent.
+func (r *Record) u64(id uint16) (uint64, bool) {
+	b, ok := r.bytes(id)
+	if !ok || len(b) < 8 {
+		return 0, false
+	}
+	return le.Uint64(b), true
+}
 func (r *Record) u32(id uint16) (uint32, bool) {
 	b, ok := r.bytes(id)
 	if !ok || len(b) < 4 {
@@ -171,14 +178,19 @@ type Path struct {
 	Name   string // last component
 	Trunc  bool   // the root end is missing
 	Pseudo bool   // not reachable from a mount root (memfd, pipe, ...)
+	Other  bool   // as a mount namespace shows it that is not the process's own
 }
+
+// odd reports that the path need not be what it looks like: see Event.ns.
+func (p *Path) odd() bool { return p.Trunc || p.Other }
 
 // path decodes a path field: one flag byte, then segments leaf first, each a length byte
 // and that many name bytes. Two passes. The first checks that every segment lies inside the
 // field and adds up the size. The second writes the segments from the end of the result
 // towards its start, each with its slash in front, so the leaf comes last. An absent or empty
 // field is an empty Path and no error. A field without segments is the root "/", or nothing
-// when the flag says that the root end is missing.
+// when the flag says that the root end is missing. A path without its root end begins with "...", so that
+// it cannot pass for one that begins where it is cut: anybody can make directories 70 levels deep.
 func (r *Record) path(id uint16) (Path, error) {
 	var p Path
 	b, ok := r.bytes(id)
@@ -187,6 +199,7 @@ func (r *Record) path(id uint16) (Path, error) {
 	}
 	p.Trunc = b[0]&YE_PF_TRUNC != 0
 	p.Pseudo = b[0]&YE_PF_PSEUDO != 0
+	p.Other = b[0]&YE_PF_OTHERNS != 0
 	b = b[1:]
 	total, nseg := 0, 0
 	for i := 0; i < len(b); {
@@ -204,9 +217,14 @@ func (r *Record) path(id uint16) (Path, error) {
 		}
 		return p, nil
 	}
-	out := make([]byte, total)
-	w := total
-	first := true
+	lead := 0
+	if p.Trunc {
+		lead = 3
+	}
+	out := make([]byte, total+lead)
+	copy(out, "...")
+	w := total + lead
+	first, leaf := true, 0
 	for i := 0; i < len(b); {
 		n := int(b[i])
 		seg := b[i+1 : i+1+n]
@@ -215,12 +233,12 @@ func (r *Record) path(id uint16) (Path, error) {
 		w--
 		out[w] = '/'
 		if first {
-			p.Name = string(seg)
-			first = false
+			leaf, first = n, false
 		}
 		i += n + 1
 	}
-	p.Full = string(out)
+	p.Full = unsafe.String(&out[0], len(out)) // nothing writes to out from here on
+	p.Name = p.Full[len(p.Full)-leaf:]        // the end of the same text, not a copy of its own
 	return p, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -107,23 +108,67 @@ var benchLines = []string{
 	"mysql -h db.internal -u app --password=TelemetrySecret123 orders",
 }
 
-// benchRedact measures redaction over five typical command lines, one of which holds a secret,
-// with and without the pre-filter on needles. The difference between the two benchmarks that
-// call it is what the pre-filter saves.
-func benchRedact(b *testing.B, prefilter bool) {
+// benchArgs is benchLines as the kernel hands them over, and hostile as many bytes as it hands
+// over at most: made-up command lines that give the scanner as much to look at as possible. The
+// last one is the slowest that a search over random ones found.
+func benchArgs(line string) []byte { return []byte(strings.ReplaceAll(line, " ", "\x00") + "\x00") }
+
+func hostile() map[string]string {
+	fill := func(s string) string { return strings.Repeat(s, 4095/len(s)+1)[:4095] }
+	return map[string]string{
+		"needles": fill("curl mysql sshpass --password --user=a -u a -p authorization: ://eyJAKIA token= -pass -client -access -auth -api "),
+		"dashes":  fill("-"), "flags": fill("- "), "equals": fill("="), "colons": fill(":"), "ats": fill("@"),
+		"names": fill("token="), "short": fill("a "), "quotes": fill("'\""), "nested": fill(`sh -c "sh -c 'a \"b c\" d' e" `),
+		"urls": fill("a://b:c/"), "quotedurls": fill("a://'b://c"), "jwt": fill("-eyJaaaaaaaa"), "json": fill(`{"token":"x"},`), "letters": fill("p"),
+		"openquote": fill(`x\" "x`), "scripts": fill("mysql -px;"), "slowest": fill("' -'=\n"),
+	}
+}
+
+// BenchmarkRedact measures redaction over five typical command lines, one of which holds a
+// secret, and over each of the hostile ones, as arguments and as text.
+func BenchmarkRedact(b *testing.B) {
 	r, err := newRedactor(true)
 	if err != nil {
 		b.Fatal(err)
 	}
-	r.prefilter = prefilter
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = r.apply(benchLines[i%len(benchLines)])
+	b.Run("typical", func(b *testing.B) {
+		var areas [][]byte
+		for _, l := range benchLines {
+			areas = append(areas, benchArgs(l))
+		}
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = r.command(benchLines[i%len(benchLines)], areas[i%len(areas)], "", false)
+		}
+	})
+	b.Run("clean", func(b *testing.B) {
+		area := benchArgs(benchLines[0])
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = r.command(benchLines[0], area, "python3", false)
+		}
+	})
+	for name, line := range hostile() {
+		area := benchArgs(line)
+		b.Run("hostile/"+name+"/args", func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				_ = r.command(line, area, "sh", true)
+			}
+		})
+		one := append([]byte("sh\x00-c\x00"), line...) // the same as one argument
+		text := strings.ReplaceAll(string(one), "\x00", " ")
+		b.Run("hostile/"+name+"/script", func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				_ = r.command(text, one, "sh", true)
+			}
+		})
+		b.Run("hostile/"+name+"/text", func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				_ = r.apply(line)
+			}
+		})
 	}
 }
-func BenchmarkRedactPrefilter(b *testing.B)   { benchRedact(b, true) }
-func BenchmarkRedactNoPrefilter(b *testing.B) { benchRedact(b, false) }
 
 // BenchmarkJSONString measures the string encoder on a typical command line with one
 // character beyond ASCII.

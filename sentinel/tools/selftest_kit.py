@@ -8,6 +8,8 @@ that prove each checker actually catches the mistakes it claims to catch.
   4. gen_events.py -> validate_events.py                                 (must pass)
   5. ... then 9 deliberately broken event lines                          (each must fail)
   6. kqlcheck.js (if node is installed)                                  (must pass)
+  7. kqlrun_test.js, query_test.js, hunting_test.js: the queries run     (must pass)
+     over events and return the rows they should (needs node, too)
 
 Works on Linux, macOS and Windows: python3 sentinel/tools/selftest_kit.py
 Needs: pip install jsonschema; optional: node + npm install in tools/kqlcheck
@@ -178,8 +180,17 @@ def main():
         record(r.returncode == 0, "kqlcheck.js: all KQL parses and type-checks (with its own negative controls)")
         if r.returncode:
             print(r.stdout)
+        # The queries themselves, run by kqlrun.js. First the runner: it has to be right about the
+        # language before it can be right about a query.
+        for script, what in (("kqlrun_test.js", "the runner follows the documentation of KQL"),
+                             ("query_test.js", "the queries, the functions and every query in the documents return the rows they should"),
+                             ("hunting_test.js", "the hunting queries find the behaviour, its variants, and not the everyday thing next to it")):
+            r = subprocess.run([node, script], cwd=kq, capture_output=True, text=True, check=False)
+            record(r.returncode == 0, f"{script}: {what} ({(r.stdout.strip().splitlines() or ['no output'])[-1]})")
+            if r.returncode:
+                print("\n".join(x for x in r.stdout.splitlines() if not x.startswith("ok ")) + r.stderr)
     else:
-        print("SKIP  kqlcheck.js (needs node and `npm install` in tools/kqlcheck)")
+        print("SKIP  kqlcheck.js and the tests that run the queries (needs node and `npm install` in tools/kqlcheck)")
 
     # DCR transform: generated from redaction.py, only DCR-supported functions, rules hold
     dcr = json.loads((TOOLS.parent / "dcr.template.json").read_text(encoding="utf-8"))

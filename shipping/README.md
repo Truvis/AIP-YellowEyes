@@ -72,13 +72,13 @@ ship: yelloweye-ship@http runs: from /var/log/yelloweye to Any collector that ta
 ship: delivered: the destination has confirmed the first 259286 bytes of events
 ```
 
-When the destination confirms nothing within 45 seconds, `setup.sh` shows what it answered and ends with exit code 3. The shipper stays and keeps trying.
+When the destination confirms nothing within 45 seconds, `setup.sh` shows what it answered and ends with exit code 3. The shipper stays and keeps trying. (For a bucket, where the first object takes five minutes, it looks for complaints for 15 seconds.) Exit code 1 means that nothing was set up. `get.sh` ends with 4 then, because the sensor is installed.
 
 "Delivered" is the destination's answer, not a guess: the shipper's position in the files moves only when it has confirmed them. The program that does the work is [Vector](https://vector.dev) (MPL-2.0), one static file. `setup.sh` takes the one of the host if it is 0.60 or newer, and otherwise fetches 0.60.0 and compares it with the checksum written in the script. It runs under an account of its own, `yelloweye-ship`, that can read the event files and write its own directory, and nothing else.
 
 ## Destinations
 
-Below, `D` stands for `sudo /opt/yelloweye/shipping/setup.sh`. Every destination reached over HTTP also takes `HTTPS_PROXY=http://proxy.example.com:3128`.
+Below, `D` stands for `sudo /opt/yelloweye/shipping/setup.sh`. Every destination reached over HTTP also takes `HTTPS_PROXY=http://proxy.example.com:3128`. What signs in there goes through it as well, except for the address inside the machine at which a cloud gives it its role.
 
 ### Amazon S3, and stores like it
 
@@ -90,7 +90,7 @@ D s3 --env-file /root/s3.env                                                 # e
 D s3 --set S3_BUCKET=logs --set S3_ENDPOINT=https://minio.example.com:9000   # MinIO, R2, Wasabi, Ceph: with the keys as above
 ```
 
-An object holds five minutes or 10 MB of events, whichever comes first (`S3_BATCH_SECONDS`, `S3_BATCH_BYTES`), as gzipped JSON lines. Its place says when the events happened:
+An object holds five minutes of events (`S3_BATCH_SECONDS`), or about 5 MB of them before compression, which is some 7,000: that is where `S3_BATCH_BYTES=10000000` ends one, because Vector counts what an event takes in its memory. They are gzipped JSON lines. When a lot is waiting, after an outage or on the first day, it goes out in objects of 1,000 events first, so that the shipper does not need more memory than it may have: 220 MB and 2.1 GB of event files from 72 hours took it 70 to 130 MB of memory (without this 830 MB, and more than the unit allows). The place of an object says when the events happened:
 
 ```text
 s3://my-logs/yelloweye/dt=2026-12-24/hour=11/web-01-20261224T110512Z-0b7f3c52-6f0e-4e0e-9a55-0d6b3f6d1c11.json.gz
@@ -135,7 +135,7 @@ D kafka --set KAFKA_BROKERS=my-namespace.servicebus.windows.net:9093 --set KAFKA
 
 ### A directory or a share
 
-For an NFS or SMB share, a disk that is carried over an air gap, or a tool that collects from a directory. **Before:** the directory, and the right for the account `yelloweye-ship` to write into it.
+For an NFS or SMB share, a disk that is carried over an air gap, or a tool that collects from a directory. **Before:** the directory, and the right for the account `yelloweye-ship` to write into it. It cannot be below `/home`, `/root`, `/run/user`, `/tmp` or `/var/tmp`, which the service does not see. A share has to be mounted when you set it up. When it is not mounted later, after a start of the host for example, the shipper waits for it and does not write into the empty directory in its place.
 
 ```bash
 sudo install -d -g yelloweye-ship -m 2770 /srv/staging      # the account is there after the first run of setup.sh
@@ -165,7 +165,7 @@ index=linux sourcetype="yelloweye:json" ActionType=LogonFailed | stats count by 
 
 ### Elastic
 
-**Before:** the index template, and an API key or an account that may write to the data stream `logs-yelloweye-default` (privileges `auto_configure` and `create_doc`).
+**Before:** the index template, and an API key or an account that may write to the data stream `logs-yelloweye-default` (privileges `auto_configure` and `create_doc`). It needs no privilege on the cluster: the shipper asks neither for its version nor for its health.
 
 ```bash
 curl -u elastic -H 'Content-Type: application/json' -X PUT https://elastic.example.com:9200/_index_template/yelloweye \
@@ -262,12 +262,13 @@ SELECT DeviceName, ActionType, count(*) AS events FROM events GROUP BY ALL ORDER
 
 ## What you can count on
 
-- **Everything arrives, some of it twice.** The shipper goes on from the last place the destination confirmed. After a crash, a restart or an outage it sends the last few hundred events again. `DeviceName`, `SensorBootId` and `ReportId` together name an event; `duckdb.sql` shows how to keep one of each. OpenSearch replaces the first copy by itself, because the event has its own ID there.
+- **Everything arrives, some of it twice.** The shipper goes on from the last place the destination confirmed. After an outage or a refusal it sends the last few hundred events again, and after a crash or a loss of power those of the last minutes: the place is written to the disk every one to ten minutes, because every write is an event that is shipped too. `DeviceName`, `SensorBootId` and `ReportId` together name an event; `duckdb.sql` shows how to keep one of each. OpenSearch replaces the first copy by itself, because the event has its own ID there.
 - **An outage loses nothing** as long as the sensor keeps its files. The one-line installer sets `"keep-hours": 72`. A destination that is away longer than that loses the oldest hours, so set it to the longest outage you want to survive, and see to the disk.
-- **Neither does a mistake.** Vector by itself drops what a destination refuses (a token that ran out, a bucket that is gone) and goes on behind it. [`run.sh`](run.sh) prevents that: on a refusal it stops Vector and starts it again at the last confirmed place, until the destination takes the events. Between the tries is a pause, which grows from ten seconds to five minutes.
-- **An event the destination will never take does not stop the rest for ever.** When it objects to the *contents* of an event (a field of the wrong type, one that is too long), the events go out in small requests from then on, and that one is tried for an hour. Then it is passed over, and the journal says so and how many events were in those requests. Elasticsearch, OpenSearch and Loki keep the others of a request; most destinations drop the up to 19 others with it. When more than five requests in a row are refused (five more for every further hour), or nothing behind them is taken, that is not an event but a setting, and nothing is passed over.
+- **Neither does a mistake.** Vector by itself drops what a destination refuses (a token that ran out, a bucket that is gone) and goes on behind it. [`run.sh`](run.sh) prevents that: on a refusal it stops Vector and starts it again at the last confirmed place, until the destination takes the events. Between the tries is a pause, which grows from ten seconds to five minutes. (Where events come in as syslog, nothing can be sent again: [One host that sends for others](#one-host-that-sends-for-others).)
+- **An event the destination will never take does not stop the rest for ever.** When it objects to the *contents* of an event (a field of the wrong type, one that is too long), the events go out in small requests from then on, and that one is tried for an hour. Then it is passed over, and the journal says so and how many events were in those requests. Elasticsearch, OpenSearch and Loki keep the others of a request; most destinations drop the up to 19 others with it. When more than five requests in a row are refused (five more for every further hour), or nothing behind them is taken, that is not an event but a setting, and nothing is passed over. One gap is left: when a destination that refused everything like that takes events again in the very seconds of such a try, the few requests it refused just before are passed over with it.
 - **A hole can be seen.** `ReportId` counts up by one per event and start of the sensor. In Sentinel that is [`reportid-gaps.kql`](../sentinel/queries/reportid-gaps.kql); `duckdb.sql` has the same as SQL.
 - **It never comes before the host's work**: a low priority (`nice` 10), a fifth of the usual CPU share, 512 MB at most.
+- **One destination does not have the secrets of another.** Each is a service of its own that cannot open the secrets of the others. They run under one account, though, so that is no wall against somebody who has taken one of them over.
 
 **How much.** An event is about 820 bytes in the Defender format: the 4,844 events of one test recording are 4.0 MB, and 78 KB as one gzip file, the form in which they travel and lie in a bucket. (A test repeats itself more than a real host does, so expect less compression.) How many events a day a host makes depends on the profile and on what it does; measure one with `ls -l /var/log/yelloweye` before you buy a licence for a thousand.
 
@@ -277,16 +278,17 @@ SELECT DeviceName, ActionType, count(*) AS events FROM events GROUP BY ALL ORDER
 sudo ./setup.sh --status                    # what runs, how far it is, the last errors; exit code 3 when something is wrong
 journalctl -u yelloweye-ship@s3 -f
 sudo ./setup.sh s3 --name s3-archive ...    # a second one of the same kind
+sudo ./setup.sh --update                    # Vector, run.sh and the unit of this kit; get.sh does it too
 sudo ./setup.sh --remove s3                 # stop it, and delete its configuration, secrets and position
 sudo ./setup.sh --uninstall                 # all of them, and Vector
 ```
 
 ```text
 ship: http: active, 58 MiB of memory
-ship: http: 259286 of 646198 bytes in the event files confirmed by the destination
+ship: http: 259286 of 646198 bytes in the event files confirmed by the destination, the last of them at 11:05:12
 ```
 
-To change a setting or a secret, run `setup.sh` again with all of them: it writes the configuration anew and goes on at the same place.
+To change a setting or a secret, run `setup.sh` again with all of them: it writes the configuration anew and goes on at the same place. For a new version of the kit that is not needed: the one-line installer, or `setup.sh --update`, puts the new programs in place, starts again what was running, and keeps every setting.
 
 | Where | What |
 |---|---|
@@ -295,13 +297,15 @@ To change a setting or a secret, run `setup.sh` again with all of them: it write
 | `/var/lib/yelloweye-ship/NAME/` | How far it is |
 | `yelloweye-ship@NAME.service` | The service. For another limit of memory: `sudo systemctl edit yelloweye-ship@NAME` |
 
-**Hosts without the internet.** Put `vector-0.60.0-x86_64-unknown-linux-musl.tar.gz` (or `-aarch64-`) from `https://packages.timber.io/vector/0.60.0/` next to `setup.sh`, or name a mirror of yours with `--set VECTOR_URL=https://mirror.example.com/...`. The checksum has to match either way.
+**Hosts without the internet.** Put `vector-0.60.0-x86_64-unknown-linux-musl.tar.gz` (or `-aarch64-`) from `https://packages.timber.io/vector/0.60.0/` next to `setup.sh`, say where it is with `--set VECTOR_URL=/root/vector-0.60.0-x86_64-unknown-linux-musl.tar.gz` (with `get.sh --ship` as well), or name a mirror of yours with `--set VECTOR_URL=https://mirror.example.com/...`. The checksum has to match in any case. An update that needs another version of Vector and cannot fetch it says so and goes on with the one that is there.
 
 | What you see | What it is |
 |---|---|
 | `the destination has not confirmed anything yet`, with an error above it | The error is the destination's or the network's. The shipper keeps trying; put the setting right and run `setup.sh` again |
 | Restarts in the journal, `the destination did not take some events` | It refuses them. The line before says why (401, 403: the secret or a right; 404: the name of the bucket, index or stream). Nothing is lost meanwhile. When you have put it right on the other side, the next try is at most five minutes away; `sudo systemctl restart yelloweye-ship@NAME` makes it now |
 | `the destination objects to some events` | The same for what is in an event. The line before has the destination's reason, often a field whose type does not fit the mapping. Mend that within the hour, and nothing is passed over |
+| `nothing is mounted at ...` | The directory of `file` is on a share that is not mounted. The shipper looks every ten seconds and goes on when it is |
+| `they go out in smaller objects`, `back to objects of the usual size` | A lot of events is waiting for a bucket, and then no longer |
 | `passed over N events` | The hour was over: that many events were in requests that were refused for their contents. They are still in the event files for as long as the sensor keeps them |
 | `0 of N bytes confirmed` for five minutes with S3, Blob or Cloud Storage | Normal: an object is written when five minutes are full |
 | Stopping a shipper with `--receive` takes half a minute | Vector waits that long for the sensors that are connected |
@@ -311,6 +315,8 @@ To change a setting or a secret, run `setup.sh` again with all of them: it write
 ## An agent you already have
 
 Any agent that can follow a file with JSON lines will do. These configurations are complete, and what they have in common is the part that is easily got wrong: start at the beginning of a new file, remember the position on disk, know a file by its contents and not by its inode, take lines of up to 1 MB, and try again for ever.
+
+One of them can lose events in a long outage. Fluent Bit reads on while the destination is away and keeps what it has read on the disk, and the configuration limits that to 2 GB (`storage.total_limit_size`). When it is full, the oldest go. It is there because a full disk is worse; raise it if you have the room and a busy host. The others stop reading and wait.
 
 | File | For | Tested with |
 |---|---|---|
@@ -343,7 +349,14 @@ sudo systemctl edit yelloweyed      # [Service]
 sudo systemctl restart yelloweyed
 ```
 
-This is plain text on the wire, and syslog has no answers: what is under way when the relay stops is lost to it (the sensor counts what it could not send, and its files have everything). Use it inside a network you trust, and keep the files for a few days. Where each host can reach the destination, let each host send.
+This is plain text on the wire, and syslog has no answers. That makes a relay weaker than a shipper on every host:
+
+- **What the relay cannot deliver it cannot read again.** When the destination is away, it holds a few requests and then reads no more, so the connections of the senders stand still. S3, Sentinel and any HTTP collector may also refuse for a while (a token that ran out) with the same effect. With the other destinations a request that is refused is lost. There the relay closes its port, so that the senders notice, and tries again after ten seconds, then twenty, up to five minutes; each try can cost another request. What is under way when a relay crashes is lost too.
+- **What a sensor cannot send it does not keep for later.** It counts it, in every heartbeat, and its files have everything. Keep them for a few days. A sender such as rsyslog can have a queue of its own.
+- **Use `tcp:`.** With `udp:` a sender does not notice that nobody listens.
+- **A bucket takes memory for every sender.** Up to 500 events of each host wait in memory for their object, about 1.8 MB, and at the change of the hour twice that. For more than a hundred busy hosts, lower `S3_BATCH_SECONDS` or give the service more (`sudo systemctl edit yelloweye-ship@NAME`, `MemoryHigh=` and `MemoryMax=`).
+
+Use it inside a network you trust. Where each host can reach the destination, let each host send.
 
 ## Without systemd, in a container, with your own Vector
 
@@ -353,11 +366,11 @@ This is plain text on the wire, and syslog has no answers: what is under way whe
 ./setup.sh --print s3 --set S3_BUCKET=my-logs --set S3_REGION=eu-central-1 > yelloweye-s3.yaml
 ```
 
-Vector 0.60 or newer runs it. Give it the event files, a directory for `data_dir`, and the secrets as files where the configuration says. Start it through [`run.sh`](run.sh) and not by itself: [without it](#what-you-can-count-on) a refused request is lost.
+Vector 0.60 or newer runs it. Give it the event files, a directory for `data_dir`, and the secrets as files where the configuration says. Start it through [`run.sh`](run.sh) and not by itself: [without it](#what-you-can-count-on) a refused request is lost. For a bucket the configuration is a little different from the one `setup.sh` installs: an object ends at 500 events, so that a Vector without `run.sh` gets by with its memory too.
 
 ## What was tested, and against what
 
-[`exec-corpus/shipping/lab.py`](../exec-corpus/shipping/lab.py) sends 2,500 recorded events of the sensor to each destination while files grow and a new one begins. On the way the receiver is taken away, the shipper is killed with SIGKILL, and the credentials are refused for a while. Then every event has to be there, unchanged. A second run with a wrong secret has to deliver nothing and say so. The same test with Vector alone, without `run.sh`, loses 500 of 2,500 events when Splunk, LogScale or Cloud Storage refuse the credentials for four seconds. `lab.py --poison` makes 12 of 3,000 events ones that the destination has to refuse, and [`guard.py`](../exec-corpus/shipping/guard.py) tries `run.sh` with everything Vector can say. Results: [`exec-corpus/results/v11/shipping.md`](../exec-corpus/results/v11/shipping.md).
+[`exec-corpus/shipping/lab.py`](../exec-corpus/shipping/lab.py) sends 2,500 recorded events of the sensor to each destination while files grow and a new one begins. On the way the receiver is taken away, the shipper is killed with SIGKILL, and the credentials are refused for a while. Then every event has to be there, unchanged. A second run with a wrong secret has to deliver nothing and say so. The same test with Vector alone, without `run.sh`, loses 500 of 2,500 events when Splunk, LogScale or Cloud Storage refuse the credentials for four seconds. `lab.py --poison` makes 12 of 3,000 events ones that the destination has to refuse, `lab.py --backlog 220` has three days of event files wait for a bucket and looks at the memory, and [`guard.py`](../exec-corpus/shipping/guard.py) tries `run.sh` with everything Vector can say. Results: [`exec-corpus/results/v11/shipping.md`](../exec-corpus/results/v11/shipping.md).
 
 | Tested against | Destinations |
 |---|---|

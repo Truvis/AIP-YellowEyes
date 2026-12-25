@@ -110,6 +110,7 @@ type auditMsg struct {
 	t    time.Time
 	head map[string]string
 	msg  map[string]string
+	raw  string // the text behind the time stamp
 }
 
 // parseAudit takes a message apart. Values are written in three ways: in double quotes, as bare
@@ -136,6 +137,7 @@ func parseAudit(b []byte) (auditMsg, bool) {
 	}
 	k, _ := strconv.ParseInt(ms, 10, 64)
 	m.t = time.Unix(n, k*int64(time.Millisecond)).UTC()
+	m.raw = rest
 	head, msg, _ := strings.Cut(rest, " msg='")
 	m.head = auditPairs(head)
 	// The program's part ends at the last quote: a value inside may have one of its own.
@@ -146,7 +148,8 @@ func parseAudit(b []byte) (auditMsg, bool) {
 	return m, true
 }
 
-var encodable = map[string]bool{"acct": true, "exe": true, "cmd": true, "cwd": true, "grp": true, "new_group": true}
+var encodable = map[string]bool{"acct": true, "exe": true, "cmd": true, "cwd": true, "grp": true, "new_group": true,
+	"comm": true, "name": true, "path": true, "profile": true, "key": true, "unit": true, "peer": true, "target": true, "dir": true}
 
 // auditPairs splits name=value pairs. The first one of a name counts: what follows may have been
 // put there by whoever chose a value. op= is the exception in form: "op=adding user to group" has
@@ -261,6 +264,9 @@ func (s *Sensor) onAudit(b []byte) {
 		return
 	}
 	l.messages++
+	if s.policyMessage(typ, m) {
+		return
+	}
 	pid, uid, ses := auditNum(m.head, "pid"), auditNum(m.head, "uid"), auditNum(m.head, "ses")
 	p := s.cache.pid(pid)
 	if p == nil {
@@ -331,7 +337,7 @@ func (s *Sensor) onAudit(b []byte) {
 
 // attempt notes a method that did not work on a connection that is still open.
 func (l *logons) attempt(pid uint32, p *Proc, m auditMsg) {
-	if t, ok := l.pamSaid[pid]; ok && m.t.Sub(t) < failGrace {
+	if t, ok := l.pamSaid[pid]; ok && recent(m.t, t, failGrace) {
 		return
 	}
 	f := l.failing[pid]
@@ -432,7 +438,7 @@ func (s *Sensor) logonEvent(action string, m auditMsg, p *Proc, uid, ses uint32,
 	}
 	s.claimed(&a, m, p)
 	s.addActorIds(e, p, m, ses)
-	e.S("AdditionalFields", a.String())
+	e.AF(&a)
 	s.emit(e, m.t)
 }
 
@@ -465,13 +471,23 @@ func systemProgram(p string) bool {
 }
 
 // openedBy finds the login program behind the first program of a new session: its parent, or one
-// further up, since a login program works through children of its own. nil when there is none.
+// further up, since a login program works through children of its own. nil when there is none. Not
+// every program that has to do with accounts opens sessions: sudo keeps the one it is in, a web server
+// has none, and systemd is the ancestor of everything, so it counts only as the first program itself,
+// which the user's own systemd is.
 func (s *Sensor) openedBy(p *Proc) *Proc {
 	q := p
 	for i := 0; i < 4 && q != nil; i++ {
-		if q != p || q.FileName == "systemd" { // the user's own systemd is the first program of its session
-			if logonType(q.FileName, "") != "Other" && systemProgram(q.FolderPath) {
-				return q
+		if systemProgram(q.FolderPath) && !q.odd {
+			switch logonType(q.FileName, "") {
+			case "RemoteInteractive", "Interactive", "Batch":
+				if q != p {
+					return q
+				}
+			case "Service":
+				if q == p {
+					return q
+				}
 			}
 		}
 		q = s.cache.pid(q.PPid)
@@ -488,6 +504,9 @@ func (s *Sensor) addActorIds(e *Event, p *Proc, m auditMsg, ses uint32) {
 	}
 	if ses != unsetID {
 		q.Session = ses
+	}
+	if q.LoginUID != p.LoginUID || q.Session != p.Session {
+		q.changed()
 	}
 	s.addActor(e, &q)
 }
@@ -567,7 +586,7 @@ func (s *Sensor) accountEvent(typ uint32, op string, m auditMsg, p *Proc, uid, s
 			break
 		}
 		key := strings.Join([]string{action, w, grp, what, strconv.FormatBool(failed), strconv.Itoa(int(p.Pid))}, "\x00")
-		if last, ok := s.logon.recent[key]; ok && m.t.Sub(last) < 2*time.Second {
+		if last, ok := s.logon.recent[key]; ok && recent(m.t, last, 2*time.Second) {
 			seen = true
 			continue
 		}
@@ -613,7 +632,7 @@ func (s *Sensor) writeAccount(action, op, acct, grp string, id uint32, aboutGrou
 	}
 	s.claimed(&a, m, p)
 	s.addActorIds(e, p, m, ses)
-	e.S("AdditionalFields", a.String())
+	e.AF(&a)
 	s.emit(e, m.t)
 }
 
@@ -649,7 +668,7 @@ func (s *Sensor) logonTick(now time.Time, all bool) {
 	}
 	wait := l.nameless[:0]
 	for _, w := range l.nameless {
-		over := all || now.Sub(w.t) >= nameGrace
+		over := all || !recent(now, w.t, nameGrace)
 		// What there is no more when the time is up may have been deleted meanwhile, but a new
 		// account does not get the name of an earlier one.
 		name := s.users.changed(w.id, w.group, over && !w.isNew)
@@ -662,7 +681,7 @@ func (s *Sensor) logonTick(now time.Time, all bool) {
 	clear(l.nameless[len(wait):])
 	l.nameless = wait
 	for ses, w := range l.waiting {
-		if !all && now.Sub(w.t) < logonGrace {
+		if !all && recent(now, w.t, logonGrace) {
 			continue
 		}
 		delete(l.waiting, ses)
@@ -692,23 +711,24 @@ func (s *Sensor) logonTick(now time.Time, all bool) {
 		a.S("Source", w.from)
 		q := *w.p
 		q.Session, q.LoginUID = ses, w.uid
+		q.changed()
 		s.addActor(e, &q)
-		e.S("AdditionalFields", a.String())
+		e.AF(&a)
 		s.emit(e, w.t)
 	}
 	for pid, f := range l.failing {
-		if all || now.Sub(f.last) >= failGrace || f.p.exitedAt != 0 {
+		if all || !recent(now, f.last, failGrace) || f.p.exitedAt != 0 {
 			delete(l.failing, pid)
 			s.triesEvent(f)
 		}
 	}
 	for k, t := range l.recent {
-		if now.Sub(t) > time.Minute {
+		if !recent(now, t, time.Minute) {
 			delete(l.recent, k)
 		}
 	}
 	for k, t := range l.pamSaid {
-		if now.Sub(t) > failGrace {
+		if !recent(now, t, failGrace) {
 			delete(l.pamSaid, k)
 		}
 	}
@@ -735,6 +755,6 @@ func (s *Sensor) triesEvent(f *failedTry) {
 	a.S("FailureReason", "no_method_succeeded")
 	a.I("Attempts", f.n)
 	s.addActor(e, f.p)
-	e.S("AdditionalFields", a.String())
+	e.AF(&a)
 	s.emit(e, f.last)
 }

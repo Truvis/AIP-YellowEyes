@@ -33,7 +33,14 @@ var ecsTypes = map[string]ecsType{
 	"PasswordChangeAttempt": {"iam", "change", ""}, "UserAccountCreated": {"iam", "creation", ""}, "UserAccountDeleted": {"iam", "deletion", ""},
 	"UserAccountModified": {"iam", "change", ""}, "UserAccountAddedToLocalGroup": {"iam", "change", ""}, "UserAccountRemovedFromLocalGroup": {"iam", "change", ""},
 	"SecurityGroupCreated": {"iam", "creation", ""}, "SecurityGroupDeleted": {"iam", "deletion", ""},
-	"SensorHeartbeat": {"host", "info", ""}, "SensorDropped": {"host", "info", ""},
+	"FileAttributesChanged": {"file", "change", ""}, "FileTimesChanged": {"file", "change", ""}, "DirectoryCreated": {"file", "creation", ""},
+	"DirectoryDeleted": {"file", "deletion", ""}, "FileRead": {"file", "access", ""}, "RawDeviceOpened": {"file", "access", ""}, "FileOpenedByHandle": {"file", "access", ""}, "FileAccessDenied": {"file", "access", "failure"},
+	"OperationDenied": {"process", "access", "failure"}, "SystemCall": {"process", "info", ""}, "ProcessMemoryRead": {"process", "access", ""},
+	"ProcessSignaled": {"process", "access", ""}, "TerminalInputInjected": {"process", "change", ""}, "UnixSocketConnected": {"network", "connection", "success"},
+	"ServiceStarted": {"host", "info", ""}, "ServiceStopped": {"host", "info", ""}, "SecurityPolicyDenied": {"process", "access", "failure"},
+	"SecurityPolicyChanged": {"configuration", "change", ""}, "AuditConfigChanged": {"configuration", "change", ""}, "FirewallRulesChanged": {"configuration", "change", ""},
+	"PromiscuousModeChanged": {"configuration", "change", ""},
+	"SensorHeartbeat":        {"host", "info", ""}, "SensorDropped": {"host", "info", ""},
 }
 
 // ecsField places one column. The entries of a list are sorted so that the fields of one object

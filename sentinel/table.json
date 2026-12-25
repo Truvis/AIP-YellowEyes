@@ -18,7 +18,7 @@
         { "name": "FolderPath", "type": "string", "description": "Full path including the file name" },
         { "name": "SHA256", "type": "string", "description": "SHA256 of FolderPath" },
         { "name": "FileSize", "type": "long", "description": "Bytes" },
-        { "name": "FileMode", "type": "string", "description": "Octal mode after a chmod, e.g. 4755" },
+        { "name": "FileMode", "type": "string", "description": "Octal mode, e.g. 4755: of the program for ProcessCreated, after the change for FileModeChanged" },
         { "name": "PreviousFileName", "type": "string", "description": "Rename source name" },
         { "name": "PreviousFolderPath", "type": "string", "description": "Rename source path" },
         { "name": "ProcessId", "type": "long", "description": "PID (tgid) of the process the event is about" },

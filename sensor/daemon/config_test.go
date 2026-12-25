@@ -44,7 +44,7 @@ func mustBuild(t testing.TB, text string) *settings {
 func configured(t testing.TB, text string) (*Sensor, *capture) {
 	st := mustBuild(t, text)
 	s, c := testSensor(t)
-	s.sw, s.filt, s.reps, s.watch = st.sw, st.filt, newRepeats(st.reps), st.watch
+	s.sw, s.filt, s.reps, s.watch, s.raw = st.sw, st.filt, newRepeats(st.reps), st.watch, st.raw
 	return s, c
 }
 
@@ -65,7 +65,7 @@ func TestConfigSyntax(t *testing.T) {
 	if r := st.filt.rules[0]; r.name != "a // b /* c */ , ]" || r.when[0].pats[0].text != `/x"/*,}` {
 		t.Errorf("a comment sign inside a text was taken for one: %+v", r)
 	}
-	if st := mustBuild(t, "  // nothing\n"); st.sw.profile != "balanced" {
+	if st := mustBuild(t, "  // nothing\n"); st.sw.profile != "verbose" || !st.raw || len(st.reps) != 0 {
 		t.Error("an empty file is not the defaults")
 	}
 }
@@ -96,7 +96,7 @@ func TestConfigMistakes(t *testing.T) {
 		{`{"events": {"SensorHeartbeat": false}}`, "reports on itself"},
 		{`{"modules": ["files"]}`, "unknown module"},
 		{`{"filters": [{"action": "drop", "events": "FileCreated"}]}`, "needs a name"},
-		{`{"filters": [{"name": "a", "action": "dorp", "events": "FileCreated"}]}`, "drop or keep"},
+		{`{"filters": [{"name": "a", "action": "dorp", "events": "FileCreated"}]}`, "drop, keep or tag"},
 		{`{"filters": [{"name": "a", "action": "drop"}]}`, "about everything"},
 		{`{"filters": [{"name": "a", "action": "drop", "when": {"FileNam": "x"}}]}`, "unknown column \"FileNam\""},
 		{`{"filters": [{"name": "a", "action": "drop", "when": {"FileName": []}}]}`, "no patterns"},
@@ -322,8 +322,8 @@ func TestFilters(t *testing.T) {
 	if strings.Join(got, " ") != "/build/x.sh /build/.ssh/authorized_keys /srv/a.o 192.0.2.4 /x" {
 		t.Errorf("written: %v", got)
 	}
-	if s.filt.dropped() != 3 || s.filt.json() != `{"build trees":1,"health check":1,"syscall names":1}` {
-		t.Errorf("counted: %d %s", s.filt.dropped(), s.filt.json())
+	if s.filt.dropped() != 3 || s.filt.json(false) != `{"build trees":1,"health check":1,"syscall names":1}` {
+		t.Errorf("counted: %d %s", s.filt.dropped(), s.filt.json(false))
 	}
 	// The sensor's own reports pass every filter, and the switches.
 	s.dropped("ring_full", 5, "", time.Now())
@@ -341,8 +341,8 @@ func TestProfileFilters(t *testing.T) {
 	for _, c := range []struct {
 		conf string
 		want int
-	}{{`{}`, 5}, {`{"profile_filters": false}`, 8}, {`{"profile": "verbose"}`, 8}, {`{"profile": "minimal"}`, 0},
-		{`{"filters": [{"name": "k", "action": "keep", "events": "FileModified", "when": {"FolderPath": "/var/lib/dpkg/*"}}]}`, 6}} {
+	}{{`{"profile": "balanced"}`, 5}, {`{"profile": "balanced", "profile_filters": false}`, 8}, {`{}`, 8}, {`{"profile": "minimal"}`, 0},
+		{`{"profile": "balanced", "filters": [{"name": "k", "action": "keep", "events": "FileModified", "when": {"FolderPath": "/var/lib/dpkg/*"}}]}`, 6}} {
 		s, cp := configured(t, c.conf)
 		feed(t, s, recs...)
 		if n := len(cp.events(t)); n != c.want {
@@ -351,7 +351,7 @@ func TestProfileFilters(t *testing.T) {
 	}
 	// What starts programs is written although it lies where the noise is, and so is a file with
 	// a second name: opened as /tmp/x, it can be /etc/passwd.
-	s, cp := configured(t, `{}`)
+	s, cp := configured(t, `{"profile": "balanced"}`)
 	kept := []string{"/run/systemd/system/x.service", "/run/systemd/system/ssh.service.d/x.conf", "/run/udev/rules.d/9.rules", "/home/a/.local/share/systemd/user/x.service",
 		"/var/lib/rancher/k3s/server/manifests/x.yaml", "/var/lib/dpkg/info/bash.postinst", "/var/lib/cloud/scripts/per-boot/x", "/var/lib/postgresql/.ssh/authorized_keys", "/var/lib/x/.bashrc", "/etc/init.d/x.lock"}
 	for _, p := range kept {
@@ -445,6 +445,21 @@ func TestRepeats(t *testing.T) {
 	s.writeRepeats(time.Unix(1790009999, 0), true)
 	if s.reps.bytes != 0 || len(s.reps.seen) != 0 {
 		t.Errorf("%d bytes in %d entries are left after the end", s.reps.bytes, len(s.reps.seen))
+	}
+	// Nor by number: what does not fit any more is written every time, and what is in it goes on being counted.
+	n = len(c.lines)
+	for i := 0; i < maxRepeats+10; i++ {
+		e := s.begin("DnsQuery", time.Unix(5, 0))
+		e.S("RemoteUrl", strconv.Itoa(min(i, maxRepeats))) // the last ten are all the same
+		s.emit(e, time.Unix(1790000000, 0))
+	}
+	if len(c.lines) != n+maxRepeats+10 || len(s.reps.seen) != maxRepeats {
+		t.Errorf("%d events written and %d entries, want %d and %d", len(c.lines)-n, len(s.reps.seen), maxRepeats+10, maxRepeats)
+	}
+	e := s.begin("DnsQuery", time.Unix(5, 0))
+	e.S("RemoteUrl", "7")
+	if s.emit(e, time.Unix(1790000000, 0)); len(c.lines) != n+maxRepeats+10 {
+		t.Error("a repeat of what is in the full table was written")
 	}
 }
 
@@ -587,7 +602,7 @@ func TestKernMasks(t *testing.T) {
 	}
 	sw, _ = newSwitches("verbose", map[string]bool{"FileSystemMounted": false, "ConnectionSuccess.Udp": false, "ProcessExited": false})
 	k, skip := sw.kernMasks()
-	if skip != 1<<YE_SC_MOUNT|1<<YE_SC_MOVE_MOUNT || k&(1<<YE_K_UDP) != 0 || k&(1<<YE_K_TCP_CONNECT) == 0 || k&(1<<YE_K_EXIT) == 0 {
+	if skip != 1<<(YE_SC_MOUNT-YE_SC_OP_FIRST)|1<<(YE_SC_MOVE_MOUNT-YE_SC_OP_FIRST) || k&(1<<YE_K_UDP) != 0 || k&(1<<YE_K_TCP_CONNECT) == 0 || k&(1<<YE_K_EXIT) == 0 {
 		t.Errorf("%x %x", k, skip)
 	}
 	s, c := testSensor(t)
@@ -600,15 +615,17 @@ func TestKernMasks(t *testing.T) {
 }
 
 func TestWatchKeys(t *testing.T) {
-	w, err := newWatchList([]string{"/etc/shadow", "*/.ssh/id_*", "!*.pub", "/a/averyveryveryverylongdirectoryname/*"}, []string{"*/release_agent", "/x/shadow"})
+	w, err := newWatchList([]string{"/etc/shadow", "*/.ssh/id_*", "!*.pub", "/a/averyveryveryverylongdirectoryname/*"}, []string{"*/release_agent", "/x/shadow"}, []string{"*/docker.sock", "/x/shadow"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "--watch 2:.ssh --watch 2:averyveryveryverylongdirectoryn --watch 4:release_agent --watch 5:shadow"
-	if got := strings.Join(w.args(), " "); got != want {
-		t.Errorf("got  %s\nwant %s", got, want)
+	for bits, want := range map[uint32]string{15: "--watch 2:.ssh --watch 2:averyveryveryverylongdirectoryn --watch 8:docker.sock --watch 4:release_agent --watch 13:shadow",
+		YE_W_SOCKET: "--watch 8:docker.sock --watch 8:shadow", 0: ""} {
+		if got := strings.Join(w.args(bits), " "); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
 	}
-	d, err := newWatchList([]string{"default"}, []string{"default"})
+	d, err := newWatchList([]string{"default"}, []string{"default"}, []string{"default"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,6 +638,11 @@ func TestWatchKeys(t *testing.T) {
 	for p, want := range map[string]bool{"/proc/sys/kernel/core_pattern": true, "/proc/123/mem": true, "/sys/fs/cgroup/rdma/release_agent": true, "/proc/sys/kernel/pid_max": false} {
 		if d.writes(p) != want {
 			t.Errorf("writes(%s) is %v", p, !want)
+		}
+	}
+	for p, want := range map[string]bool{"/run/docker.sock": true, "/run/user/1000/podman/podman.sock": true, "/run/foo/unix.socket": false, "/var/lib/incus/unix.socket": true} {
+		if d.connects(p) != want {
+			t.Errorf("connects(%s) is %v", p, !want)
 		}
 	}
 }
@@ -672,18 +694,18 @@ func TestConfigFilesOfTheKit(t *testing.T) {
 		return st
 	}
 	flag.CommandLine.VisitAll(func(*flag.Flag) {})
-	for _, o := range []string{"keep-hours", "burst"} {
+	for _, o := range []string{"keep-hours", "burst", "max-mb"} {
 		if flag.Lookup(o) == nil {
 			flag.Int(o, 0, "")
 		}
 	}
 	got, want := read("yelloweyed.json"), mustBuild(t, "{}")
 	if got.sw.profile != want.sw.profile || !reflect.DeepEqual(got.sw.on, want.sw.on) || !reflect.DeepEqual(got.reps, want.reps) || got.modules != "" ||
-		!reflect.DeepEqual(got.watch.args(), want.watch.args()) || len(got.filt.rules) != len(want.filt.rules) || len(got.shapes)+len(got.options) != 0 {
+		!reflect.DeepEqual(got.watch.args(15), want.watch.args(15)) || got.raw != want.raw || !reflect.DeepEqual(got.calls.args(), want.calls.args()) || len(got.filt.rules) != len(want.filt.rules) || len(got.shapes)+len(got.options) != 0 {
 		t.Errorf("the installed file is not the defaults:\n%+v\n%+v", got, want)
 	}
 	ex := read("yelloweyed-example.json")
-	if len(ex.filt.rules) != 6+len(want.filt.rules) || ex.options["keep-hours"] != "48" || ex.shapeFor("syslog") == nil || ex.sw.on["ProcessExited"] {
+	if len(ex.filt.rules) != 8+len(profileRules("balanced")) || ex.options["keep-hours"] != "48" || ex.shapeFor("syslog") == nil || ex.sw.on["ProcessExited"] {
 		t.Errorf("%+v", ex)
 	}
 }
@@ -700,7 +722,7 @@ func setOptions() {
 			flag.Bool(o, false, "")
 		}
 	}
-	for _, o := range []string{"keep-hours", "burst"} {
+	for _, o := range []string{"keep-hours", "burst", "max-mb"} {
 		if flag.Lookup(o) == nil {
 			flag.Int(o, 0, "")
 		}
@@ -800,9 +822,20 @@ func TestRecipes(t *testing.T) {
 
 // memberNames is what the source writes: a name that is missing there could not be used in a filter.
 func TestMemberNames(t *testing.T) {
-	re := regexp.MustCompile(`\b(?:a|af)\.(?:[SIT]|Raw)\("([A-Za-z0-9]+)"`)
+	re := regexp.MustCompile(`\b(?:a|af)\.(?:[SITH]|Raw)\("([A-Za-z0-9]+)"`)
+	put, quoted := regexp.MustCompile(`\ba\.put\(([^\n]*(?:\n\t\t[^\n]*)?)\)`), regexp.MustCompile(`"([^"]*)"`)
 	found := map[string]bool{}
-	for _, f := range []string{"sensor.go", "ops.go", "logon.go"} {
+	// Those whose names are put together.
+	for i, n := range idNames {
+		found[n], found["Actor"+n] = i > 0, true
+	}
+	for _, k := range []string{"Uid", "Gid"} {
+		found["Requested"+k], found["RequestedEffective"+k], found["RequestedSaved"+k] = true, true, true
+	}
+	for _, n := range []string{"Arg0", "Arg1", "Arg2", "Arg3", "Arg4", "Arg5", "AccessTime", "AccessTimeSeconds", "ModificationTime", "ModificationTimeSeconds"} {
+		found[n] = true
+	}
+	for _, f := range []string{"sensor.go", "ops.go", "logon.go", "files.go", "policy.go"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -810,7 +843,16 @@ func TestMemberNames(t *testing.T) {
 		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
 			found[m[1]] = true
 		}
+		for _, m := range put.FindAllStringSubmatch(string(b), -1) {
+			for i, q := range quoted.FindAllStringSubmatch(m[1], -1) {
+				if i%2 == 1 {
+					found[q[1]] = true
+				}
+			}
+		}
 	}
+	delete(found, "Arg")                                                                                           // the names made from it are listed above
+	delete(found, "Uid")                                                                                           // of the process that starts it is the column AccountUid
 	for _, n := range []string{"About", "Count", "Reason", "RepeatCount", "RepeatFirstSeen", "RepeatOfReportId"} { // written behind the filters
 		delete(found, n)
 	}
@@ -828,14 +870,14 @@ func TestMemberNames(t *testing.T) {
 
 // --check-config finds in the options what would stop a start.
 func TestCheckNumbers(t *testing.T) {
-	if err := checkNumbers("process, network", 8, 0, 200, 0, 0, 25, 0, 0, time.Minute); err != nil {
+	if err := checkNumbers("process, network", 8, 0, 200, 0, 0, 25, 0, 0, 0, 0, time.Minute); err != nil {
 		t.Error(err)
 	}
 	for _, c := range []struct {
 		m                                string
 		ring, wake, rate, burst, seen, r int
 	}{{"proces", 8, 0, 0, 0, 0, 0}, {"", 3, 0, 0, 0, 0, 0}, {"", 2048, 0, 0, 0, 0, 0}, {"", 8, -1, 0, 0, 0, 0}, {"", 8, 0, 1 << 30, 0, 0, 0}, {"", 8, 0, 0, 0, 86401, 0}, {"", 8, 0, 0, 0, 0, 91}} {
-		if checkNumbers(c.m, c.ring, c.wake, c.rate, c.burst, c.seen, c.r, 0, 0, time.Minute) == nil {
+		if checkNumbers(c.m, c.ring, c.wake, c.rate, c.burst, c.seen, c.r, 0, 0, 0, 0, time.Minute) == nil {
 			t.Errorf("%+v was accepted", c)
 		}
 	}

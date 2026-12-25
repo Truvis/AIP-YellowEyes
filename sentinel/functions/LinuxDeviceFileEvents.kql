@@ -3,19 +3,24 @@
 // is changed, as far as it uses the columns listed here. What differs from Defender:
 //   - A hard link and a symbolic link arrive as FileCreated, with HardLinkOf or SymlinkTarget
 //     in AdditionalFields.
-//   - FileModified means that a program opened an existing file for writing (or cut it to a
-//     length). The sensor does not look at single writes. By default the file types and places
-//     that change all the time are left out: logs, caches, temporary directories.
+//   - FileModified means that a program opened an existing file for writing, or cut it to a
+//     length (AdditionalFields.Truncated). The sensor does not look at single writes. The profiles
+//     balanced and minimal leave out what changes all the time: logs, caches, temporary directories.
 //   - SensitiveFileRead (a file on the sensor's watch list was opened for reading, such as
-//     /etc/shadow or an SSH private key), FileModeChanged, FileOwnerChanged and
-//     FileCapabilitiesChanged have no counterpart in DeviceFileEvents.
+//     /etc/shadow or an SSH private key), FileRead (any file; off unless it is asked for),
+//     FileAccessDenied (the kernel refused an open, a delete, a chmod and so on), FileModeChanged,
+//     FileOwnerChanged, FileCapabilitiesChanged, FileAttributesChanged, FileTimesChanged,
+//     DirectoryCreated, DirectoryDeleted, FileOpenedByHandle and RawDeviceOpened have no counterpart in
+//     DeviceFileEvents.
 //   - A delete, a rename and a change by path carry the name the process passed, made absolute
 //     (AdditionalFields.PathSource is "syscall_arg"). A create is named from the file itself.
-//   - SHA256 and FileSize are filled for process events only. The columns are here so that
-//     queries keep their shape.
+//   - SHA256 is filled for process events only. The column is here so that queries keep their
+//     shape. FileSize is the size when the file was opened, where the event is about an open file.
 LinuxSensorEvents_CL
 | where ActionType in ("FileCreated", "FileModified", "FileDeleted", "FileRenamed", "FileModeChanged",
-                       "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead")
+                       "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead", "FileRead",
+                       "FileAttributesChanged", "FileTimesChanged", "DirectoryCreated", "DirectoryDeleted",
+                       "FileAccessDenied", "FileOpenedByHandle", "RawDeviceOpened")
 | project Timestamp = TimeGenerated, DeviceId, DeviceName, ActionType, FileName, FolderPath,
           PreviousFileName, PreviousFolderPath, FileMode, SHA256, FileSize, ContainerId, UnitName,
           InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA256, InitiatingProcessId,

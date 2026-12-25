@@ -195,6 +195,26 @@ tail = set(ids[-100:])
 r = q.reportid_gaps(without(B, tail), now)
 check(G, "the last 100 events of a session lost", "blind", r == [], "no hole to see: a lost tail is only visible as silence (sensor-silence) or when later events arrive")
 
+# The first 20 events removed. The heartbeats that are left say how long the sensor has been
+# running, so the query knows that the session began inside the window, with id 1.
+r = q.reportid_gaps(without(B, set(ids[:20])), now)
+check(G, "the first 20 events of a session lost", "positive", len(r) == 1 and r[0]["MissingEvents"] == 20 and r[0]["FirstId"] == 1,
+      f"reported {r[0]['MissingEvents'] if r else 0}: the time the sensor has been running gives the beginning away")
+loc = q.reportid_gaps_locate(without(B, set(ids[:20])), now, dev, boot)
+check("reportid-gaps-locate", "the lost beginning is located", "positive",
+      len(loc) == 1 and (loc[0]["MissingFrom"], loc[0]["MissingTo"], loc[0]["LastEventBefore"]) == (1, 20, None), f"{[(x['MissingFrom'], x['MissingTo']) for x in loc]}")
+# Two ways the running time misleads. A host that was suspended for 26 hours: that time is not in
+# it, so the session seems to begin inside the window, and its real first events lie before. A
+# host that set its clock after the sensor had started: the first events carry a time in the future.
+half = ids[len(ids) // 2]
+for shift, what in ((-26 * 60 * MIN, "the host was suspended for 26 hours in the middle of the session"), (5 * 60 * MIN, "the host's clock was 5 hours ahead until the middle of the session")):
+    e = [copy.copy(x) for x in B]
+    for x in e:
+        if x["ReportId"] <= half:
+            x["_t"] += shift
+    r = q.reportid_gaps(e, now)
+    check(G, what, "negative", r == [], f"{len(r)} row(s): a heartbeat outside of the window shows that the session is older than it says")
+
 # ---- sensor-silence.kql --------------------------------------------------------------------
 # The silence query reports every host whose newest heartbeat arrived more than 15 minutes
 # ago, with the reason that heartbeat gives. Each ending health.sh produced has to come out

@@ -83,7 +83,7 @@ class FluentBit(Agent):
     def take(self, method, path, headers, body):
         if headers.get("Authorization") != "Bearer lab-token" or path != "/yelloweye":
             return 403
-        self.got += body.decode().splitlines()
+        self.got += lab.rows(body)
         return 200
 
 
@@ -107,7 +107,7 @@ class Filebeat(Agent):
         if path.startswith("/_license"):
             return 200, b'{"license":{"status":"active","type":"basic","uid":"x"}}', more
         if path.startswith("/_bulk"):
-            rows = [x for x in body.decode().splitlines() if x]
+            rows = lab.rows(body)
             for op, doc in zip(rows[::2], rows[1::2]):
                 op, doc = json.loads(op), json.loads(doc)
                 if op.get("create", {}).get("_index") != "logs-yelloweye-default":

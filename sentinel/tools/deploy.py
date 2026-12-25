@@ -20,6 +20,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 
 # The API versions the bodies are written for. check_bodies.py validates against the
 # specifications of the same versions (tools/specs/), so a change here needs the matching file
@@ -79,13 +80,31 @@ def render(args):
     ]
     # One saved search per function. functionAlias is the name queries call it by.
     for fn in load_functions():
-        body = {"properties": {"category": "Linux Sensor", "displayName": fn["name"], "query": fn["query"],
+        # The service takes a body without an etag as a new saved search. "*" says: replace what is
+        # there, whatever its version, so a second deployment updates the functions.
+        # https://learn.microsoft.com/en-us/rest/api/loganalytics/saved-searches/create-or-update
+        body = {"etag": "*", "properties": {"category": "Linux Sensor", "displayName": fn["name"], "query": fn["query"],
                                "functionAlias": fn["name"], "version": 2}}
         if fn["params"]:
             body["properties"]["functionParameters"] = fn["params"]
         sid = f"linuxsensor-{fn['name'].lower()}"
         items.append((f"function-{fn['name']}", f"{ARM}{ws_id}/savedSearches/{sid}?api-version={API_SAVED}", body))
     return items
+
+
+# wait_for_table asks until the table has been made. Azure answers the PUT before that (it is a
+# long-running operation), and a rule that names a table which is not there yet is refused.
+def wait_for_table(az, url, tries=60, pause=10):
+    for i in range(tries):
+        r = subprocess.run([az, "rest", "--method", "get", "--url", url, "--query", "properties.provisioningState", "--output", "tsv"],
+                           capture_output=True, text=True, check=False)
+        state = r.stdout.strip()
+        if r.returncode == 0 and state == "Succeeded":
+            return True
+        if i + 1 < tries:
+            time.sleep(pause)
+    print(f"the table is not ready after {tries * pause} seconds (last answer: {state or r.stderr.strip()[:200]})", file=sys.stderr)
+    return False
 
 
 # main renders and writes the body and the URL of every request into --out, and stops there
@@ -99,7 +118,7 @@ def main():
     ap.add_argument("--location", required=True, help="workspace region, e.g. eastus; the DCR must be in the same region")
     ap.add_argument("--dcr-name", default="dcr-linux-sensor")
     ap.add_argument("--dce-id", default="", help="data collection endpoint resource ID, only if you use Private Link")
-    ap.add_argument("--plan", choices=["Analytics", "Basic", "Auxiliary"], default="", help="override table plan")
+    ap.add_argument("--plan", choices=["Analytics", "Basic"], default="", help="override table plan")
     ap.add_argument("--file-pattern", default="", help="override /var/log/yelloweye/events-*.json")
     ap.add_argument("--out", default="build")
     ap.add_argument("--deploy", action="store_true", help="call az rest; without this, only render")
@@ -127,6 +146,8 @@ def main():
         if r.returncode != 0:
             print(f"failed on {name}; fix and re-run (PUTs are idempotent)", file=sys.stderr)
             return r.returncode
+        if name == "table" and not wait_for_table(az, url):
+            return 1
     dcr_id = items[1][1].split(ARM, 1)[1].split("?", 1)[0]
     print("\nDone. Data collection rule ID:\n  " + dcr_id)
     print("Next: install AMA on each Linux host and associate it with this DCR (see DEPLOY-AND-TEST.md, phase 2).")

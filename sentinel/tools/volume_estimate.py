@@ -4,11 +4,12 @@
 Billable size follows Azure Monitor's rule for Analytics and Basic tables: the size of the string
 representation of each column value written, in GB of 10^9 bytes; Type, _ResourceId, _ItemId,
 _IsBillable, _BilledSize, _SubscriptionId and _TenantId don't count, column names don't count,
-and empty values aren't written. AMA adds Computer and FilePath to every record, so they are
-counted too. https://learn.microsoft.com/azure/azure-monitor/logs/cost-logs
+and empty values aren't written. AMA adds Computer and FilePath to every record. Computer is
+counted; the kit's data collection rule drops FilePath, so it is not, unless --filepath says what it
+would be. https://learn.microsoft.com/azure/azure-monitor/logs/cost-logs
 
   python3 volume_estimate.py /var/log/yelloweye/events-*.json --hosts 400 \\
-      --rates ProcessCreated=40000,ProcessExited=40000,FileCreated=120000,ConnectionRequest=15000
+      --rates ProcessCreated=40000,ProcessExited=40000,FileCreated=120000,ConnectionSuccess=15000
   python3 volume_estimate.py --synthetic --hosts 400 --per-host-day 200000 [--price-per-gb 4.30]
 
 Rates are events per host per day for each ActionType. Without --rates, --per-host-day spreads a
@@ -36,11 +37,12 @@ def value_str(v):
 
 
 # billable returns the bytes per column of one record. Empty values are not written and cost
-# nothing. Computer and FilePath are what the agent adds to every record.
+# nothing. Computer is what the agent adds to every record, and FilePath where the rule keeps it.
 def billable(rec, computer, filepath):
     sizes = {k: len(value_str(v).encode()) for k, v in rec.items() if k not in EXCLUDED and v not in (None, "")}
     sizes.setdefault("Computer", len(computer.encode()))
-    sizes.setdefault("FilePath", len(filepath.encode()))
+    if filepath:
+        sizes.setdefault("FilePath", len(filepath.encode()))
     return sizes
 
 
@@ -74,7 +76,7 @@ def main():
     ap.add_argument("--rates", default="", help="ActionType=events_per_host_per_day,...")
     ap.add_argument("--per-host-day", type=float, default=0)
     ap.add_argument("--computer", default="srv-lnx-web-001.corp.example.com", help="typical hostname, for AMA's Computer column")
-    ap.add_argument("--filepath", default="/var/log/yelloweye/events-2026112217.json", help="AMA's FilePath value")
+    ap.add_argument("--filepath", default="", help="AMA's FilePath value, for a rule that keeps the column (e.g. /var/log/yelloweye/events-2026112217.json)")
     ap.add_argument("--price-per-gb", type=float, default=None)
     a = ap.parse_args()
     if not a.files and not a.synthetic:
@@ -109,7 +111,7 @@ def main():
     print("| ActionType | Events/host/day | Avg billable bytes | GB/day per host | GB/day for fleet | Share |")
     print("|---|---|---|---|---|---|")
     for action, rate, avg, gb in rows:
-        print(f"| {action} | {rate:,.0f} | {avg:,.0f} | {gb:.4f} | {gb * a.hosts:,.2f} | {100 * gb / total:.0f}% |")
+        print(f"| {action} | {rate:,.0f} | {avg:,.0f} | {gb:.4f} | {gb * a.hosts:,.2f} | {100 * gb / total if total else 0:.0f}% |")
     print(f"| **Total** ({a.hosts} hosts) | | | {total:.4f} | **{total * a.hosts:,.2f}** | |")
     if a.price_per_gb is not None:
         print(f"\nAt {a.price_per_gb:.2f} per GB: {total * a.hosts * a.price_per_gb:,.2f} per day, "
@@ -119,7 +121,8 @@ def main():
     for col, b in col_bytes.most_common(10):
         print(f"  {col:<32} {100 * b / allb:5.1f}%")
     fp = col_bytes.get("FilePath", 0) / allb
-    print(f"\nDropping AMA's FilePath column in the DCR transform (| project-away FilePath) saves about {100 * fp:.1f}%.")
+    if fp:
+        print(f"\nDropping AMA's FilePath column in the DCR transform (| project-away FilePath) saves about {100 * fp:.1f}%.")
     return 0
 
 

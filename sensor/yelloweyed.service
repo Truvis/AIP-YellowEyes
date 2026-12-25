@@ -90,6 +90,10 @@ LimitCORE=0
 # Filesystem: read-only OS, no home directories, private /tmp and /dev.
 ProtectSystem=strict
 ProtectHome=yes
+# And no program but the two of the sensor can be started or mapped as code (systemd 248 and later). Both
+# are static, so they need no library. A drop-in that starts the sensor from another place has to name it here.
+NoExecPaths=/
+ExecPaths=/usr/local/libexec/yelloweye
 PrivateTmp=yes
 PrivateDevices=yes
 # No writes to /proc/sys and /sys, no loading of kernel modules, no kernel log, no changes to
@@ -113,6 +117,9 @@ ProtectProc=default
 # older one. What "@system-service" contains depends on the systemd version: before 247 it
 # lacks faccessat2, and with EPERM as the answer ye-kern could not find the kernel's BTF there.
 SystemCallFilter=@system-service bpf perf_event_open
+# Of that group neither program needs asynchronous I/O (io_uring among it) or the kernel's keys, and both
+# have been a way into the kernel more than once.
+SystemCallFilter=~@aio @keyring
 SystemCallErrorNumber=ENOSYS
 # Only the native system call table for the sensor's own processes. This is about what the
 # sensor may call, not about what it observes: 32-bit calls of other processes are reported.

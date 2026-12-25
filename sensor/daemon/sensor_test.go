@@ -81,7 +81,7 @@ func TestPathDecode(t *testing.T) {
 		}
 	}
 	check("/etc/passwd", 0, "/etc/passwd", "passwd", false, false)
-	check("/a/b/c/d", YE_PF_TRUNC, "/a/b/c/d", "d", true, false)
+	check("/a/b/c/d", YE_PF_TRUNC, ".../a/b/c/d", "d", true, false)
 	check("/memfd:x", YE_PF_PSEUDO, "/memfd:x", "memfd:x", false, true)
 	check("/", 0, "/", "", false, false)
 	check("/sp ace/new\nline/\xff\xfe", 0, "/sp ace/new\nline/\xff\xfe", "\xff\xfe", false, false)
@@ -130,7 +130,7 @@ func TestJoinArgv(t *testing.T) {
 // like JSON or like an escape, and one very long string.
 var nasty = []string{"", "plain", "sp ace", "quo\"te", "back\\slash", "new\nline", "tab\there", "cr\rhere", "nul\x00byte", "bell\x07",
 	"esc\x1b[31mred", "del\x7f", "semi;colon", "ünïcødé-文件", "emoji-\U0001F600", "bad\xff\xfe-utf8", "half\xe2\x80", "sep line ",
-	"c1-\u0085-\u009f", "rtl-‮gnp.exe", "{\"json\":1}", "<x>&amp;", "\\x41 literal", strings.Repeat("A", 5000)}
+	"c1-\u0085-\u009f", "rtl-\u202egnp.exe", "{\"json\":1}", "<x>&amp;", "\\x41 literal", strings.Repeat("A", 5000)}
 
 // wantText is what a reader of the JSON must get back: the input, with every byte that is
 // not valid UTF-8 shown as the text \xNN.
@@ -254,7 +254,7 @@ func TestUserPath(t *testing.T) {
 	}
 	for _, c := range cases {
 		mk(c.up, c.base, c.root)
-		got, ok := userPath(&r, YE_F_UPATH, YE_F_BASE)
+		got, ok, _ := userPath(&r, YE_F_UPATH, YE_F_BASE)
 		if got != c.want || ok != c.ok {
 			t.Errorf("userPath(%q, base %q, root %q) = %q, %v; want %q, %v", c.up, c.base, c.root, got, ok, c.want, c.ok)
 		}
@@ -700,16 +700,6 @@ func TestISOTime(t *testing.T) {
 	}
 }
 
-// TestHasAny: the needle test in front of a redaction rule. A rule without needles always runs.
-func TestHasAny(t *testing.T) {
-	if !hasAny("anything", nil) {
-		t.Error("a rule without needles must always run")
-	}
-	if hasAny("curl -u x", []string{"--password", "token"}) || !hasAny("x --password=y", []string{"--password", "token"}) {
-		t.Error("needle matching is wrong")
-	}
-}
-
 // TestHasherSkips: a file is hashed only while it is still the file the kernel executed. A
 // changed size, another inode at the path and a network file system each give no hash. Neither
 // does a second whose byte budget is used up; the next second hashes again.
@@ -750,32 +740,33 @@ func TestHasherSkips(t *testing.T) {
 	if got := h2.sum(p, ino); got != want {
 		t.Error("the budget did not refill")
 	}
-}
-
-// TestRedactionCorpusAndPrefilter: the embedded corpus passes under Go's regular expressions,
-// and the pre-filter is an optimization and nothing else: with it and without it the result
-// is the same for every line of the corpus, for the same line in upper case, inside other
-// text and doubled, and for every string of nasty.
-func TestRedactionCorpusAndPrefilter(t *testing.T) {
-	r, err := newRedactor(true)
-	if err != nil {
-		t.Fatal(err)
+	// The time that all files of a second may take together.
+	h3 := newHasher(true)
+	h3.now = func() int64 { return 42 }
+	h3.window, h3.budget, h3.spent = 42, hashPerSec, h3.most
+	if got := h3.sum(p, ino); got != "" || h3.Skipped != 1 {
+		t.Error("the time for hashing in a second is used up, and it went on")
 	}
-	if _, _, bad, msgs := r.selftest(); bad != 0 {
-		t.Fatalf("redaction corpus: %v", msgs)
+	h3.now = func() int64 { return 43 }
+	if got := h3.sum(p, ino); got != want || h3.spent <= 0 || h3.spent >= h3.most {
+		t.Errorf("a new second: %q, %v spent", got, h3.spent)
 	}
-	off, _ := newRedactor(true)
-	off.prefilter = false
-	var lines []string
-	for _, c := range r.corpus.Positive {
-		lines = append(lines, c[0], strings.ToUpper(c[0]), "x "+c[0]+" y", c[0]+c[0])
+	// A file that took too long is left alone, for a minute.
+	os.WriteFile(p, make([]byte, 3<<20), 0o755)
+	syscall.Stat(p, &st)
+	ino.Ino, ino.Size = st.Ino, 3<<20
+	h4 := newHasher(true)
+	h4.now = func() int64 { return 42 }
+	h4.limit = 0
+	if h4.sum(p, ino) != "" || h4.Skipped != 1 {
+		t.Error("the time for one file was ignored")
 	}
-	lines = append(lines, r.corpus.Negative...)
-	lines = append(lines, nasty...)
-	for _, l := range lines {
-		if a, b := r.apply(l), off.apply(l); a != b {
-			t.Errorf("the needle pre-filter changed the result for %q: %q vs %q", l, a, b)
-		}
+	h4.limit = hashTime
+	if h4.now = func() int64 { return 42 + hashAgain - 1 }; h4.sum(p, ino) != "" || h4.Skipped != 1 {
+		t.Error("it was tried again too soon")
+	}
+	if h4.now = func() int64 { return 42 + hashAgain }; len(h4.sum(p, ino)) != 64 {
+		t.Error("it is never tried again")
 	}
 }
 

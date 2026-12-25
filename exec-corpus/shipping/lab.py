@@ -10,6 +10,11 @@ again, and read back what the receiver has. Every line has to be there, unchange
 there twice are counted (delivery is "at least once"). Then once more with a wrong secret: nothing
 may arrive, and Vector has to say so.
 
+  --poison        events the destination will never take: passed over in the end, and nothing with them
+  --backlog MB    for the buckets: so many megabytes of event files waiting, of three days, one an hour. They
+                  go out within the memory the unit allows, and what comes afterwards in large objects. gcs
+                  needs no docker
+
 Receivers are the real programs in containers where there is one that may be used freely (S3: the
 Versity gateway, Azurite, Kafka, Elasticsearch, OpenSearch, Loki) and otherwise a
 stand-in of this file that checks what the vendor's documentation says a request looks like (Google
@@ -172,7 +177,7 @@ class S3(Base):
             m = re.fullmatch(r"yelloweye/dt=(\d{4}-\d\d-\d\d)/hour=(\d\d)/([\w.-]+)-\d{8}T\d{6}Z-[0-9a-f-]{36}\.(json|log)\.gz", name)
             if not m:
                 raise RuntimeError(f"an object with an unexpected name: {name}")
-            for l in gzip.decompress(b).decode().splitlines():
+            for l in rows(gzip.decompress(b)):
                 e = json.loads(l)
                 t, h = e.get("TimeGenerated") or e["@timestamp"], e.get("DeviceName") or e["host"]["name"]
                 if (t[:10], t[11:13], h) != m.groups()[:3]:
@@ -258,8 +263,8 @@ class Kafka(Base):
         until("Kafka", 90, lambda: self.r.run("/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--create", "--if-not-exists", "--topic", "yelloweye", "--partitions", "3"))
 
     def lines(self):
-        out = self.r.run("/opt/kafka/bin/kafka-console-consumer.sh", "--bootstrap-server", "localhost:9092", "--topic", "yelloweye", "--from-beginning", "--timeout-ms", "6000", "--formatter-property", "print.key=true")
-        for l in out.splitlines():
+        # The time is for the reader to be let in as well as to read: on a busy machine that is longer than it sounds.
+        for l in rows(self.r.run("/opt/kafka/bin/kafka-console-consumer.sh", "--bootstrap-server", "localhost:9092", "--topic", "yelloweye", "--from-beginning", "--timeout-ms", "20000", "--formatter-property", "print.key=true").encode()):
             key, _, line = l.partition("\t")
             e = json.loads(line)
             if key != (e.get("DeviceName") or e["host"]["name"]):
@@ -385,6 +390,37 @@ class Hec(Base):
         return list(self.got)
 
 
+class ElasticWriter(Hec):
+    """Elasticsearch as an account sees it that may write into the stream and nothing else: a 403 for the rest."""
+    parsed = True
+
+    def settings(self):
+        self.asked = set()
+        self.set = {"ELASTIC_URL": f"http://127.0.0.1:{self.r.port}", "ELASTIC_API_KEY": "lab-key"}
+        self.wrong = {"ELASTIC_API_KEY": "not-it"}
+
+    def take(self, method, path, headers, body):
+        if headers.get("Authorization") != "ApiKey lab-key":
+            return 401
+        if path.split("?")[0] != "/_bulk":
+            self.asked.add(path)
+            return 403, b'{"error":{"type":"security_exception","reason":"action [cluster:monitor/main] is unauthorized"},"status":403}'
+        l = [json.loads(x) for x in rows(body)]
+        if any(list(a) != ["create"] or a["create"].get("_index") != "logs-yelloweye-default" or "_type" in a["create"] for a in l[::2]):
+            return 400
+        for e in l[1::2]:
+            e.pop("data_stream", None)
+            if "TimeGenerated" in e:
+                e.pop("@timestamp", None)
+            self.got.append(json.dumps(e))
+        return 200, json.dumps({"took": 1, "errors": False, "items": [{"create": {"_index": "x", "status": 201}}] * (len(l) // 2)}).encode()
+
+    def lines(self):
+        if self.asked:
+            raise RuntimeError(f"it asked for more than it may: {self.asked}")
+        return super().lines()
+
+
 class LogScale(Hec):
     sourcetype = "json"
 
@@ -450,7 +486,7 @@ class Http(Hec):
             return 403
         if path != "/in/yelloweye?sig=%2Fa%Yb%3D":
             return 404
-        self.got += body.decode().splitlines()
+        self.got += rows(body)
         return 200
 
 
@@ -545,7 +581,7 @@ class File(Base):
 
     def lines(self):
         for p in glob.glob(f"{self.dir}/dt=*/hour=*/*.json"):
-            yield from open(p).read().splitlines()
+            yield from rows(open(p, "rb").read())
 
 
 class Sentinel(Hec):
@@ -627,9 +663,20 @@ class S3Role(S3):
         self.r.close(); self.imds.close()
 
 
-TESTS = {"s3": S3, "s3 (role)": S3Role, "azure-blob": AzureBlob, "gcs": GCS, "kafka": Kafka, "splunk": Hec, "logscale": LogScale, "elastic": Elastic, "elastic (trial licence)": ElasticTrial, "opensearch": OpenSearch, "loki": Loki, "datadog": Datadog,
+class S3RoleProxy(S3Role):
+    """The same behind a web proxy. The name of the bucket's host does not exist, so nothing gets there without
+    the proxy, and the proxy does not know the metadata service, so nothing works if that is asked through it."""
+    def __init__(self, d):
+        super().__init__(d)
+        self.set |= {"S3_ENDPOINT": "http://s3.invalid", "HTTPS_PROXY": f"http://127.0.0.1:{self.r.port}"}
+
+    def put(self, method, path, headers, body):
+        return super().put(method, path.removeprefix("http://s3.invalid"), headers, body) if path.startswith("http://s3.invalid/") else 502
+
+
+TESTS = {"s3": S3, "s3 (role)": S3Role, "s3 (role behind a proxy)": S3RoleProxy, "azure-blob": AzureBlob, "gcs": GCS, "kafka": Kafka, "splunk": Hec, "logscale": LogScale, "elastic": Elastic, "elastic (may only write)": ElasticWriter, "elastic (trial licence)": ElasticTrial, "opensearch": OpenSearch, "loki": Loki, "datadog": Datadog,
          "sentinel": Sentinel, "secops": SecOps, "http": Http, "http (proxy)": HttpProxy, "syslog": Syslog, "file": File}
-WHAT = {"s3": "Versity S3 gateway", "s3 (role)": "stand-in for S3 and the metadata service", "azure-blob": "Azurite", "kafka": "Apache Kafka", "elastic": "Elasticsearch", "elastic (trial licence)": "Elasticsearch with the paid features", "opensearch": "OpenSearch", "loki": "Grafana Loki", "file": "a directory", "syslog": "stand-in (TLS)"}
+WHAT = {"s3": "Versity S3 gateway", "s3 (role)": "stand-in for S3 and the metadata service", "s3 (role behind a proxy)": "the same behind a web proxy", "azure-blob": "Azurite", "kafka": "Apache Kafka", "elastic": "Elasticsearch", "elastic (trial licence)": "Elasticsearch with the paid features", "opensearch": "OpenSearch", "loki": "Grafana Loki", "file": "a directory", "syslog": "stand-in (TLS)"}
 
 
 BARE = False            # --bare: Vector by itself, to see what run.sh is for
@@ -645,6 +692,8 @@ class Shipper:
             raise RuntimeError(r.stderr)
         c = re.sub(r"/etc/yelloweye/ship/[a-z0-9-]+\.secrets", f"{d}/secrets", r.stdout).replace("/var/log/yelloweye/", f"{d}/logs/")
         c = re.sub(r"(?m)^data_dir: .*", f"data_dir: {d}/state", c)
+        c = c.replace("glob_minimum_cooldown_ms: 15000", "glob_minimum_cooldown_ms: 5000")      # so that it takes less time
+        c = c.replace(", max_events: 500}", "}")      # as setup.sh installs it: that is for a Vector without run.sh
         head = open(f"{KIT}/shipping/vector/{name}.yaml").read()
         for kind, k in re.findall(r"(?m)^#: (secret|file)  *([A-Z_0-9]+)", head):
             if k in settings:
@@ -656,8 +705,8 @@ class Shipper:
     def start(self):
         """What yelloweye-ship@.service does: run.sh, and again when it ends (after 1 s here, 10 s there)."""
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy") and not k.startswith(("AWS_", "VECTOR_", "GOOGLE_"))}
-        env.update(YELLOWEYE_VECTOR=self.vector, YELLOWEYE_SHIP_CONF=f"{self.d}/c.yaml", YELLOWEYE_SHIP_STATE=f"{self.d}/state", YELLOWEYE_SHIP_PATIENCE=str(self.patience), YELLOWEYE_SHIP_STILL="6", YELLOWEYE_SHIP_PAUSE="1")
-        self.on = True
+        env.update(YELLOWEYE_VECTOR=self.vector, YELLOWEYE_SHIP_CONF=f"{self.d}/c.yaml", YELLOWEYE_SHIP_STATE=f"{self.d}/state", YELLOWEYE_SHIP_PATIENCE=str(self.patience), YELLOWEYE_SHIP_STILL="6", YELLOWEYE_SHIP_PAUSE="1", YELLOWEYE_SHIP_SAVE="0", YELLOWEYE_SHIP_LOOK="5")
+        self.on, self.p = True, None
 
         def loop():
             while self.on:
@@ -688,7 +737,7 @@ class Shipper:
 
     def rss(self):
         try:
-            kids = open(f"/proc/{self.p.pid}/task/{self.p.pid}/children").read().split()
+            kids = [str(self.p.pid)] if BARE else open(f"/proc/{self.p.pid}/task/{self.p.pid}/children").read().split()
         except OSError:         # between two starts
             return 0
         return max([int(m.group(1)) // 1024 for k in kids for m in [re.search(r"VmHWM:\s+(\d+)", open(f"/proc/{k}/status").read())] if m] or [0])
@@ -703,12 +752,19 @@ class Shipper:
             return 0
 
 
+def rows(b):
+    """The lines of what arrived. splitlines() would also cut at U+2028 and others, which can be in the name of a file."""
+    return [l for l in b.decode().split("\n") if l]
+
+
 def load(directory, most):
     """The events of a test: those of the files in a directory, or made ones."""
     if directory:
-        events = [l for p in sorted(glob.glob(f"{directory}/*.json")) for l in open(p).read().splitlines()]
+        events = [l for p in sorted(glob.glob(f"{directory}/*.json")) for l in rows(open(p, "rb").read())]
     else:
         events = subprocess.run([sys.executable, "-I", f"{KIT}/sentinel/tools/gen_events.py", "--stdout", "--hosts", "4", "--rounds", "30"], capture_output=True, text=True, check=True).stdout.splitlines()
+    if len(events) < 100:                                       # with none, every receiver has all of them
+        sys.exit(f"{len(events)} events in {directory or 'gen_events.py'}: too few for a test")
     return events[:most] if most else events
 
 
@@ -782,6 +838,8 @@ def one(name, vector, events):
             strip = lambda c: collections.Counter({json.dumps({k: v for k, v in json.loads(l).items() if k != "TimeGenerated"}, sort_keys=True): n for l, n in c.items()})
             got, want = strip(got), strip(want)
         missing, foreign, twice = sum(1 for l in want if l not in got), [l for l in got if l not in want], sum(n - want[l] for l, n in got.items() if l in want and n > want[l])
+        if "Vector does not take" in s.text():
+            note.append("run.sh could not make the configuration with small requests")
         ok = not foreign and (missing == 0 or lossy) and not note
         res = f"{len(want) - missing} of {len(want)} events, {twice} twice" + (f", {len(foreign)} not as sent, first: {foreign[0][:300]}" if foreign else "") + f"; {secs:.0f} s; at most {rss} MiB"
         if missing and lossy:
@@ -842,8 +900,16 @@ class ElasticNoStore(Elastic):
 
 class ElasticStore(Elastic):
     """With it: the events that do not fit are taken, and are found beside the stream."""
-    def aside(self):
-        return json.loads(http_get(f"{self.base}/{self.index}::failures/_count", headers=self.h))["count"]
+    def aside(self, want):
+        n = [0]
+        def there():            # a new document can be counted after a second or, on a busy machine, some more
+            n[0] = json.loads(http_get(f"{self.base}/{self.index}::failures/_count", headers=self.h))["count"]
+            return n[0] >= want
+        try:
+            until("the failure store", 20, there)
+        except RuntimeError:
+            pass
+        return n[0]
 
 
 # Destination: receiver, and what is wrong with the event. The real ones object by themselves.
@@ -869,7 +935,8 @@ def poison(name, vector, events):
         r = cls(d); os.makedirs(d + "/a")
         s = Shipper(vector, name.split()[0], r.set, d + "/a"); s.patience = 8
         # Twelve of 3,000, far apart, so that others are delivered between them.
-        base = list({key(l): l for l in events}.values())[:3300]; events, late = base[:3000], base[3000:]
+        base = list({key(l): l for l in events}.values())
+        base = (base + [l.replace('"SensorBootId":"', '"SensorBootId":"y') for l in base])[:3300]; events, late = base[:3000], base[3000:]
         at = set(range(150, 3000, 240)); bad = set()
         for i in at:
             events[i] = json.dumps({**json.loads(events[i]), "Marker": MARK, **wrong}, separators=(",", ":")); bad.add(key(events[i]))
@@ -882,21 +949,24 @@ def poison(name, vector, events):
         got = {key(l) for l in r.lines()}
         lost = {key(l) for l in events} - got
         if hasattr(r, "aside"):
-            s.stop(); n = r.aside()
+            s.stop(); n = r.aside(len(bad))
             return name, lost == bad and n == len(bad) and not s.text(), f"{len(at)} of {len(events)} events do not fit the index: all are taken, {n} of them into the failure store; {len(events) - len(lost)} are in the stream; no restart, nothing in the journal"
         said = sum(int(n) for n in re.findall(r"passed over (\d+) events", s.text()))
         ok = early < total() and secs >= 8 and bad <= lost and len(lost - bad) <= (0 if r.parsed and name != "datadog" else 19 * len(at)) and said >= len(lost)
         what = f"{len(at)} of {len(events)} events are refused for what is in them{' and the token for 5 s' if name == 'splunk' else ''}: held up for {secs:.0f} s (patience 8 s), then passed over with {len(lost - bad)} others that shared a request with them; {len(events) - len(lost)} arrived; the journal speaks of {said}"
         if name == "http":
             # A setting that is wrong: everything is answered with 400, for much longer than the patience.
+            # It is put right just after a try to pass over something: within one the requests that were refused
+            # before would count as single events (shipping/README.md says so).
             until("the usual size again", 40, lambda: "back to requests of the usual size" in s.text())
             r.r.down = 400
-            write(logs + "events-2026122411.json", late, 1); time.sleep(24)
-            tried = s.text().count("so it is not single events"); r.r.down = 0
+            write(logs + "events-2026122411.json", late, 1); t0 = time.time()
+            until("a try to pass over something", 40, lambda: "so it is not single events" in s.text())
+            tried = s.text().count("so it is not single events"); r.r.down = 0; wrong_for = time.time() - t0
             until("what was refused", 60, lambda: s.confirmed() == total())
             gone = len({key(l) for l in late} - {key(l) for l in r.lines()})
             ok = ok and tried >= 1 and not gone
-            what += f". Then 400 for everything for 25 s: {tried} times nothing was passed over; {gone} of {len(late)} events lost"
+            what += f". Then 400 for everything for {wrong_for:.0f} s: {tried} times nothing was passed over; {gone} of {len(late)} events lost"
             # A crash while Vector was writing a position that is not confirmed: it prefers that file.
             s.stop(); pos = f"{d}/a/state/yelloweye/checkpoints"
             write(logs + "events-2026122412.json", [l.replace('"SensorBootId":"', '"SensorBootId":"x') for l in late], 0.1)
@@ -920,15 +990,65 @@ def poison(name, vector, events):
             shutil.rmtree(d, ignore_errors=True)
 
 
+def backlog(name, vector, megabytes):
+    """Three days of event files that are all waiting when the shipper starts, and then a busy host."""
+    d = tempfile.mkdtemp(prefix="yeship."); r = s = None
+    try:
+        r = TESTS[name](d); os.makedirs(d + "/a")
+        s = Shipper(vector, name, {k: "20" if k.endswith("_BATCH_SECONDS") else v for k, v in r.set.items()}, d + "/a")
+        pad, n = "x" * 520, megabytes * 1000000 // 72 // 765
+        def line(k, t):
+            return '{"TimeGenerated":"%s.%03dZ","DeviceName":"web-01","SensorBootId":"b","ActionType":"ProcessCreated","ReportId":%d,"FileName":"bash","ProcessCommandLine":"%s%040d%s"}\n' % (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)), k % 1000, k, pad, k, "y" * 60)
+        first = int(time.time()) // 3600 * 3600 - 72 * 3600
+        for h in range(72):
+            with open(time.strftime(f"{d}/a/logs/events-%Y%m%d%H.json", time.gmtime(first + h * 3600)), "w") as f:
+                f.writelines(line(h * n + i, first + h * 3600 + i * 3599 // n) for i in range(n))
+        total = sum(os.path.getsize(p) for p in glob.glob(f"{d}/a/logs/*"))
+        t0, rss = time.time(), [0]
+        def done():
+            rss.append(s.rss())
+            return s.confirmed() == total or rss[-1] > 900
+        s.start(); until("the end of the backlog", 60 + megabytes // 3, done); secs = time.time() - t0
+        if rss[-1] > 900:
+            return name, False, f"{total // 1000000} MB waiting: the shipper has {rss[-1]} MiB, and the unit gives it 512"
+        many = len(list(r.objects()))
+        # Back to the usual size, and a host with 300 events a second for 45 seconds: an object every 20.
+        if not BARE:
+            until("the usual size", 40, lambda: "back to objects of the usual size" in s.text())
+        time.sleep(4)
+        with open(time.strftime(f"{d}/a/logs/events-%Y%m%d%H.json", time.gmtime()), "a", buffering=1) as f:
+            for i in range(45 * 300):
+                f.write(line(72 * n + i, time.time())); time.sleep(0.3 if i % 100 == 0 else 0)
+        time.sleep(3); s.stop()
+        got = collections.Counter(json.loads(l)["ReportId"] for _, b in r.objects() for l in rows(gzip.decompress(b)))
+        later = len(list(r.objects())) - many
+        if "Vector does not take" in s.text():
+            return name, False, "run.sh could not make the configuration with small objects"
+        ok = len(got) == 72 * n + 45 * 300 and max(rss) <= 384 and later <= 6
+        return name, ok, f"{total // 1000000} MB waiting in 72 files: delivered in {secs:.0f} s in {many} objects, with at most {max(rss)} MiB (the unit allows 512); then 300 events a second for 45 s: {later} objects; {len(got)} of {72 * n + 45 * 300} events, {sum(got.values()) - len(got)} twice"
+    except Exception as x:  # noqa: BLE001
+        return name, False, f"{type(x).__name__}: {x} {s.text()[-1500:] if s else ''}"
+    finally:
+        if s: s.stop()
+        if r: r.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     global BARE
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--vector", action="append", required=True); a.add_argument("--events", default=""); a.add_argument("--only", default=""); a.add_argument("--jobs", type=int, default=4); a.add_argument("--out", default=""); a.add_argument("--max", type=int, default=0)
-    a.add_argument("--bare", action="store_true"); a.add_argument("--poison", action="store_true")
+    a.add_argument("--bare", action="store_true"); a.add_argument("--poison", action="store_true"); a.add_argument("--backlog", type=int, default=0, metavar="MB")
     o = a.parse_args(); BARE = o.bare
     for v in o.vector:
         if not os.access(v, os.X_OK):
             sys.exit(f"{v}: not a program")
+    if o.backlog:
+        bad = 0
+        for v, n in ((v, n) for v in o.vector for n in ("s3", "azure-blob", "gcs") if not o.only or n in o.only.split(",")):
+            n, ok, what = backlog(n, v, o.backlog); bad += not ok
+            print("ok  " if ok else "FAIL", n, subprocess.run([v, "--version"], capture_output=True, text=True).stdout.split()[1], what, flush=True)
+        return bool(bad)
     events = load(o.events, o.max)
     if o.poison:
         bad = 0
@@ -954,23 +1074,23 @@ def main():
     else:
         more = None
     print(f"{len(events)} events, {sum(len(l) + 1 for l in events)} bytes", file=sys.stderr)
-    bad, rows = 0, []
+    bad, table = 0, []
     with cf.ThreadPoolExecutor(o.jobs) as ex:
         fs = {ex.submit(one, n, v, events): v for v in o.vector for n in names}
         for f in cf.as_completed(fs):
             v = subprocess.run([fs[f], "--version"], capture_output=True, text=True).stdout.split()[1]
             n, ok, res, neg, note = f.result()
             bad += not ok
-            rows.append(f"| {n} | {WHAT.get(n, 'stand-in')} | {v} | {'ok' if ok else '**FAIL**'} | {res} | {neg} |")
+            table.append(f"| {n} | {WHAT.get(n, 'stand-in')} | {v} | {'ok' if ok else '**FAIL**'} | {res} | {neg} |")
             print(f"{'ok  ' if ok else 'FAIL'} {n:12} {v} {res}; wrong secret: {neg}" + "".join(f"\n       {x}" for x in note), flush=True)
     if more:
         out = more.communicate()[0]
         print(out, end="")
         bad += more.returncode != 0
-        rows += [f"| {m[2].strip()} | {WHAT.get(m[2].strip(), 'stand-in')} | {m[3]} | {'ok' if m[1].strip() == 'ok' else '**FAIL**'} | {m[4]} | {m[5]} |" for m in re.finditer(r"(?m)^(ok  |FAIL) (.{12}) (\S+) (.*); wrong secret: (.*)$", out)]
+        table += [f"| {m[2].strip()} | {WHAT.get(m[2].strip(), 'stand-in')} | {m[3]} | {'ok' if m[1].strip() == 'ok' else '**FAIL**'} | {m[4]} | {m[5]} |" for m in re.finditer(r"(?m)^(ok  |FAIL) (.{12,}?) (\d\S*) (.*); wrong secret: (.*)$", out)]
     if o.out:
         with open(o.out, "w") as f:
-            f.write("| Destination | Receiver | Vector | Result | Events | With a wrong secret |\n|---|---|---|---|---|---|\n" + "\n".join(sorted(rows)) + "\n")
+            f.write("| Destination | Receiver | Vector | Result | Events | With a wrong secret |\n|---|---|---|---|---|---|\n" + "\n".join(sorted(table)) + "\n")
     return bool(bad)
 
 

@@ -10,7 +10,9 @@ package main
 import (
 	"fmt"
 	"hash/maphash"
+	"math"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,15 +40,24 @@ var knownColumn = func() map[string]bool {
 // A rule about one that does not exist would never match, which looks like a rule that works.
 // build_test.go compares the list with the source.
 var memberNames = []string{
-	"ArgCount", "ArgvBytes", "ArgvEmpty", "ArgvTruncated", "ArgvUnavailable", "Attempts", "ClaimedExe", "Clock", "Command", "Compat32", "CoreDumped",
-	"Effective", "EffectiveUid", "Entries", "Errno", "Error", "ExitCode", "Failed", "FailureReason", "Family", "FamilyId", "FileOwnerUid",
-	"FileSystemType", "Flags", "FromBoundPort", "GroupId", "GroupName", "HardLinkOf", "ImageUnavailable", "Inheritable", "KernelControl", "Lazy", "LinkCount",
-	"MalformedName", "ModuleName", "MountApi", "MountFlags", "MountSource", "NameTruncated", "Namespaces", "New", "NewHostname", "NewOwnerGid",
-	"NewOwnerName", "NewOwnerUid", "NewRoot", "NonUtf8", "ObjectMismatch", "Old", "Operation", "PamModules", "PathSource", "PathTruncated",
-	"PathUnreadable", "PathUnresolved", "Permitted", "PreviousFileName", "PreviousProcessUniqueId", "ProgId", "ProgName", "ProgType", "ProgTypeId",
-	"QueryType", "RemoteDeviceName", "Request", "ScriptPath", "Signal", "SocketProtocol", "Source", "SymlinkTarget", "SyscallFiltered",
-	"TargetFileName", "TargetPid", "TargetPidArgument", "TargetProcessUniqueId", "TargetTid", "TargetUnresolved", "Terminal", "TracerFileName",
-	"TracerPid", "Truncated", "Type", "Unnamed", "UserNamespace", "WatchedNameOnly",
+	"AccessTime", "AccessTimeSeconds", "Acl", "ActorCapabilities", "ActorEffectiveGid", "ActorEffectiveUid", "ActorFilesystemGid", "ActorFilesystemUid",
+	"ActorGid", "ActorNameUnverified", "ActorSavedGid", "ActorSavedUid", "ActorUid", "AppendOnly", "Arg0", "Arg1", "Arg2", "Arg3", "Arg4", "Arg5", "ArgCount",
+	"ArgvBytes", "ArgvEmpty", "ArgvTruncated", "ArgvUnavailable", "Attempts", "Attribute", "BpfCommand", "BpfCommandNumber", "Capabilities", "Capability",
+	"CapabilityNumber", "ClaimedExe", "Clock", "Command", "Compat32", "CoreDumped", "DestinationPort", "Device", "Effective", "EffectiveGid", "EffectiveUid",
+	"Entries", "Errno", "Error", "Exchanged", "ExitCode", "Failed", "FailureReason", "Family", "FamilyId", "FileDevice", "FileInode", "FileOwnerGid",
+	"FileOwnerUid", "FileSystemType", "FileType", "FilesystemGid", "FilesystemUid", "Flags", "FromBoundPort", "Gid", "GroupId", "GroupName", "HardLinkOf",
+	"ImageUnavailable", "Immutable", "Info", "Inheritable", "InodeFlags", "Interface", "KernelControl", "Lazy", "LinkCount", "MalformedName",
+	"ModificationTime", "ModificationTimeSeconds", "ModuleName", "MountApi", "MountFlags", "MountSource", "NameTruncated", "NameUnreadable", "Namespaces", "New", "NewDomainName",
+	"NewHostname", "NewOwnerGid", "NewOwnerName", "NewOwnerUid", "NewRoot", "NewSize", "NonUtf8", "ObjectMismatch", "ObjectName", "Old", "OldValue",
+	"OpenFlags", "Operation", "OtherMountNamespace", "OtherNonUtf8", "OtherPathUnresolved", "PamModules", "PathSource", "PathTruncated", "PathUnreadable",
+	"PathUnresolved", "PeerProfile", "Permissions", "Permissive", "Permitted", "PreviousFileName", "PreviousProcessUniqueId", "Profile", "ProfileNamespace",
+	"ProgId", "ProgName", "ProgType", "ProgTypeId", "QueryType", "RemoteDeviceName", "Request", "RequestNumber", "RequestedAccess", "RequestedEffectiveGid",
+	"RequestedEffectiveUid", "RequestedGid", "RequestedMode", "RequestedSavedGid", "RequestedSavedUid", "RequestedUid", "Result", "RuleKey", "RulePath",
+	"SavedGid", "SavedUid", "ScriptPath", "ServiceName", "Setting", "Signal", "SignalName", "SocketProtocol", "SocketType", "Source", "SourceContext",
+	"SourcePort", "StepMilliseconds", "SymlinkTarget", "SyscallFiltered", "SystemCall", "SystemCallNumber", "Table", "TargetClass", "TargetContext",
+	"TargetFileName", "TargetFolderPath", "TargetPid", "TargetPidArgument", "TargetProcessUniqueId", "TargetProfile", "TargetScope", "TargetTid",
+	"TargetUnresolved", "Terminal", "ThreadId", "TracerFileName", "TracerPid", "Truncated", "Type", "Unnamed", "UserNamespace", "Value", "ValueSize",
+	"ValueTruncated", "WatchedNameOnly",
 }
 
 var knownMember = func() map[string]bool {
@@ -62,12 +73,18 @@ var knownMember = func() map[string]bool {
 // pattern is one value to compare a column with. A star stands for any run of characters, a
 // slash included, and a question mark for one character. Everything else is literal, and upper
 // and lower case are different, as they are in file names. The common forms are kept apart
-// because they are compared without looking for a match.
+// because they are compared without looking for a match. A column that holds a number can also be
+// compared with >=, >, <= and <.
 type pattern struct {
-	form byte // '=' equal, '^' starts with, '$' ends with, '~' contains, '*' the general form, 'n' a network
+	form byte // '=' equal, '^' starts with, '$' ends with, '~' contains, '*' the general form, 'n' a network, '>' at least num, '<' at most num
 	text string
 	net  *net.IPNet
+	num  int64
 }
+
+// numberColumns are the columns with a number in them, as far as more and less mean something there.
+var numberColumns = map[string]bool{"FileSize": true, "ProcessId": true, "AccountUid": true, "LoginUid": true, "LoginSessionId": true, "InitiatingProcessId": true,
+	"InitiatingProcessParentId": true, "RemotePort": true, "LocalPort": true}
 
 func newPattern(column, s string) (pattern, error) {
 	if s == "" {
@@ -82,6 +99,19 @@ func newPattern(column, s string) (pattern, error) {
 			return pattern{}, fmt.Errorf("%q names one address in a network: write %s for the network, or the address alone", s, n)
 		}
 		return pattern{form: 'n', net: n}, nil
+	}
+	if (s[0] == '<' || s[0] == '>') && (numberColumns[column] || strings.HasPrefix(column, "AdditionalFields.")) {
+		rest, same := strings.CutPrefix(s[1:], "=")
+		n, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
+		if err != nil || n == math.MaxInt64 || n == math.MinInt64 {
+			return pattern{}, fmt.Errorf("%q is not a comparison with a number (like >=1000)", s)
+		}
+		if !same && s[0] == '>' {
+			n++
+		} else if !same {
+			n--
+		}
+		return pattern{form: s[0], num: n}, nil
 	}
 	inner := strings.Trim(s, "*")
 	if strings.ContainsAny(inner, "*?") {
@@ -111,6 +141,9 @@ func (p *pattern) match(s string) bool {
 		return strings.HasSuffix(s, p.text)
 	case '~':
 		return strings.Contains(s, p.text)
+	case '<', '>':
+		n, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && (n == p.num || (n > p.num) == (p.form == '>'))
 	case 'n':
 		ip := net.ParseIP(s)
 		return ip != nil && p.net.Contains(ip)
@@ -149,12 +182,14 @@ func globMatch(pat, s string) bool {
 // cond is one column and the patterns of which one has to match.
 type cond struct {
 	column string // a column, or "AdditionalFields.Name" for a member of that column
+	base   string // the column of the two, and
+	member string // the member, "" for a column
 	pats   []pattern
 }
 
 func newCond(column string, values []string) (cond, error) {
-	c := cond{column: column}
 	base, member, dotted := strings.Cut(column, ".")
+	c := cond{column: column, base: base, member: member}
 	if !knownColumn[base] || (dotted && (base != "AdditionalFields" || member == "")) {
 		return c, fmt.Errorf("unknown column %q (they are in sentinel/table.json; a member of AdditionalFields is written AdditionalFields.Name)", column)
 	}
@@ -183,7 +218,7 @@ func newCond(column string, values []string) (cond, error) {
 // match reports whether the column is in the event and one pattern fits. A column that is not
 // there matches nothing, not even a star: that makes "*" the test for "is there".
 func (c *cond) match(e *Event) bool {
-	v, ok := columnText(e, c.column)
+	v, ok := columnOf(e, c.base, c.member)
 	if !ok {
 		return false
 	}
@@ -197,13 +232,17 @@ func (c *cond) match(e *Event) bool {
 
 // columnText returns a column as text: a number in decimal, a boolean as true or false.
 func columnText(e *Event, column string) (string, bool) {
-	base, member, dotted := strings.Cut(column, ".")
+	base, member, _ := strings.Cut(column, ".")
+	return columnOf(e, base, member)
+}
+
+func columnOf(e *Event, base, member string) (string, bool) {
 	for i := range e.f {
 		f := &e.f[i]
 		if f.k != base {
 			continue
 		}
-		if dotted {
+		if member != "" {
 			return jsonMember(f.s, member)
 		}
 		switch f.t {
@@ -251,11 +290,72 @@ func jsonMember(text, name string) (string, bool) {
 	return "", false
 }
 
+// members calls f for every member of a JSON object this program has made: its name, and all of it.
+func members(text string, f func(name, whole string)) {
+	str := func(i int) int { // text[i] is a quote: the place behind the one that ends the string
+		for i++; i < len(text) && text[i] != '"'; i++ {
+			if text[i] == '\\' {
+				i++
+			}
+		}
+		return i + 1
+	}
+	for i := 1; i < len(text) && text[i] == '"'; {
+		k := str(i)
+		j, depth := k+1, 0
+		for ; j < len(text); j++ {
+			switch c := text[j]; {
+			case c == '"':
+				j = str(j) - 1
+				continue
+			case c == '{' || c == '[':
+				depth++
+				continue
+			case c == '}' && depth == 0, c == ',' && depth == 0:
+			case c == '}' || c == ']':
+				depth--
+				continue
+			default:
+				continue
+			}
+			break
+		}
+		if k > len(text) || j > len(text) {
+			return
+		}
+		f(text[i+1:k-1], text[i:j])
+		i = j + 1
+	}
+}
+
+// without is the object with some of its members left out, "" when none is left.
+func without(text string, less map[string]bool) string {
+	b := make([]byte, 0, len(text))
+	members(text, func(name, whole string) {
+		if less[name] {
+			return
+		}
+		if len(b) == 0 {
+			b = append(b, '{')
+		} else {
+			b = append(b, ',')
+		}
+		b = append(b, whole...)
+	})
+	if len(b) == 0 {
+		return ""
+	}
+	return string(append(b, '}'))
+}
+
 // rule is one entry of the filter list. The rules are tried in order and the first one that
 // fits decides: "keep" writes the event, "drop" does not. Without a match the event is written.
+// "tag" decides nothing: every rule of that kind that fits puts its label into AdditionalFields.Tags
+// of an event that is written.
 type rule struct {
 	name    string
 	keep    bool
+	tag     string          // the label, "" for a rule that decides
 	actions map[string]bool // nil: every event type
 	when    []cond          // all of them have to match
 	unless  []cond          // none of them may match
@@ -270,7 +370,8 @@ var nameColumns = map[string]bool{"FileName": true, "FolderPath": true, "Previou
 // match reports whether the rule is about the event. In a user namespace of its own, which any
 // account may make, a process can mount what it likes where it likes: its own program at
 // /usr/bin/apt, for one. So a rule that drops by such a name does not apply there, unless it has a
-// condition on AdditionalFields.UserNamespace and so says that it was thought of.
+// condition on AdditionalFields.UserNamespace and so says that it was thought of. The same goes for the
+// other names that need not be what they look like (Event.ns).
 func (r *rule) match(e *Event) bool {
 	if r.bypath && e.ns {
 		return false
@@ -292,14 +393,15 @@ func (r *rule) match(e *Event) bool {
 // concern it.
 type filters struct {
 	rules []*rule
-	by    map[string][]*rule
+	by    [][]*rule // the rules that drop or keep, by the number of the event type
+	tags  [][]*rule // the ones that tag
 }
 
 func newFilters(rules []*rule) *filters {
-	f := &filters{rules: rules, by: map[string][]*rule{}}
+	f := &filters{rules: rules, by: make([][]*rule, len(actionWritten)), tags: make([][]*rule, len(actionWritten))}
 	for _, r := range rules {
 		for _, c := range r.when {
-			r.bypath = r.bypath || (!r.keep && nameColumns[c.column])
+			r.bypath = r.bypath || (!r.keep && r.tag == "" && nameColumns[c.column])
 		}
 		for _, c := range append(append([]cond{}, r.when...), r.unless...) {
 			if c.column == "AdditionalFields.UserNamespace" {
@@ -308,27 +410,52 @@ func newFilters(rules []*rule) *filters {
 			}
 		}
 	}
-	for i := range actionTable {
-		a := actionTable[i].written()
-		if _, done := f.by[a]; done {
-			continue
-		}
-		f.by[a] = nil
+	for i := actFirst; i < len(actionWritten); i++ {
 		for _, r := range rules {
-			if r.actions == nil || r.actions[a] {
-				f.by[a] = append(f.by[a], r)
+			switch {
+			case r.actions != nil && !r.actions[actionWritten[i]]:
+			case r.tag != "":
+				f.tags[i] = append(f.tags[i], r)
+			default:
+				f.by[i] = append(f.by[i], r)
 			}
 		}
 	}
 	return f
 }
 
+// tag puts the labels of the rules that mark events into one that will be written.
+func (f *filters) tag(e *Event) {
+	if f == nil || len(f.tags[e.act]) == 0 {
+		return
+	}
+	names := ""
+	for _, r := range f.tags[e.act] {
+		if r.match(e) {
+			r.hits++
+			if names == "" {
+				names = r.tag
+			} else if !strings.Contains(","+names+",", ","+r.tag+",") {
+				names += "," + r.tag
+			}
+		}
+	}
+	if names == "" {
+		return
+	}
+	if g := e.find("AdditionalFields"); g != nil {
+		g.s = addMember(g.s, "Tags", names)
+	} else {
+		e.S("AdditionalFields", addMember("", "Tags", names))
+	}
+}
+
 // drop decides about one event.
-func (f *filters) drop(action string, e *Event) bool {
+func (f *filters) drop(e *Event) bool {
 	if f == nil {
 		return false
 	}
-	for _, r := range f.by[action] {
+	for _, r := range f.by[e.act] {
 		if r.match(e) {
 			r.hits++
 			return !r.keep
@@ -341,7 +468,7 @@ func (f *filters) drop(action string, e *Event) bool {
 func (f *filters) dropped() (n int64) {
 	if f != nil {
 		for _, r := range f.rules {
-			if !r.keep {
+			if !r.keep && r.tag == "" {
 				n += r.hits
 			}
 		}
@@ -349,20 +476,43 @@ func (f *filters) dropped() (n int64) {
 	return n
 }
 
-// json is the count of every rule that has dropped something, for the heartbeat.
-func (f *filters) json() string {
+// json is the count of every rule that has dropped something, or with tags marked something, for the
+// heartbeat.
+func (f *filters) json(tags bool) string {
 	if f == nil {
 		return ""
 	}
-	var a af
+	var list []*rule
 	for _, r := range f.rules {
-		if !r.keep && r.hits > 0 {
-			a.key(jsonName(r.name))
-			a.b = strconv.AppendInt(a.b, r.hits, 10)
+		if !r.keep && (r.tag != "") == tags && r.hits > 0 {
+			list = append(list, r)
 		}
+	}
+	// A configuration made from the rules of auditd can have hundreds: the ones with the most hits, and a sum.
+	var others int64
+	if len(list) > maxRuleCounts {
+		sort.SliceStable(list, func(i, j int) bool { return list[i].hits > list[j].hits })
+		for _, r := range list[maxRuleCounts:] {
+			others += r.hits
+		}
+		list = list[:maxRuleCounts]
+	}
+	var a af
+	for _, r := range list {
+		name := jsonName(r.name)
+		if len(name) > 80 {
+			name = name[:80]
+		}
+		a.I(name, r.hits)
+	}
+	if others > 0 {
+		a.I("(all others)", others)
 	}
 	return a.String()
 }
+
+// maxRuleCounts is how many rules a heartbeat gives the hits of.
+const maxRuleCounts = 64
 
 // jsonName makes a rule's name fit to be a member name in JSON (af.key writes it as it is).
 func jsonName(s string) string {
@@ -397,18 +547,17 @@ const (
 type repeatEntry struct {
 	key    [2]uint64
 	size   int
-	action string
 	ev     Event // a copy of the first one
 	report int64 // its ReportId
-	until  time.Time
+	until  int64 // since boot: a clock that is set must not keep a window open for hours
 	last   time.Time
 	n      int64
 }
 
 type repeats struct {
-	window map[string]time.Duration   // by ActionType
+	window []time.Duration            // by the number of the event type
 	seen   map[[2]uint64]*repeatEntry // by two hashes of what makes an event the same, with keys nobody outside knows
-	queue  map[string][]*repeatEntry  // by ActionType, in the order the windows end
+	queue  [][]*repeatEntry           // by event type, in the order the windows end
 	bytes  int                        // held by the entries
 	buf    []byte
 	seed   [2]maphash.Seed
@@ -416,27 +565,32 @@ type repeats struct {
 }
 
 func newRepeats(w map[string]time.Duration) *repeats {
+	r := &repeats{window: make([]time.Duration, len(actionWritten)), seen: map[[2]uint64]*repeatEntry{}, queue: make([][]*repeatEntry, len(actionWritten)),
+		seed: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
+	some := false
 	for k, v := range w {
-		if v <= 0 {
-			delete(w, k)
+		if i, ok := actionIndex[k]; ok && v > 0 {
+			r.window[i], some = v, true
 		}
 	}
-	if len(w) == 0 {
+	if !some {
 		return nil
 	}
-	return &repeats{window: w, seen: map[[2]uint64]*repeatEntry{}, queue: map[string][]*repeatEntry{}, seed: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
+	return r
 }
 
 // check reports whether the event is a repeat, and counts it if so. If not, and its type has a
-// window, the event is remembered; the caller stores its number with note once it has one.
-func (r *repeats) check(action string, e *Event, t time.Time) (repeat bool, entry *repeatEntry) {
+// window, the event is remembered; the caller stores its number once it has one. t is the time of the
+// event, boot the same in nanoseconds since the start of the kernel.
+func (r *repeats) check(e *Event, t time.Time, boot int64) (repeat bool, entry *repeatEntry) {
 	if r == nil {
 		return false, nil
 	}
-	w := r.window[action]
+	w := r.window[e.act]
 	if w == 0 {
 		return false, nil
 	}
+	action := actionWritten[e.act]
 	b := append(r.buf[:0], action...)
 	size := 256
 	for i := range e.f {
@@ -455,9 +609,16 @@ func (r *repeats) check(action string, e *Event, t time.Time) (repeat bool, entr
 			b = strconv.AppendInt(b, f.n, 10)
 		}
 	}
+	if action == "ProcessCreated" { // its other fields differ from one start to the next, but not in this
+		eff, _ := columnOf(e, "AdditionalFields", "EffectiveUid")
+		b = append(append(b, 0), eff...)
+		if e.ns {
+			b = append(b, 1)
+		}
+	}
 	r.buf = b
 	key := [2]uint64{maphash.Bytes(r.seed[0], b), maphash.Bytes(r.seed[1], b)}
-	if x := r.seen[key]; x != nil && t.Before(x.until) {
+	if x := r.seen[key]; x != nil && boot < x.until {
 		x.n++
 		x.last = t
 		r.total++
@@ -467,23 +628,23 @@ func (r *repeats) check(action string, e *Event, t time.Time) (repeat bool, entr
 		return false, nil // full: write rather than forget what is being counted
 	}
 	r.bytes += size
-	x := &repeatEntry{key: key, size: size, action: action, until: t.Add(w), last: t}
+	x := &repeatEntry{key: key, size: size, until: boot + int64(w), last: t}
 	x.ev.f = append(x.ev.f, e.f...)
-	x.ev.rid = e.rid
+	x.ev.rid, x.ev.act = e.rid, e.act
 	r.seen[x.key] = x
-	r.queue[action] = append(r.queue[action], x)
+	r.queue[e.act] = append(r.queue[e.act], x)
 	return false, x
 }
 
 // expired calls out for every entry whose window has ended (all of them with all set) and that
 // counted something, and forgets the entries.
-func (r *repeats) expired(now time.Time, all bool, out func(x *repeatEntry)) {
+func (r *repeats) expired(boot int64, all bool, out func(x *repeatEntry)) {
 	if r == nil {
 		return
 	}
-	for action, q := range r.queue {
+	for act, q := range r.queue {
 		i := 0
-		for ; i < len(q) && (all || !now.Before(q[i].until)); i++ {
+		for ; i < len(q) && (all || boot >= q[i].until); i++ {
 			if r.seen[q[i].key] == q[i] {
 				delete(r.seen, q[i].key)
 			}
@@ -493,6 +654,6 @@ func (r *repeats) expired(now time.Time, all bool, out func(x *repeatEntry)) {
 			}
 			q[i] = nil
 		}
-		r.queue[action] = q[i:]
+		r.queue[act] = q[i:]
 	}
 }
