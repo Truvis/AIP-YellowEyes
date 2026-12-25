@@ -24,7 +24,7 @@ ATT&CK v19: T1685 Disable or Modify Tools, tactic Defense Impairment (TA0112). [
 |---|---|
 | `systemctl stop` or `disable` of the agent, package removal | `ProcessCreated` for the command while the sensor still runs, then a last `SensorHeartbeat` with `Reason: stop`, then nothing |
 | agent process killed | SIGTERM: as above. SIGKILL of `yelloweyed`: no last heartbeat. SIGKILL of `ye-kern`: last heartbeat with `Reason: kern_exit` |
-| kprobes switched off under the agent | no effect on this sensor, which attaches to tracepoints [INFERENCE: the kprobes switch disarms kprobes only]. The sensor's self-check exists for this class: hooks disabled while the process lives give `selfcheck_failed` |
+| kprobes switched off under the agent | processes, files, TCP and kernel events go on, because they come from tracepoints [INFERENCE: the kprobes switch disarms kprobes only]. UDP, DNS and the messages about logons and accounts come through kprobes on kernels without fentry (arm64 before Linux 6.4 among them) and would go quiet there without a `selfcheck_failed`, because the self-check is about files. The self-check exists for the rest of this class: hooks disabled while the process lives give `selfcheck_failed` |
 | host firewalled off, agent stopped, disk filled | heartbeats stop arriving; the last one has `Reason: interval` |
 
 ## Analytic 1: sensor silenced (`sensor-silence.kql`)
@@ -35,7 +35,7 @@ ATT&CK v19: T1685 Disable or Modify Tools, tactic Defense Impairment (TA0112). [
 
 **Technical context.** Silence is decided on `ingestion_time()`, not `TimeGenerated`. `TimeGenerated` comes from the host's clock, and Azure Monitor keeps a value up to a day in the future. [VERIFIED: https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-standard-columns] A root user who sets the clock ahead and then kills the sensor would otherwise keep the host looking alive until real time caught up.
 
-**Required telemetry.** `SensorHeartbeat` events in `LinuxSensorEvents_CL` (or through `LinuxSensorEventsSyslog`, where arrival time has to come from the Syslog table's own `TimeGenerated` instead). Nothing else.
+**Required telemetry.** `SensorHeartbeat` events in `LinuxSensorEvents_CL` (or through `LinuxSensorEventsSyslog`, where `CollectorTime` takes the place of `ingestion_time()`). Nothing else.
 
 **Test corpus and results.** Real output of the reference sensor, produced by `exec-corpus/telemetry/health.sh`, scored through the Python model of the query (`tools/query_model.py`). Sandbox, kernel 6.18.
 
@@ -66,15 +66,16 @@ ATT&CK v19: T1685 Disable or Modify Tools, tactic Defense Impairment (TA0112). [
 
 ## Analytic 2: sensor tampered with (`sensor-integrity.kql`)
 
-**Goal.** Surface the four conditions in which the sensor itself says its picture is wrong.
+**Goal.** Surface the five conditions in which the sensor itself says its picture is wrong.
 
-**Strategy.** The sensor counts what leaves the kernel programs and what it receives, checks its own file events once per heartbeat, and validates the object behind each returned descriptor. A mismatch becomes a `SensorDropped` event with a `Reason`. The query selects the four integrity reasons, groups by host, reason and process, and assigns a severity.
+**Strategy.** The sensor counts what leaves the kernel programs and what it receives, checks its own file events once per heartbeat, and validates the object behind each returned descriptor. A mismatch becomes a `SensorDropped` event with a `Reason`. The query selects the five integrity reasons, groups by host, reason and process, and assigns a severity.
 
 | Reason | Meaning | Severity | Names a process |
 |---|---|---|---|
 | `unaccounted` | records were submitted by the kernel programs and never reached the sensor: another process read the ring buffer | High | no |
 | `selfcheck_failed` | the sensor created and deleted a file and did not see both events | High | no |
 | `syscall_skipped` | a syscall returned success without having run (needs `--verify-entry`) | Medium | yes |
+| `proc_read_blocked` | on kernels without BPF programs only: reading about a process in `/proc` did not come back, which a process can bring about for itself | Medium | yes |
 | `object_mismatch` | the descriptor returned by a create, a memfd, a BPF load or an accept held something else when examined | Low | yes |
 
 **Technical context.** The window is on arrival time, following Microsoft's pattern for ingestion delay in scheduled rules. [VERIFIED: https://learn.microsoft.com/en-us/azure/sentinel/ingestion-delay] `TimeGenerated` only bounds the scan, at lookback plus 2 days, because Azure Monitor accepts a `TimeGenerated` up to 2 days older than the time of receipt. [VERIFIED: https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-standard-columns] A clock set back before the tampering does not move the events out of the window.
@@ -111,4 +112,4 @@ ATT&CK v19: T1685 Disable or Modify Tools, tactic Defense Impairment (TA0112). [
 
 ## What was and was not executed
 
-The KQL was parsed and type-checked with Microsoft's Kusto.Language analyzer against the table schema (`tools/kqlcheck`). The logic was run as Python models over real sensor output: 48 checks, 45 pass, 2 blind by design, 1 informational, and 26 of 26 planted faults in the models made the score fail (`exec-corpus/dev/health_mutations.py`). The queries have not run in a Log Analytics workspace. `ingestion_time()` in particular is modelled as "arrives when written", since nothing was ingested.
+The KQL was parsed and type-checked with Microsoft's Kusto.Language analyzer against the table schema (`tools/kqlcheck`). The logic was run as Python models over real sensor output: 63 checks, 60 pass, 2 blind by design, 1 informational, and 39 of 39 planted faults in the models made the score fail (`exec-corpus/dev/health_mutations.py`). The queries themselves were run over the same events by `tools/kqlcheck/kqlrun.js`, which follows Microsoft's documentation of the language, and returned the same rows as the models (`exec-corpus/telemetry/query_cross_check.py`). They have not run in a Log Analytics workspace. `ingestion_time()` in particular is modelled as "arrives when written", since nothing was ingested.

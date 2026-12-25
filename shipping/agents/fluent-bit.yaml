@@ -51,6 +51,9 @@ pipeline:
       tls: true
       # The default gives up after one more try.
       retry_limit: no_limits
+      # What was read and could not be sent waits on the disk, up to this. Then the oldest is thrown away,
+      # so an outage that is longer than 2 GB of events loses some. Raise it if there is room, but do not
+      # leave it out: the disk would fill up.
       storage.total_limit_size: 2G
 
     # Splunk, HTTP Event Collector:

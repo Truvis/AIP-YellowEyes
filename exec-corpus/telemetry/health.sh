@@ -4,9 +4,10 @@
 #   sudo ./telemetry/health.sh
 #
 # Puts the kit's reference sensor through situations with a known outcome and gives its real
-# output to the Python models of the queries in sentinel/queries (sentinel/tools/query_model.py;
-# no KQL engine runs on a test host). health_score.py checks every query against every
-# situation, positives and negatives:
+# output to the Python models of the queries in sentinel/queries (sentinel/tools/query_model.py).
+# Where node is, query_cross_check.py then compares the models with the queries themselves, over
+# what this test leaves. health_score.py checks every query against every situation, positives
+# and negatives:
 #   benign     ordinary admin, backup and build activity (benign.sh), files and syslog
 #   build      a multi-threaded compiler run: go build with a cold cache (skipped without Go)
 #   acts       a descriptor swap and seccomp-faked syscalls (ye-acts), default sensor

@@ -1,0 +1,22 @@
+## as-verbose.rules: what auditd has to be told to report about as much as this sensor does with the profile
+## verbose, for comparing what the two cost (bench/sensorbench.py --audit-rules). x86_64. Not a
+## recommendation: nobody runs auditd like this, and that is the point of the comparison.
+-a always,exit -F arch=b64 -S execve,execveat -k exec
+-a always,exit -F arch=b64 -S exit_group -k exit
+-a always,exit -F arch=b64 -S openat,open_by_handle_at -F a2&03 -k write
+-a always,exit -F arch=b64 -S openat -F a2&0100 -k create
+-a always,exit -F arch=b64 -S open -F a1&03 -k write
+-a always,exit -F arch=b64 -S open -F a1&0100 -k create
+-a always,exit -F arch=b64 -S creat,openat2,truncate,ftruncate -k write
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2,rmdir -k delete
+-a always,exit -F arch=b64 -S mkdir,mkdirat,mknod,mknodat,link,linkat,symlink,symlinkat -k create
+-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat,chown,fchown,lchown,fchownat -k attributes
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr,utimensat,utimes,futimesat,utime -k attributes
+-a always,exit -F arch=b64 -S connect,accept,accept4,listen,bind -k network
+-a always,exit -F arch=b64 -S kill,tkill,tgkill,ptrace,process_vm_readv,process_vm_writev,pidfd_send_signal -k processes
+-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -k credentials
+-a always,exit -F arch=b64 -S mount,umount2,unshare,setns,chroot,pivot_root,move_mount -k system
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module,kexec_load,kexec_file_load,bpf,memfd_create,io_uring_setup -k system
+-a always,exit -F arch=b64 -S sethostname,setdomainname,settimeofday,clock_settime,adjtimex,clock_adjtime -k system
+-a always,exit -F arch=b64 -S all -F exit=-EACCES -k refused
+-a always,exit -F arch=b64 -S all -F exit=-EPERM -k refused

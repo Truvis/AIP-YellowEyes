@@ -1,0 +1,29 @@
+// A process that takes hold of another running one: attaches with ptrace, writes into its memory with
+// process_vm_writev, or opens its /proc/PID/mem for writing. One row per pair of programs.
+// ATT&CK: T1055.008 (ptrace), T1055.009 (/proc/PID/mem), T1055
+// Source: https://www.trendmicro.com/en_us/research/26/e/quasar-linux-qlnx-a-silent-foothold-in-the-software-supply-chain.html
+//   (a command that injects code into a process, by /proc/PID/mem or ptrace)
+// Needs: the balanced profile for /proc/PID/mem.
+// Misses: a program that starts its victim itself and is asked to trace it (PTRACE_TRACEME): that is also
+//   how every debugger begins, so it is left out. Only reading the memory of a process: process-memory-read.kql.
+// Expect: gdb, strace, delve and profilers on hosts of developers, crash reporters (apport, crashpad),
+//   checkpoints (criu). On a server, a target such as sshd, sudo or a web server is worth the time.
+let lookback = 1d;
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(lookback)
+| where ActionType in ("ProcessTraced", "ProcessMemoryWritten", "FileModified")
+| extend d = parse_json(AdditionalFields)
+// The process whose memory file was opened, null for every other file. /proc/self/mem arrives with the
+// number of the process.
+| extend MemoryOf = tolong(extract(@"^/proc/([0-9]+)/(task/[0-9]+/)?mem$", 1, FolderPath))
+| extend How = case(
+    ActionType == "ProcessTraced" and tostring(d.Request) in ("PTRACE_ATTACH", "PTRACE_SEIZE"), tostring(d.Request),
+    ActionType == "ProcessMemoryWritten", "process_vm_writev",
+    ActionType == "FileModified" and tobool(d.KernelControl) == true and isnotnull(MemoryOf) and MemoryOf != InitiatingProcessId, "/proc/PID/mem",
+    "")
+| where How != ""
+// The target is known by name unless it runs in another PID namespace or began before the sensor did.
+| extend Target = case(isnotempty(tostring(d.TargetFileName)), tostring(d.TargetFileName), How == "/proc/PID/mem", strcat("pid ", tostring(MemoryOf)), "unknown")
+| summarize Times = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), How = make_set(How), CommandLines = make_set(InitiatingProcessCommandLine, 5), LoginUid = max(LoginUid)
+          by DeviceName, InitiatingProcessFolderPath, InitiatingProcessAccountName, Target, ContainerId
+| order by Times asc, LastSeen desc

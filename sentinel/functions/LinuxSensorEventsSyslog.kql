@@ -1,10 +1,12 @@
 // params: lookback:timespan = 1d
 // The sensor's events when they arrive through syslog (--syslog) and the Syslog table: the same
-// columns and types as LinuxSensorEvents_CL. Generated from table.json by tools/gen_syslog_parser.py.
-// TimeGenerated is the sensor's event time, taken from the JSON. The Syslog table's own
-// TimeGenerated is when the collector handled the message, and only that column can limit the
+// columns and types as LinuxSensorEvents_CL, and CollectorTime. Generated from table.json by
+// tools/gen_syslog_parser.py.
+// TimeGenerated is the sensor's event time, taken from the JSON. CollectorTime is the Syslog
+// table's own TimeGenerated: when the collector handled the message. Only that can limit the
 // scan, so lookback filters on it with 15 minutes of slack. Filter again on the event time
-// if the exact window matters.
+// if the exact window matters. The queries that go by the time of arrival (sensor-silence,
+// sensor-integrity) need CollectorTime in the place of ingestion_time().
 // The sensor writes \u003b for every semicolon, because Log Analytics removes semicolons from
 // syslog messages; parse_json restores them.
 Syslog
@@ -38,4 +40,4 @@ Syslog
           InitiatingProcessParentFileName = tostring(j.InitiatingProcessParentFileName),
           RemoteIP = tostring(j.RemoteIP), RemotePort = toint(j.RemotePort), RemoteUrl = tostring(j.RemoteUrl),
           LocalIP = tostring(j.LocalIP), LocalPort = toint(j.LocalPort), Protocol = tostring(j.Protocol),
-          AdditionalFields = tostring(j.AdditionalFields)
+          AdditionalFields = tostring(j.AdditionalFields), CollectorTime = TimeGenerated

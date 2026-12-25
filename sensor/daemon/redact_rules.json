@@ -1,206 +1,291 @@
 {
- "rules": [
-  {
-   "name": "url-credentials",
-   "guard": "",
-   "pattern": "([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@]+:)[^@\\s/]+@",
-   "rewrite": "\\1[REDACTED]@",
-   "needles": [
-    "://"
-   ]
-  },
-  {
-   "name": "authorization-header",
-   "guard": "",
-   "pattern": "(?i)(authorization:\\s*(?:bearer|basic|token|digest)\\s+)[^\\s'\"]+",
-   "rewrite": "\\1[REDACTED]",
-   "needles": [
-    "authorization:"
-   ]
-  },
-  {
-   "name": "secret-flags",
-   "guard": "",
-   "pattern": "(?i)((?:^|\\s)--?(?:password|passwd|pass|pwd|secret|client[-_]secret|token|access[-_]token|auth[-_]token|api[-_]?key)(?:=|\\s+))[^\\s'\"]+",
-   "rewrite": "\\1[REDACTED]",
-   "needles": [
-    "-pass",
-    "-pwd",
-    "-secret",
-    "-client",
-    "-token",
-    "-access",
-    "-auth",
-    "-api"
-   ]
-  },
-  {
-   "name": "secret-assignments",
-   "guard": "",
-   "pattern": "(?i)\\b([a-z0-9_]*(?:password|passwd|secret|token|api_?key|access_key)[a-z0-9_]*=)[^\\s'\"]+",
-   "rewrite": "\\1[REDACTED]",
-   "needles": [
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "apikey",
-    "api_key",
-    "access_key"
-   ]
-  },
-  {
-   "name": "curl-user",
-   "guard": "curl",
-   "pattern": "((?:^|\\s)(?:-u|--user)\\s+[^:\\s'\"]+:)[^\\s'\"]+",
-   "rewrite": "\\1[REDACTED]",
-   "needles": [
-    "-u",
-    "--user"
-   ]
-  },
-  {
-   "name": "mysql-inline-password",
-   "guard": "mysql",
-   "pattern": "((?:^|\\s)-p)[^\\s'\"-][^\\s'\"]*",
-   "rewrite": "\\1[REDACTED]",
-   "needles": [
-    "-p"
-   ]
-  },
-  {
-   "name": "sshpass",
-   "guard": "sshpass",
-   "pattern": "(\\bsshpass\\s+-p\\s*)[^\\s'\"]+",
-   "rewrite": "\\1[REDACTED]",
-   "needles": [
-    "sshpass"
-   ]
-  },
-  {
-   "name": "jwt",
-   "guard": "",
-   "pattern": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}",
-   "rewrite": "[REDACTED-JWT]",
-   "needles": [
-    "eyj"
-   ]
-  },
-  {
-   "name": "aws-access-key-id",
-   "guard": "",
-   "pattern": "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b",
-   "rewrite": "[REDACTED-AWS-KEY-ID]",
-   "needles": [
-    "akia",
-    "asia"
-   ]
-  }
+ "words": [
+  "password",
+  "passwd",
+  "passphrase",
+  "secret",
+  "token",
+  "apikey",
+  "api_key",
+  "access_key"
+ ],
+ "endings": [
+  "pass",
+  "pwd"
+ ],
+ "flags": [
+  "password",
+  "passwd",
+  "passphrase",
+  "pass",
+  "pwd",
+  "storepass",
+  "keypass",
+  "secret",
+  "token",
+  "apikey",
+  "api-key",
+  "access-key",
+  "secret-key"
+ ],
+ "switches": [
+  "no",
+  "ask",
+  "with",
+  "without",
+  "prompt",
+  "show",
+  "print",
+  "get",
+  "list",
+  "read",
+  "use",
+  "is",
+  "has",
+  "check",
+  "verify",
+  "require",
+  "force",
+  "allow",
+  "enable",
+  "disable",
+  "generate",
+  "create",
+  "delete",
+  "revoke",
+  "rotate",
+  "reset",
+  "renew",
+  "refresh",
+  "save",
+  "store",
+  "skip",
+  "hide"
+ ],
+ "schemes": [
+  "bearer",
+  "basic",
+  "token",
+  "digest",
+  "negotiate",
+  "ntlm",
+  "apikey",
+  "api-key",
+  "key",
+  "hmac",
+  "aws4-hmac-sha256",
+  "bot",
+  "oauth",
+  "jwt",
+  "sso-key"
+ ],
+ "programs": [
+  {"names": ["curl"], "prefix": true, "switches": "#012346BGIJLMNORSVZafgijklnpqsv", "flags": {"u": "user", "U": "user", "E": "user", "user": "user", "proxy-user": "user", "cert": "user", "proxy-cert": "user", "oauth2-bearer": "secret"}},
+  {"names": ["mysql", "mariadb", "mariabackup"], "prefix": true, "switches": "ABNqstv", "flags": {"p": "attached"}},
+  {"names": ["sshpass"], "switches": "evhV", "flags": {"p": "secret", "f": "skip", "d": "skip", "P": "skip"}, "front": true},
+  {"names": ["openssl"], "flags": {"-k": "secret", "-K": "secret", "-hmac": "secret", "-passin": "source", "-passout": "source"}},
+  {"names": ["redis-cli"], "flags": {"a": "secret"}},
+  {"names": ["docker", "podman"], "after": "login", "flags": {"p": "secret"}},
+  {"names": ["ldapsearch", "ldapmodify", "ldapadd", "ldapdelete", "ldapwhoami", "ldapcompare", "ldappasswd"], "flags": {"w": "secret"}},
+  {"names": ["mongosh", "mongo", "mongodump", "mongorestore", "mongoexport", "mongoimport"], "flags": {"p": "secret"}},
+  {"names": ["sqlcmd", "bcp", "zip", "unzip"], "flags": {"P": "secret"}},
+  {"names": ["7z", "7za", "7zr", "rar", "unrar"], "flags": {"p": "attached"}},
+  {"names": ["smbclient", "rpcclient", "smbcacls"], "flags": {"U": "percent", "user": "percent"}},
+  {"names": ["sh", "bash", "dash", "ash", "ksh", "mksh", "zsh", "fish", "su", "runuser", "script", "flock"], "code": "c", "shell": true},
+  {"names": ["ssh"], "code": "*", "shell": true},
+  {"names": ["python", "perl", "ruby", "node", "nodejs", "php", "lua"], "code": "ceEr"},
+  {"names": ["awk", "gawk", "mawk", "sed", "watch"], "code": "*"}
+ ],
+ "naming": [
+  "-u",
+  "-U",
+  "-g",
+  "-G",
+  "-o",
+  "-name",
+  "-iname",
+  "-path",
+  "-user",
+  "-group"
+ ],
+ "transform": [
+  {"name": "url-token", "guard": "", "longer": 0, "pattern": "(https?://)(?:[^/\\s:@]{21,}|[^/\\s:@]*(?:[A-Z]|[0-9][^/\\s:@0-9])[^/\\s:@]*)(?::(?:x-oauth-basic)?)?@", "rewrite": "\\1[REDACTED]@"},
+  {"name": "url-credentials", "guard": "", "longer": 0, "pattern": "([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@\\[]*:)(?:[^\\s/]+|[0-9]*[^\\s/@0-9${<%?#,;][^\\s@]*)@", "rewrite": "\\1[REDACTED]@"},
+  {"name": "url-cut-off", "guard": "", "longer": 4000, "pattern": "([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@'\"]*:)[^\\s@]*[^\\s@0-9/][^\\s@]*$", "rewrite": "\\1[REDACTED]"},
+  {"name": "authorization-header", "guard": "", "longer": 0, "pattern": "(?i)(authorization:\\s*(?:(?:bearer|basic|token|digest|negotiate|ntlm|apikey|api-key|key|hmac|aws4-hmac-sha256|bot|oauth|jwt|sso-key)\\s+)?)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "secret-header", "guard": "", "longer": 0, "pattern": "(?i)(\\b(?:x-[a-z0-9-]*(?:token|key|secret|password)|private-token|api-key):\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "json-secret", "guard": "", "longer": 0, "pattern": "(?i)([\"'](?:(?:[a-z0-9_]*(?:password|passwd|passphrase|secret|token|apikey|api[-_]?key|access[-_]?key)[a-z0-9_]*|(?:[a-z0-9_]*_)?pass|[a-z0-9_]*_pwd)|pwd|authorization)\\\\?[\"']\\s*:\\s*\\\\?[\"'])[^\"'\\\\]+", "rewrite": "\\1[REDACTED]"},
+  {"name": "secret-flags", "guard": "", "longer": 0, "pattern": "(?i)((?:^|[\\s'\"])--?(?:(?:access|admin|api|app|auth|bearer|bot|client|cluster|db|database|ftp|github|gitlab|http|https|id|join|ldap|mysql|new|old|pg|postgres|proxy|redis|registry|root|secret|service|session|smtp|sudo|user|vault)[-_])*(?:password|passwd|passphrase|pass|pwd|storepass|keypass|secret|token|apikey|api[-_]?key|access[-_]?key|secret[-_]?key)\\s+)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|(?:[^\\s'\"-]|-[^\\s'\"-][^\\s'\"])[^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "secret-assignments", "guard": "", "longer": 0, "pattern": "(?i)(\\b(?:[a-z0-9_]*(?:password|passwd|passphrase|secret|token|apikey|api[-_]?key|access[-_]?key)[a-z0-9_]*|(?:[a-z0-9_]*_)?pass|[a-z0-9_]*_pwd)=)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|(?:=?[^\\s'\"=0-9]|[0-9])[^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "pwd-assignment", "guard": "", "longer": 0, "pattern": "(?i)(\\bpwd=)[^\\s'\"/$~.`][^\\s'\"]*", "rewrite": "\\1[REDACTED]"},
+  {"name": "curl-user", "guard": "curl", "longer": 0, "pattern": "(?s)(\\bcurl\\b.*?\\s(?:-[#012346BGIJLMNORSVZafgijklnpqsv]*u\\s*|--user(?:=|\\s+))[\"']?[^:\\s'\"]*:)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "curl-proxy-user", "guard": "curl", "longer": 0, "pattern": "(?s)(\\bcurl\\b.*?\\s(?:-[#012346BGIJLMNORSVZafgijklnpqsv]*U\\s*|--proxy-user(?:=|\\s+))[\"']?[^:\\s'\"]*:)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "mysql-inline-password", "guard": "", "longer": 0, "pattern": "(?s)(\\b(?:mysql|mariadb|mariabackup)[a-z0-9_-]*\\s(?:.*?\\s)?-[ABNqstv]*p)(?:\\[REDACTED\\]|[0-9.:]*[^\\s'\"0-9.:/-][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*|[0-9]+(\\s|$))", "rewrite": "\\1[REDACTED]\\2"},
+  {"name": "sshpass", "guard": "sshpass", "longer": 0, "pattern": "(\\bsshpass\\s+(?:-[evhV]+\\s+|-[fdP]\\s*\\S+\\s+)*-[evhV]*p\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "openssl-key", "guard": "openssl", "longer": 0, "pattern": "(\\s-(?:k|K|hmac)\\s+|\\s-pass(?:in|out)\\s+pass:)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "redis-password", "guard": "redis-cli", "longer": 0, "pattern": "(\\bredis-cli\\s(?:.*?\\s)?-a\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "docker-login", "guard": " login ", "longer": 0, "pattern": "(\\b(?:docker|podman)\\s(?:.*?\\s)?login\\s(?:.*?\\s)?-p\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|(?:[^\\s'\"-]|-[^\\s'\"-][^\\s'\"])[^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "ldap-password", "guard": "ldap", "longer": 0, "pattern": "(\\bldap(?:search|modify|add|delete|whoami|compare|passwd)\\s(?:.*?\\s)?-w\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|(?:[^\\s'\"-]|-[^\\s'\"-][^\\s'\"])[^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "mongo-password", "guard": "mongo", "longer": 0, "pattern": "(\\bmongo(?:sh|dump|restore|export|import)?\\s(?:.*?\\s)?-p\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|(?:[^\\s'\"-]|-[^\\s'\"-][^\\s'\"])[^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "capital-p-password", "guard": " -p", "longer": 0, "pattern": "(?s)(\\b(?:sqlcmd|bcp|(?:un)?zip)\\s(?:.*?\\s)?-P\\s*)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|(?:[^\\s'\"-]|-[^\\s'\"-][^\\s'\"])[^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "7z-password", "guard": " -p", "longer": 0, "pattern": "(\\b(?:7z[ar]?|(?:un)?rar)\\s(?:.*?\\s)?-p)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "smb-password", "guard": "%", "longer": 0, "pattern": "(\\b(?:smbclient|rpcclient|smbcacls)\\s(?:.*?\\s)?(?:-U\\s*|--user[= ])[^\\s%]*%)(?:\\[REDACTED\\]|\"[^\"]+\"|'[^']+'|[^\\s'\"][^\\s'\"]*(?:['\"]+[^\\s'\"]+)*)", "rewrite": "\\1[REDACTED]"},
+  {"name": "jwt", "guard": "", "longer": 0, "pattern": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}", "rewrite": "[REDACTED-JWT]"},
+  {"name": "aws-access-key-id", "guard": "", "longer": 0, "pattern": "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "rewrite": "[REDACTED-AWS-KEY-ID]"}
  ],
  "positive": [
-  [
-   "psql postgres://app:Sup3rS3cret@db.internal:5432/app",
-   "Sup3rS3cret"
-  ],
-  [
-   "git clone https://deploy:ghp_FAKEFAKEFAKEFAKE@github.com/acme/repo.git",
-   "ghp_FAKEFAKEFAKEFAKE"
-  ],
-  [
-   "curl -H 'Authorization: Bearer abc.def.ghi-FAKE' https://api.example.com",
-   "abc.def.ghi-FAKE"
-  ],
-  [
-   "curl -H \"authorization: Basic dXNlcjpGQUtF\" https://x.example",
-   "dXNlcjpGQUtF"
-  ],
-  [
-   "app --password=Hunter2fake --verbose",
-   "Hunter2fake"
-  ],
-  [
-   "app --password Hunter2fake",
-   "Hunter2fake"
-  ],
-  [
-   "vault login -token=s.FAKEFAKEFAKE",
-   "s.FAKEFAKEFAKE"
-  ],
-  [
-   "tool --api-key AKfake-123 run",
-   "AKfake-123"
-  ],
-  [
-   "tool --client_secret=cs-fake-999",
-   "cs-fake-999"
-  ],
-  [
-   "env PGPASSWORD=pgfake psql -h db",
-   "pgfake"
-  ],
-  [
-   "AWS_SECRET_ACCESS_KEY=wJalrFAKEKEY aws s3 ls",
-   "wJalrFAKEKEY"
-  ],
-  [
-   "docker run -e DB_PASSWORD=dbfake image",
-   "dbfake"
-  ],
-  [
-   "curl -u admin:adminfake https://x.example",
-   "adminfake"
-  ],
-  [
-   "curl --user svc:svcfake https://x.example",
-   "svcfake"
-  ],
-  [
-   "mysql -uroot -pMyFakePass db",
-   "MyFakePass"
-  ],
-  [
-   "mysqldump -u backup -pDumpFake --all-databases",
-   "DumpFake"
-  ],
-  [
-   "sshpass -p sshfake ssh admin@host",
-   "sshfake"
-  ],
-  [
-   "sshpass -psshfake2 ssh admin@host",
-   "sshfake2"
-  ],
-  [
-   "curl -H 'X-Token: x' https://x?token=urltokenfake",
-   "urltokenfake"
-  ],
-  [
-   "./run --jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.c2lnbmF0dXJlZmFrZQ",
-   "eyJzdWIiOiJmYWtlIn0"
-  ],
-  [
-   "aws configure set aws_access_key_id AKIAABCDEFGHIJKLMNOP",
-   "AKIAABCDEFGHIJKLMNOP"
-  ]
+  {"line": "psql postgres://app:Sup3rS3cret@db.internal:5432/app", "args": ["psql", "postgres://app:Sup3rS3cret@db.internal:5432/app"], "secret": "Sup3rS3cret"},
+  {"line": "git clone https://deploy:ghp_FAKEFAKEFAKEFAKE@github.com/acme/repo.git", "args": ["git", "clone", "https://deploy:ghp_FAKEFAKEFAKEFAKE@github.com/acme/repo.git"], "secret": "ghp_FAKEFAKEFAKEFAKE"},
+  {"line": "curl -H 'Authorization: Bearer abc.def.ghi-FAKE' https://api.example.com", "args": ["curl", "-H", "Authorization: Bearer abc.def.ghi-FAKE", "https://api.example.com"], "secret": "abc.def.ghi-FAKE"},
+  {"line": "curl -H \"authorization: Basic dXNlcjpGQUtF\" https://x.example", "args": ["curl", "-H", "authorization: Basic dXNlcjpGQUtF", "https://x.example"], "secret": "dXNlcjpGQUtF"},
+  {"line": "app --password=Hunter2fake --verbose", "args": ["app", "--password=Hunter2fake", "--verbose"], "secret": "Hunter2fake"},
+  {"line": "app --password Hunter2fake", "args": ["app", "--password", "Hunter2fake"], "secret": "Hunter2fake"},
+  {"line": "vault login -token=s.FAKEFAKEFAKE", "args": ["vault", "login", "-token=s.FAKEFAKEFAKE"], "secret": "s.FAKEFAKEFAKE"},
+  {"line": "tool --api-key AKfake-123 run", "args": ["tool", "--api-key", "AKfake-123", "run"], "secret": "AKfake-123"},
+  {"line": "tool --client_secret=cs-fake-999", "args": ["tool", "--client_secret=cs-fake-999"], "secret": "cs-fake-999"},
+  {"line": "env PGPASSWORD=pgfake psql -h db", "args": ["env", "PGPASSWORD=pgfake", "psql", "-h", "db"], "secret": "pgfake"},
+  {"line": "AWS_SECRET_ACCESS_KEY=wJalrFAKEKEY aws s3 ls", "args": ["AWS_SECRET_ACCESS_KEY=wJalrFAKEKEY", "aws", "s3", "ls"], "secret": "wJalrFAKEKEY"},
+  {"line": "docker run -e DB_PASSWORD=dbfake image", "args": ["docker", "run", "-e", "DB_PASSWORD=dbfake", "image"], "secret": "dbfake"},
+  {"line": "curl -u admin:adminfake https://x.example", "args": ["curl", "-u", "admin:adminfake", "https://x.example"], "secret": "adminfake"},
+  {"line": "curl --user svc:svcfake https://x.example", "args": ["curl", "--user", "svc:svcfake", "https://x.example"], "secret": "svcfake"},
+  {"line": "mysql -uroot -pMyFakePass db", "args": ["mysql", "-uroot", "-pMyFakePass", "db"], "secret": "MyFakePass"},
+  {"line": "mysqldump -u backup -pDumpFake --all-databases", "args": ["mysqldump", "-u", "backup", "-pDumpFake", "--all-databases"], "secret": "DumpFake"},
+  {"line": "sshpass -p sshfake ssh admin@host", "args": ["sshpass", "-p", "sshfake", "ssh", "admin@host"], "secret": "sshfake"},
+  {"line": "sshpass -psshfake2 ssh admin@host", "args": ["sshpass", "-psshfake2", "ssh", "admin@host"], "secret": "sshfake2"},
+  {"line": "curl -H 'X-Token: x' https://x?token=urltokenfake", "args": ["curl", "-H", "X-Token: x", "https://x?token=urltokenfake"], "secret": "urltokenfake"},
+  {"line": "./run --jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.c2lnbmF0dXJlZmFrZQ", "args": ["./run", "--jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.c2lnbmF0dXJlZmFrZQ"], "secret": "eyJzdWIiOiJmYWtlIn0"},
+  {"line": "aws configure set aws_access_key_id AKIAABCDEFGHIJKLMNOP", "args": ["aws", "configure", "set", "aws_access_key_id", "AKIAABCDEFGHIJKLMNOP"], "secret": "AKIAABCDEFGHIJKLMNOP"},
+  {"line": "app --db-password hunter2fake", "args": ["app", "--db-password", "hunter2fake"], "secret": "hunter2fake"},
+  {"line": "app --PASSWORD Hunter2fake", "args": ["app", "--PASSWORD", "Hunter2fake"], "secret": "Hunter2fake"},
+  {"line": "app --password -hunter2fake", "args": ["app", "--password", "-hunter2fake"], "secret": "-hunter2fake"},
+  {"line": "gpg --batch --passphrase gpgfake -d f.gpg", "args": ["gpg", "--batch", "--passphrase", "gpgfake", "-d", "f.gpg"], "secret": "gpgfake"},
+  {"line": "keytool -list -keystore ks -storepass ksfake", "args": ["keytool", "-list", "-keystore", "ks", "-storepass", "ksfake"], "secret": "ksfake"},
+  {"line": "env MYSQL_PWD=envfake mysql -h db", "args": ["env", "MYSQL_PWD=envfake", "mysql", "-h", "db"], "secret": "envfake"},
+  {"line": "env DB_PASS=envfake ./app", "args": ["env", "DB_PASS=envfake", "./app"], "secret": "envfake"},
+  {"line": "sqlcmd-x 'Server=db;UID=sa;PWD=odbcfake'", "args": ["sqlcmd-x", "Server=db;UID=sa;PWD=odbcfake"], "secret": "odbcfake"},
+  {"line": "GPG_PASSPHRASE=envfake gpg -d f.gpg", "args": ["GPG_PASSPHRASE=envfake", "gpg", "-d", "f.gpg"], "secret": "envfake"},
+  {"line": "curl -uadmin:adminfake https://x.example", "args": ["curl", "-uadmin:adminfake", "https://x.example"], "secret": "adminfake"},
+  {"line": "curl -su admin:adminfake https://x.example", "args": ["curl", "-su", "admin:adminfake", "https://x.example"], "secret": "adminfake"},
+  {"line": "curl -fsSLuadmin:adminfake https://x.example", "args": ["curl", "-fsSLuadmin:adminfake", "https://x.example"], "secret": "adminfake"},
+  {"line": "curl --user=admin:adminfake https://x.example", "args": ["curl", "--user=admin:adminfake", "https://x.example"], "secret": "adminfake"},
+  {"line": "curl -x proxy:3128 -U u:proxyfake https://x.example", "args": ["curl", "-x", "proxy:3128", "-U", "u:proxyfake", "https://x.example"], "secret": "proxyfake"},
+  {"line": "curl --proxy-user u:proxyfake https://x.example", "args": ["curl", "--proxy-user", "u:proxyfake", "https://x.example"], "secret": "proxyfake"},
+  {"line": "/usr/bin/curl https://x.example -o /tmp/f -u admin:adminfake", "args": ["/usr/bin/curl", "https://x.example", "-o", "/tmp/f", "-u", "admin:adminfake"], "secret": "adminfake"},
+  {"line": "env A=b curl -u a:adminfake https://x.example", "args": ["env", "A=b", "curl", "-u", "a:adminfake", "https://x.example"], "secret": "adminfake"},
+  {"line": "mariadb -pMariaFake db", "args": ["mariadb", "-pMariaFake", "db"], "secret": "MariaFake"},
+  {"line": "mariadb-dump --all-databases -pMariaFake", "args": ["mariadb-dump", "--all-databases", "-pMariaFake"], "secret": "MariaFake"},
+  {"line": "sudo -u x mysql -pMyFakePass", "args": ["sudo", "-u", "x", "mysql", "-pMyFakePass"], "secret": "MyFakePass"},
+  {"line": "docker exec c mysql -pMyFakePass", "args": ["docker", "exec", "c", "mysql", "-pMyFakePass"], "secret": "MyFakePass"},
+  {"line": "sh -c 'mysql -pMyFakePass'", "args": ["sh", "-c", "mysql -pMyFakePass"], "secret": "MyFakePass"},
+  {"line": "sshpass -v -p sshfake ssh admin@host", "args": ["sshpass", "-v", "-p", "sshfake", "ssh", "admin@host"], "secret": "sshfake"},
+  {"line": "timeout 5 sshpass -p sshfake ssh h", "args": ["timeout", "5", "sshpass", "-p", "sshfake", "ssh", "h"], "secret": "sshfake"},
+  {"line": "openssl enc -aes-256-cbc -k sslfake -in f", "args": ["openssl", "enc", "-aes-256-cbc", "-k", "sslfake", "-in", "f"], "secret": "sslfake"},
+  {"line": "openssl rsa -in k.pem -passin pass:sslfake", "args": ["openssl", "rsa", "-in", "k.pem", "-passin", "pass:sslfake"], "secret": "sslfake"},
+  {"line": "openssl genrsa -aes256 -passout pass:sslfake 2048", "args": ["openssl", "genrsa", "-aes256", "-passout", "pass:sslfake", "2048"], "secret": "sslfake"},
+  {"line": "openssl dgst -sha256 -hmac sslfake f", "args": ["openssl", "dgst", "-sha256", "-hmac", "sslfake", "f"], "secret": "sslfake"},
+  {"line": "redis-cli -h cache -a redisfake ping", "args": ["redis-cli", "-h", "cache", "-a", "redisfake", "ping"], "secret": "redisfake"},
+  {"line": "docker login -u bot -p dockerfake registry.example", "args": ["docker", "login", "-u", "bot", "-p", "dockerfake", "registry.example"], "secret": "dockerfake"},
+  {"line": "ldapsearch -x -D cn=admin,dc=x -w ldapfake -b dc=x", "args": ["ldapsearch", "-x", "-D", "cn=admin,dc=x", "-w", "ldapfake", "-b", "dc=x"], "secret": "ldapfake"},
+  {"line": "ldapmodify -wldapfake -f x.ldif", "args": ["ldapmodify", "-wldapfake", "-f", "x.ldif"], "secret": "ldapfake"},
+  {"line": "mongosh -u admin -p mongofake db", "args": ["mongosh", "-u", "admin", "-p", "mongofake", "db"], "secret": "mongofake"},
+  {"line": "mongodump --host h -p mongofake", "args": ["mongodump", "--host", "h", "-p", "mongofake"], "secret": "mongofake"},
+  {"line": "sqlcmd -S db -U sa -P sqlfake -Q 'select 1'", "args": ["sqlcmd", "-S", "db", "-U", "sa", "-P", "sqlfake", "-Q", "select 1"], "secret": "sqlfake"},
+  {"line": "zip -r -P zipfake out.zip /srv", "args": ["zip", "-r", "-P", "zipfake", "out.zip", "/srv"], "secret": "zipfake"},
+  {"line": "7z a -pzipfake out.7z /srv", "args": ["7z", "a", "-pzipfake", "out.7z", "/srv"], "secret": "zipfake"},
+  {"line": "smbclient //fs/share -U 'bob%smbfake' -c ls", "args": ["smbclient", "//fs/share", "-U", "bob%smbfake", "-c", "ls"], "secret": "smbfake"},
+  {"line": "smbclient --user=bob%smbfake //fs/share", "args": ["smbclient", "--user=bob%smbfake", "//fs/share"], "secret": "smbfake"},
+  {"line": "redis-cli -u redis://:redisfake@cache:6379/0", "args": ["redis-cli", "-u", "redis://:redisfake@cache:6379/0"], "secret": "redisfake"},
+  {"line": "git clone https://ghp_FAKEFAKEFAKEFAKE@github.com/acme/repo.git", "args": ["git", "clone", "https://ghp_FAKEFAKEFAKEFAKE@github.com/acme/repo.git"], "secret": "ghp_FAKEFAKEFAKEFAKE"},
+  {"line": "git clone https://TOKEN@github.com/acme/repo.git", "args": ["git", "clone", "https://TOKEN@github.com/acme/repo.git"], "secret": "TOKEN"},
+  {"line": "git clone https://ghp_FAKEFAKE:x-oauth-basic@github.com/acme/repo.git", "args": ["git", "clone", "https://ghp_FAKEFAKE:x-oauth-basic@github.com/acme/repo.git"], "secret": "ghp_FAKEFAKE"},
+  {"line": "psql postgres://app:Sup3r/S3cret@db/app", "args": ["psql", "postgres://app:Sup3r/S3cret@db/app"], "secret": "Sup3r/S3cret"},
+  {"line": "psql postgres://app:Sup3r@S3cret@db/app", "args": ["psql", "postgres://app:Sup3r@S3cret@db/app"], "secret": "Sup3r@S3cret"},
+  {"line": "curl -H 'Authorization: ApiKey hdrfake' https://x.example", "args": ["curl", "-H", "Authorization: ApiKey hdrfake", "https://x.example"], "secret": "hdrfake"},
+  {"line": "curl -H Authorization:hdrfake https://x.example", "args": ["curl", "-H", "Authorization:hdrfake", "https://x.example"], "secret": "hdrfake"},
+  {"line": "curl -H 'X-Vault-Token: s.hdrfake' https://x.example", "args": ["curl", "-H", "X-Vault-Token: s.hdrfake", "https://x.example"], "secret": "s.hdrfake"},
+  {"line": "curl -d '{\"user\": \"bob\", \"password\": \"jsonfake\"}' https://x.example", "args": ["curl", "-d", "{\"user\": \"bob\", \"password\": \"jsonfake\"}", "https://x.example"], "secret": "jsonfake"},
+  {"line": "curl -d '{\"user\":\"bob\",\"api_key\":\"jsonfake\",\"n\":1}' https://x.example", "args": ["curl", "-d", "{\"user\":\"bob\",\"api_key\":\"jsonfake\",\"n\":1}", "https://x.example"], "secret": "jsonfake"},
+  {"line": "curl -H 'PRIVATE-TOKEN: hdrfake' https://x.example", "args": ["curl", "-H", "PRIVATE-TOKEN: hdrfake", "https://x.example"], "secret": "hdrfake"}
+ ],
+ "positive_args": [
+  {"line": "app --password \"correct horse battery\"", "args": ["app", "--password", "correct horse battery"], "secret": "horse battery"},
+  {"line": "app \"--password=correct horse\"", "args": ["app", "--password=correct horse"], "secret": "horse"},
+  {"line": "env DB_PASSWORD=\"a bfake\" ./app", "args": ["env", "DB_PASSWORD=a bfake", "./app"], "secret": "bfake"},
+  {"line": "docker run -e \"DB_PASSWORD=a bfake\" image", "args": ["docker", "run", "-e", "DB_PASSWORD=a bfake", "image"], "secret": "bfake"},
+  {"line": "sshpass -p \"two words\" ssh h", "args": ["sshpass", "-p", "two words", "ssh", "h"], "secret": "words"},
+  {"line": "curl -u \"admin:two words\" https://x.example", "args": ["curl", "-u", "admin:two words", "https://x.example"], "secret": "words"},
+  {"line": "mysql \"-ptwo words\" db", "args": ["mysql", "-ptwo words", "db"], "secret": "words"},
+  {"line": "app --password=ab\\\"cd\\'ef", "args": ["app", "--password=ab\"cd'ef"], "secret": "ef"},
+  {"line": "app --password 'it'\"'\"'s one'", "args": ["app", "--password", "it's one"], "secret": "s one"},
+  {"line": "curl -H \"Authorization: two words\" https://x.example", "args": ["curl", "-H", "Authorization: two words", "https://x.example"], "secret": "words"},
+  {"line": "app --password --S3cretFake", "args": ["app", "--password", "--S3cretFake"], "secret": "--S3cretFake"},
+  {"line": "app --ssh_proxy_pass fakepass", "args": ["app", "--ssh_proxy_pass", "fakepass"], "secret": "fakepass"},
+  {"line": "sh -c 'mysql -p\"two words\" db'", "args": ["sh", "-c", "mysql -p\"two words\" db"], "secret": "words"}
  ],
  "negative": [
-  "ls -p /tmp",
-  "grep -ri password /etc/ssh/sshd_config",
-  "passwd alice",
-  "app --password-file=/etc/app/pw --token-ttl=300",
-  "ssh admin@bastion.example.com",
-  "curl https://example.com/path?page=2",
-  "git log --format=%H -p",
-  "python3 -m pip install requests",
-  "docker run -e PATH=/usr/bin image",
-  "tar -cpf backup.tar /srv",
-  "rsync -avp src/ dst/",
-  "useradd -p '!' svc",
-  "kubectl get secrets -n kube-system",
-  "openssl passwd -6",
-  "date -u +%Y-%m-%dT%H:%M:%SZ",
-  "sort -u hosts:a hosts:b",
-  "sudo -u www-data id",
-  "ssh -o User=deploy host uptime"
+  {"line": "ls -p /tmp", "args": ["ls", "-p", "/tmp"]},
+  {"line": "grep -ri password /etc/ssh/sshd_config", "args": ["grep", "-ri", "password", "/etc/ssh/sshd_config"]},
+  {"line": "passwd alice", "args": ["passwd", "alice"]},
+  {"line": "app --password-file=/etc/app/pw --token-ttl=300", "args": ["app", "--password-file=/etc/app/pw", "--token-ttl=300"]},
+  {"line": "ssh admin@bastion.example.com", "args": ["ssh", "admin@bastion.example.com"]},
+  {"line": "curl https://example.com/path?page=2", "args": ["curl", "https://example.com/path?page=2"]},
+  {"line": "git log --format=%H -p", "args": ["git", "log", "--format=%H", "-p"]},
+  {"line": "ldapsearch -x -W -b dc=x uid=bob", "args": ["ldapsearch", "-x", "-W", "-b", "dc=x", "uid=bob"]},
+  {"line": "zip -r out.zip /srv -x '*.pyc'", "args": ["zip", "-r", "out.zip", "/srv", "-x", "*.pyc"]},
+  {"line": "unzip -p archive.zip file", "args": ["unzip", "-p", "archive.zip", "file"]},
+  {"line": "smbclient -L //fs -U bob", "args": ["smbclient", "-L", "//fs", "-U", "bob"]},
+  {"line": "date +%H%M -U", "args": ["date", "+%H%M", "-U"]},
+  {"line": "ls 7z -p", "args": ["ls", "7z", "-p"]},
+  {"line": "python3 -m pip install requests", "args": ["python3", "-m", "pip", "install", "requests"]},
+  {"line": "docker run -e PATH=/usr/bin image", "args": ["docker", "run", "-e", "PATH=/usr/bin", "image"]},
+  {"line": "tar -cpf backup.tar /srv", "args": ["tar", "-cpf", "backup.tar", "/srv"]},
+  {"line": "rsync -avp src/ dst/", "args": ["rsync", "-avp", "src/", "dst/"]},
+  {"line": "useradd -p '!' svc", "args": ["useradd", "-p", "!", "svc"]},
+  {"line": "kubectl get secrets -n kube-system", "args": ["kubectl", "get", "secrets", "-n", "kube-system"]},
+  {"line": "openssl passwd -6", "args": ["openssl", "passwd", "-6"]},
+  {"line": "date -u +%Y-%m-%dT%H:%M:%SZ", "args": ["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"]},
+  {"line": "sort -u hosts:a hosts:b", "args": ["sort", "-u", "hosts:a", "hosts:b"]},
+  {"line": "sudo -u www-data id", "args": ["sudo", "-u", "www-data", "id"]},
+  {"line": "ssh -o User=deploy host uptime", "args": ["ssh", "-o", "User=deploy", "host", "uptime"]},
+  {"line": "ssh -p 22 host", "args": ["ssh", "-p", "22", "host"]},
+  {"line": "scp -P 22 user@host:/x .", "args": ["scp", "-P", "22", "user@host:/x", "."]},
+  {"line": "mkdir -p dir", "args": ["mkdir", "-p", "dir"]},
+  {"line": "tar -pxf backup.tar", "args": ["tar", "-pxf", "backup.tar"]},
+  {"line": "docker run -p 80:80 nginx", "args": ["docker", "run", "-p", "80:80", "nginx"]},
+  {"line": "docker run -u 1000:1000 -p80:80 img", "args": ["docker", "run", "-u", "1000:1000", "-p80:80", "img"]},
+  {"line": "docker run --name mysql -p3306:3306 img", "args": ["docker", "run", "--name", "mysql", "-p3306:3306", "img"]},
+  {"line": "mysql -h db -P 3306 -u root -p shop", "args": ["mysql", "-h", "db", "-P", "3306", "-u", "root", "-p", "shop"]},
+  {"line": "curl -U", "args": ["curl", "-U"]},
+  {"line": "ps -u user", "args": ["ps", "-u", "user"]},
+  {"line": "ps -p 1", "args": ["ps", "-p", "1"]},
+  {"line": "id -u", "args": ["id", "-u"]},
+  {"line": "chown user:group f", "args": ["chown", "user:group", "f"]},
+  {"line": "chown -R mysql:mysql /var/lib/mysql", "args": ["chown", "-R", "mysql:mysql", "/var/lib/mysql"]},
+  {"line": "grep -k x f", "args": ["grep", "-k", "x", "f"]},
+  {"line": "grep -a x f", "args": ["grep", "-a", "x", "f"]},
+  {"line": "curl -k https://x.example", "args": ["curl", "-k", "https://x.example"]},
+  {"line": "openssl req -key file -out csr", "args": ["openssl", "req", "-key", "file", "-out", "csr"]},
+  {"line": "openssl rsa -in k.pem -passin file:/etc/pw -passout env:PW", "args": ["openssl", "rsa", "-in", "k.pem", "-passin", "file:/etc/pw", "-passout", "env:PW"]},
+  {"line": "sshpass -f /etc/pw ssh -p 22 host", "args": ["sshpass", "-f", "/etc/pw", "ssh", "-p", "22", "host"]},
+  {"line": "docker login -u bot --password-stdin registry.example", "args": ["docker", "login", "-u", "bot", "--password-stdin", "registry.example"]},
+  {"line": "psql --password -h db", "args": ["psql", "--password", "-h", "db"]},
+  {"line": "app --password --verbose", "args": ["app", "--password", "--verbose"]},
+  {"line": "app --password -", "args": ["app", "--password", "-"]},
+  {"line": "app --password= run", "args": ["app", "--password=", "run"]},
+  {"line": "psql --no-password -h db", "args": ["psql", "--no-password", "-h", "db"]},
+  {"line": "env PWD=/srv/app OLDPWD=/ make", "args": ["env", "PWD=/srv/app", "OLDPWD=/", "make"]},
+  {"line": "bypass=1 make", "args": ["bypass=1", "make"]},
+  {"line": "pip install tokenizers==0.15", "args": ["pip", "install", "tokenizers==0.15"]},
+  {"line": "git clone https://github.com/a/b", "args": ["git", "clone", "https://github.com/a/b"]},
+  {"line": "git clone git@github.com:a/b.git", "args": ["git", "clone", "git@github.com:a/b.git"]},
+  {"line": "git clone https://bob@bitbucket.example/a/b.git", "args": ["git", "clone", "https://bob@bitbucket.example/a/b.git"]},
+  {"line": "git clone ssh://git@github.com:22/a/b.git", "args": ["git", "clone", "ssh://git@github.com:22/a/b.git"]},
+  {"line": "scp user@host:/x .", "args": ["scp", "user@host:/x", "."]},
+  {"line": "psql postgres://host/db", "args": ["psql", "postgres://host/db"]},
+  {"line": "psql postgres://app@host:5432/db", "args": ["psql", "postgres://app@host:5432/db"]},
+  {"line": "curl http://localhost:8080/path/a@b", "args": ["curl", "http://localhost:8080/path/a@b"]},
+  {"line": "npm install --registry http://registry:4873/ @scope/pkg", "args": ["npm", "install", "--registry", "http://registry:4873/", "@scope/pkg"]},
+  {"line": "docker pull registry:5000/a/token-service@sha256:abcdef", "args": ["docker", "pull", "registry:5000/a/token-service@sha256:abcdef"]},
+  {"line": "curl http://[::1]:8080/a@b", "args": ["curl", "http://[::1]:8080/a@b"]}
  ]
 }

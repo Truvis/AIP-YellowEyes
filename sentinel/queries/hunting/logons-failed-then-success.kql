@@ -1,0 +1,28 @@
+// An address that failed to log on many times and then got in: guessed, or bought. One row per logon
+// that worked. Only failures before it count, and they count on every host: a password that is tried
+// on forty hosts fails on each of them once.
+// ATT&CK: T1110.001, T1110.003
+// Sources: https://attack.mitre.org/techniques/T1110/001/,
+//   https://www.elastic.co/security-labs/outlaw-linux-malware (gets in by guessing SSH passwords)
+// Misses: an address for each attempt; guessing slower than the window; sshd with UseDNS yes, where the
+//   address is what the client's name resolves to; hosts on which logons come without an address
+//   (AdditionalFields.Source is "session_id" or "audit_login").
+// Expect: jump hosts and address translation, behind which many people share an address; scripts with an
+//   old password. LogonType Batch and Service never have an address.
+let lookback = 1d;
+let window = 6h;
+let enough = 10;
+let failures = LinuxDeviceLogonEvents
+    | where Timestamp > ago(lookback + window) and ActionType == "LogonFailed" and isnotempty(RemoteIP)
+    // sshd reports several refusals on one connection as one event with their number.
+    | project RemoteIP, FailedAt = Timestamp, FailedHost = DeviceName, FailedAccount = AccountName, Attempts = coalesce(tolong(parse_json(AdditionalFields).Attempts), 1);
+LinuxDeviceLogonEvents
+| where Timestamp > ago(lookback) and ActionType == "LogonSuccess" and isnotempty(RemoteIP)
+| project Timestamp, DeviceName, AccountName, LogonType, RemoteIP, SensorBootId, ReportId
+| join kind=inner failures on RemoteIP
+| where FailedAt < Timestamp and FailedAt > Timestamp - window
+| summarize Failed = sum(Attempts), FirstFailure = min(FailedAt), LastFailure = max(FailedAt), FailedHosts = dcount(FailedHost), FailedAccounts = make_set(FailedAccount, 20)
+          by Timestamp, DeviceName, AccountName, LogonType, RemoteIP, SensorBootId, ReportId
+| where Failed >= enough
+| project-away SensorBootId, ReportId
+| order by Timestamp desc

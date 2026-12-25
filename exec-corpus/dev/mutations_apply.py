@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """mutations_apply.py KIT: does every planted-bug entry of the kit's suites still apply?
 
-The three fault-injection tools (sensor/tools/mutation_check.py, dev/diagnostics_mutations.py,
-dev/health_mutations.py) plant a bug as "find this text in that file and replace it". A comment
+Four fault-injection tools (sensor/tools/mutation_check.py, dev/diagnostics_mutations.py,
+dev/health_mutations.py, dev/query_mutations.py) plant a bug as "find this text in that file and replace it". A comment
 added inside or next to such a text can make it occur more or less often than the tool
 expects, and the tool then reports the entry as one that no longer applies. This checks all
 entries in a second, without building or running anything.
@@ -13,12 +13,12 @@ import importlib.util
 import pathlib
 import sys
 
-sys.dont_write_bytecode = True      # loading the three tools must not leave cache directories in the kit
+sys.dont_write_bytecode = True      # loading the tools must not leave cache directories in the kit
 
 
-# Load one of the three tools as a module by its path, to read its MUTATIONS list. Each of them
+# Load one of the tools as a module by its path, to read its MUTATIONS list. Each of them
 # does its work in main() under "if __name__ == '__main__'", so loading runs nothing but the
-# definitions. They sit in three different directories, hence by path and not by import.
+# definitions. They sit in different directories, hence by path and not by import.
 def load(path):
     spec = importlib.util.spec_from_file_location("m_" + path.stem, path)
     m = importlib.util.module_from_spec(spec)
@@ -26,11 +26,12 @@ def load(path):
     return m
 
 
-# Count, for every entry of the three lists, how often its text occurs in its file, and compare
-# that with what its tool expects. The three lists have three shapes:
+# Count, for every entry of the lists, how often its text occurs in its file, and compare that with
+# what its tool expects. The lists have these shapes:
 #   mutation_check          (what, file below sensor/daemon, text, replacement): the text once
 #   diagnostics_mutations   (what, file below sensor, text, replacement, how often)
 #   health_mutations        (what, text, replacement), always in sentinel/tools/query_model.py: once
+#   query_mutations         (file below sentinel, what, text, replacement): once
 # An entry that does not match is printed with the count found. Exit status 1 if there is one.
 def main():
     kit = pathlib.Path(sys.argv[1]).resolve()
@@ -54,6 +55,9 @@ def main():
     h = load(kit / "exec-corpus/dev/health_mutations.py")
     for what, find, _ in h.MUTATIONS:
         check("health_mutations", what, kit / "sentinel/tools/query_model.py", find, 1)
+    k = load(kit / "exec-corpus/dev/query_mutations.py")
+    for fname, what, find, _ in k.HEALTH + k.DIRECT:
+        check("query_mutations", what, kit / "sentinel" / fname, find, 1)
     print(f"{total - bad} of {total} planted-bug entries apply")
     return 1 if bad else 0
 

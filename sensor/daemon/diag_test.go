@@ -349,7 +349,7 @@ func TestActionTable(t *testing.T) {
 		last = sw.on
 	}
 	for n, on := range last {
-		if !on {
+		if !on && n != "FileRead" { // every file every process opens: only when asked for by name
 			t.Errorf("%s is off in the largest profile", n)
 		}
 	}
@@ -534,13 +534,18 @@ func TestLoaderKnowsTheModules(t *testing.T) {
 	}
 	names := map[uint32]string{YE_SC_VMWRITE: "YE_SC_VMWRITE", YE_SC_DELMOD: "YE_SC_DELMOD", YE_SC_KEXEC: "YE_SC_KEXEC", YE_SC_MOUNT: "YE_SC_MOUNT", YE_SC_MOVE_MOUNT: "YE_SC_MOVE_MOUNT",
 		YE_SC_UMOUNT: "YE_SC_UMOUNT", YE_SC_SETNS: "YE_SC_SETNS", YE_SC_UNSHARE: "YE_SC_UNSHARE", YE_SC_CHROOT: "YE_SC_CHROOT", YE_SC_PIVOT: "YE_SC_PIVOT", YE_SC_RAWSOCK: "YE_SC_RAWSOCK",
-		YE_SC_URING: "YE_SC_URING", YE_SC_SETTIME: "YE_SC_SETTIME", YE_SC_SETHOSTNAME: "YE_SC_SETHOSTNAME"}
+		YE_SC_URING: "YE_SC_URING", YE_SC_SETTIME: "YE_SC_SETTIME", YE_SC_SETHOSTNAME: "YE_SC_SETHOSTNAME",
+		YE_SC_VMREAD: "YE_SC_VMREAD", YE_SC_KILL: "YE_SC_KILL", YE_SC_TGKILL: "YE_SC_TGKILL", YE_SC_TKILL: "YE_SC_TKILL", YE_SC_PIDFDKILL: "YE_SC_PIDFDKILL",
+		YE_SC_ADJTIME: "YE_SC_ADJTIME", YE_SC_CLOCKADJ: "YE_SC_CLOCKADJ", YE_SC_SETDOMAIN: "YE_SC_SETDOMAIN",
+		YE_SC_UNIXCONN: "", YE_SC_TIOCSTI: "", YE_SC_HANDLE: "", YE_SC_CLONENS: "", YE_SC_OTHER: ""} // no rows of their own: made inside the kernel programs
 	for i := range actionTable {
 		a := &actionTable[i]
 		for _, c := range a.classes {
-			n := names[c]
-			if n == "" {
+			n, listed := names[c]
+			if !listed {
 				t.Errorf("%s: class %d has no name in this test", a.name, c)
+			} else if n == "" {
+				continue
 			} else if len(rows[n]) != 1 || !rows[n][a.module] {
 				t.Errorf("%s is in module %s, and the loader has %s in %v", a.name, a.module, n, rows[n])
 			}

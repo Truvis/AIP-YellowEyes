@@ -20,6 +20,8 @@ GitHub: the guest runs "curl .../get.sh | sudo bash" with the kit packed from th
                the collector: everything the sensor wrote has to arrive here, across the restart too
   --args "..." more options for get.sh
   --hook FILE  a script run in the guest as root before the installer (to change the host's set-up)
+  --auditd     instead of everything after the installer: auditd.sh gives auditd some rules, puts the sensor
+               in its place, restarts the guest, and gives the place back. For images that come with auditd
   --then "..." instead of everything after the installer: this command in the guest, as root, in the kit's
                directory. What it says is in DIR/IMAGE/then.txt, and its exit status is the result
 Needs qemu-system-x86_64 (and -aarch64 with its firmware), qemu-img, genisoimage, ssh, sshpass. No root.
@@ -219,10 +221,19 @@ ACTS = {
     "namespace": (lambda ev: has(ev, "NamespaceChanged", InitiatingProcessFileName="unshare"), False),
     "userdel": (lambda ev: has(ev, "UserAccountDeleted", AccountName="yelabusr"), True),
     "groupdel": (lambda ev: has(ev, "SecurityGroupDeleted", GroupName="yelabgrp"), True),
+    "service": (lambda ev: has(ev, "ServiceStarted", ServiceName="yelab-unit"), True),
+    "denied": (lambda ev: has(ev, "FileAccessDenied", FolderPath="/etc/shadow", InitiatingProcessAccountName="nobody"), False),
+    "mkdir": (lambda ev: has(ev, "DirectoryCreated", FileName="yelab-dir"), False),
+    "touch": (lambda ev: has(ev, "FileTimesChanged", FileName="yelab-suid"), False),
+    "signal": (lambda ev: has(ev, "ProcessSignaled", SignalName="SIGKILL", TargetFileName="sleep"), False),
+    "selinux": (lambda ev: has(ev, "SecurityPolicyChanged", Source="selinux", Operation="set_enforcing", Value="0"), True),
+    "auditrule": (lambda ev: has(ev, "AuditConfigChanged", RuleKey="yelab-rule"), True),
+    "promisc": (lambda ev: has(ev, "PromiscuousModeChanged", Interface="lo"), True),
+    "firewall": (lambda ev: has(ev, "FirewallRulesChanged", Table="yelab_fw"), True),
 }
 
 
-AUDITED = ["groupadd", "useradd", "passwd", "addgroup", "sudo", "su", "userdel", "groupdel"]
+AUDITED = ["groupadd", "useradd", "passwd", "addgroup", "sudo", "su", "userdel", "groupdel", "service", "selinux", "auditrule", "promisc", "firewall"]
 
 
 def test(name, o, key, port, sha):
@@ -257,11 +268,40 @@ def test(name, o, key, port, sha):
                 time.sleep(1)
             rc, said = g.ssh("sudo bash /opt/yelloweye/shipping/setup.sh --status")
             row(f"the shipper, {when}: everything written has arrived", want and want <= Collector.got[name] and rc == 0, f"{len(want & Collector.got[name])} of {len(want)}; exit {rc}; {' / '.join(said.strip().splitlines()[-3:])}")
+        def auditd(phase):
+            out = g.script("auditd.sh", phase)[1]
+            open(f"{g.d}/auditd.txt", "a").write(f"---- {phase}\n{out}")
+            said = re.findall(r"(?m)^(ok|NO) (.*)$", out)
+            for ok, what in said or [("NO", f"{phase}: nothing was said")]:
+                row(*[what, True] if ok == "ok" else [what.split(": ", 1)[0], False, what])
+            return bool(said)
+        if o.auditd:
+            auditd("rules")
         rc, out = g.ssh(line, timeout=900)
         with open(f"{g.d}/install.txt", "w") as f:
             f.write(out)
         row("the one line installs it", rc == 0 and "yelloweyed is running" in out, f"exit {rc}; " + " / ".join(out.strip().splitlines()[-4:]))
         if rc:
+            return name, info, rows
+        if o.auditd:
+            auditd("replace")
+            g.ssh("sudo systemctl reboot")
+            if not g.wait(o.boot_timeout, boot):
+                row("it starts again", False, "no ssh")
+                return name, info, rows
+            g.ssh("for i in $(seq 90); do [ \"$(systemctl is-active yelloweyed)\" = activating ] || break; sleep 1; done; sleep 3")
+            auditd("after"); auditd("undo")
+            # And the other way in: the one line does it all, and takes it back.
+            rc, out = g.ssh(line + " --check --replace-auditd", timeout=600)
+            row("the one line with --check --replace-auditd says what becomes of the rules, and changes nothing",
+                rc == 0 and "nothing was changed." in out and ("covered: " in out or "no audit rules" in out) and g.ssh("systemctl is-active auditd")[1].strip() == "active", f"exit {rc}")
+            rc, out = g.ssh(line + " --replace-auditd --replace-config", timeout=900)
+            fallback = "20-fallback.conf" in g.state().get("dropins", "")
+            row("the one line with --replace-auditd", rc == (5 if fallback else 0), f"exit {rc}; " + " / ".join(out.strip().splitlines()[-4:]))
+            auditd("line")
+            rc, out = g.ssh(line.replace("bash -s --", "bash -s -- --uninstall"), timeout=300)
+            row("the one line with --uninstall", rc == 0, f"exit {rc}; " + " / ".join(out.strip().splitlines()[-4:]))
+            auditd("gone")
             return name, info, rows
         if o.then:
             rc, out = g.ssh(f"sudo sh -c {shlex.quote('cd /opt/yelloweye && ' + o.then)}", timeout=3600)
@@ -368,7 +408,7 @@ def main():
     a.add_argument("--images", required=True); a.add_argument("--out", required=True); a.add_argument("--only", default="")
     a.add_argument("--jobs", type=int, default=2); a.add_argument("--smp", type=int, default=2); a.add_argument("--boot-timeout", type=int, default=600)
     a.add_argument("--args", default=""); a.add_argument("--ship", default=""); a.add_argument("--hook", default=""); a.add_argument("--extra", action="append", default=[], help="a file to serve to the guests beside the kit")
-    a.add_argument("--keep", action="store_true"); a.add_argument("--then", default="")
+    a.add_argument("--keep", action="store_true"); a.add_argument("--then", default=""); a.add_argument("--auditd", action="store_true")
     o = a.parse_args()
     o.out = os.path.abspath(o.out)
     os.makedirs(f"{o.out}/www", exist_ok=True)

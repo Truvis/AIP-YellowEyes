@@ -32,14 +32,14 @@ typedef struct { __u32 val; } kgid_t;
 struct qstr { __u32 len; const unsigned char *name; };
 struct file_system_type;
 struct super_block { unsigned long s_magic; __u32 s_dev; struct file_system_type *s_type; };
-struct inode { __u16 i_mode; kuid_t i_uid; kgid_t i_gid; unsigned long i_ino; long long i_size;
+struct inode { void *i_private; __u16 i_mode; __u32 i_rdev; kuid_t i_uid; kgid_t i_gid; unsigned long i_ino; long long i_size;
                unsigned int i_nlink; struct super_block *i_sb; };
 struct dentry { struct dentry *d_parent; struct qstr d_name; struct inode *d_inode; };
 struct vfsmount { struct dentry *mnt_root; struct super_block *mnt_sb; };
 struct file_system_type { const char *name; };
 /* A struct mount contains its struct vfsmount (the member mnt). The program gets from the one
  * to the other with the offset of that member. */
-struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; const char *mnt_devname; };
+struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; const char *mnt_devname; struct mnt_namespace *mnt_ns; };
 struct path { struct vfsmount *mnt; struct dentry *dentry; };
 /* An open file: where it is (f_path), what it is (f_inode), how it was opened (f_flags), whether
  * this open created it (FMODE_CREATED in f_mode), and private_data, which is the struct socket
@@ -61,15 +61,17 @@ struct cred { kuid_t uid; kgid_t gid; kuid_t suid; kgid_t sgid; kuid_t euid; kgi
 /* level is 0 for the user namespace the host was started with, and for a process id that exists
  * in the first PID namespace only. */
 struct user_namespace { int level; };
-struct pid { unsigned int level; };
+struct upid { int nr; };
+struct pid { unsigned int level; struct upid numbers[1]; };
 /* Before Linux 4.19 a task kept its process ids in an array instead of thread_pid. The namespace
  * its children go into is what can be read there. */
 struct pid_namespace { unsigned int level; };
-struct nsproxy { struct pid_namespace *pid_ns_for_children; };
+struct nsproxy { struct uts_namespace *uts_ns; struct ipc_namespace *ipc_ns; struct mnt_namespace *mnt_ns; struct pid_namespace *pid_ns_for_children;
+                 struct net *net_ns; struct time_namespace *time_ns_for_children; struct cgroup_namespace *cgroup_ns; };
 /* signal_struct is shared by the threads of a process. live counts the threads still running;
  * tty is the controlling terminal, whose name is what ye_put_proc reports. */
 struct tty_struct { char name[64]; };
-struct signal_struct { atomic_t live; struct tty_struct *tty; };
+struct signal_struct { atomic_t live; struct tty_struct *tty; struct pid *pids[4]; };
 /* status has the TS_COMPAT bit while a 32-bit system call is being served (x86). flags has a
  * bit for a 32-bit task (arm64). */
 struct thread_info { unsigned long flags; __u32 status; };
@@ -95,7 +97,7 @@ struct task_struct { struct thread_info thread_info; int pid; int tgid; struct t
                      int exit_code; unsigned int flags; struct task_struct *parent;
                      struct list_head ptraced; struct list_head ptrace_entry;
                      struct seccomp seccomp; unsigned int ptrace; struct css_set *cgroups; struct nsproxy *nsproxy;
-                     struct pid *thread_pid; unsigned int self_exec_id; };
+                     struct pid *thread_pid; unsigned int self_exec_id; struct io_uring_task *io_uring; };
 /* Before Linux 5.5 (RHEL 8's 4.18 among them) start_boottime was called real_start_time. */
 struct task_struct___old { __u64 real_start_time; };
 /* What execve is loading. filename: as the caller passed it. interp: the file the kernel loads
@@ -108,7 +110,9 @@ struct sock_common { __be32 skc_daddr; __be32 skc_rcv_saddr; __be16 skc_dport; _
                      struct in6_addr skc_v6_daddr; struct in6_addr skc_v6_rcv_saddr; };
 struct socket;
 struct sock { struct sock_common __sk_common; __u16 sk_protocol; __u16 sk_type; int sk_err; unsigned char sk_userlocks : 4; struct socket *sk_socket; };
-struct socket { struct sock *sk; struct file *file; };
+struct socket { short type; struct sock *sk; struct file *file; };
+/* A unix socket: the file it was bound to, and the socket it is connected to. */
+struct unix_sock { struct path path; struct sock *peer; };
 /* A netlink message on its way: data points to its struct nlmsghdr, cb holds a struct
  * netlink_skb_parms, whose sk is the socket it was sent from. */
 struct sk_buff { unsigned int len; unsigned char *data; char cb[48]; };
@@ -118,7 +122,7 @@ struct netlink_skb_parms { struct sock *sk; };
  * (iov, called __iov since Linux 6.4) or, since 6.0, one buffer (ubuf); iter_type says which. The
  * number that stands for "one buffer" is not the same in every kernel and is looked up. */
 struct iovec { void *iov_base; __u64 iov_len; };
-struct iov_iter { unsigned long iov_offset; };
+struct iov_iter { unsigned long iov_offset; unsigned long nr_segs; };
 struct iov_iter___old { const struct iovec *iov; };
 struct iov_iter___new { const struct iovec *__iov; };
 struct iov_iter___ubuf { __u8 iter_type; void *ubuf; unsigned long count; };
@@ -147,4 +151,5 @@ struct pt_regs___a64 { unsigned long regs[31]; unsigned long orig_x0; int syscal
 /* The number of a cgroup controller differs between kernel builds: looked up by name at load. */
 enum cgroup_subsys_id___ye { pids_cgrp_id___ye = 1, memory_cgrp_id___ye = 2 };
 enum iter_type___ye { ITER_UBUF___ye = 1 };
+enum pid_type___ye { PIDTYPE_TGID___ye = 1 };
 #endif

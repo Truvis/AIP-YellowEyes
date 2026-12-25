@@ -28,7 +28,7 @@ import sys
 # helper number -> (name, first kernel)
 HELPERS = {
     1: ('bpf_map_lookup_elem', '3.19'), 2: ('bpf_map_update_elem', '3.19'), 3: ('bpf_map_delete_elem', '3.19'),
-    5: ('bpf_ktime_get_ns', '4.1'), 7: ('bpf_get_prandom_u32', '4.1'), 14: ('bpf_get_current_pid_tgid', '4.2'), 35: ('bpf_get_current_task', '4.8'),
+    5: ('bpf_ktime_get_ns', '4.1'), 7: ('bpf_get_prandom_u32', '4.1'), 8: ('bpf_get_smp_processor_id', '4.1'), 14: ('bpf_get_current_pid_tgid', '4.2'), 35: ('bpf_get_current_task', '4.8'),
     112: ('bpf_probe_read_user', '5.5'), 113: ('bpf_probe_read_kernel', '5.5'),
     114: ('bpf_probe_read_user_str', '5.5'), 115: ('bpf_probe_read_kernel_str', '5.5'),
     125: ('bpf_ktime_get_boot_ns', '5.8'), 127: ('bpf_seq_write', '5.7'), 130: ('bpf_ringbuf_output', '5.8'), 131: ('bpf_ringbuf_reserve', '5.8'), 132: ('bpf_ringbuf_submit', '5.8'), 133: ('bpf_ringbuf_discard', '5.8'), 134: ('bpf_ringbuf_query', '5.8'),

@@ -21,9 +21,11 @@
 #include <errno.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <linux/audit.h>
 #include <linux/bpf.h>
 #include <linux/filter.h>
+#include <linux/fs.h>
 #include <linux/netlink.h>
 #include <linux/openat2.h>
 #include <linux/seccomp.h>
@@ -37,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -44,6 +47,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -360,6 +364,28 @@ static void file_compat(void)       /* 32-bit syscall numbers issued by a 64-bit
     ex("expect", "FileDeleted", me); ms("FolderPath", p); af(); mb("Compat32", 1); end_n(1, "unlink via int 0x80");
 #else
     skip("FileCreated", "x86-64 only");
+#endif
+}
+
+/* kern_socketcall: a raw socket through the one entry 32-bit programs have for all socket calls, right after a
+ * call that was refused, on the same CPU: the one must not be taken for the other. */
+static void pin(int which);
+static void kern_socketcall(void)
+{
+#ifdef __x86_64__
+    pid_t me = getpid();
+    unsigned *arg = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (arg == MAP_FAILED) { skip("RawSocketCreated", "no low memory for a 32-bit pointer"); return; }
+    arg[0] = AF_PACKET; arg[1] = SOCK_DGRAM; arg[2] = 0;
+    pin(0);
+    if (!link(W, P("sl-%d", me))) die("a hard link to a directory");
+    long fd = int80(102 /* ia32 socketcall */, 1 /* SYS_SOCKET */, (long)arg, 0);
+    if (fd < 0) { skip("RawSocketCreated", "not possible here (no IA32 emulation, or not allowed)"); return; }
+    close((int)fd);
+    ex("expect", "RawSocketCreated", me); af(); ms("Family", "AF_PACKET"); mb("Compat32", 1); mnull("Error"); end();
+    ex("forbid", "OperationDenied", me); end_n(0, "it was not refused");
+#else
+    skip("RawSocketCreated", "x86-64 only");
 #endif
 }
 
@@ -1360,6 +1386,21 @@ static void file_sensitive(void)
     ex("expect", "SensitiveFileRead", me); ms("FolderPath", adc); end_n(1, "a name longer than the kernel's table keeps");
     ex("forbid", "SensitiveFileRead", me); ms("FolderPath", pub); end_n(0, "an exception of the list");
     ex("forbid", "SensitiveFileRead", me); ms("FolderPath", name); end_n(0, "the name and not the path");
+
+    /* The environment of another process, which is where many services have their passwords. */
+    int pfd[2];
+    if (pipe(pfd)) die("pipe");
+    pid_t kid = fork();
+    if (!kid) { char x; close(pfd[1]); while (read(pfd[0], &x, 1) > 0) { } _exit(0); }
+    char env[64], own[64];
+    snprintf(env, sizeof env, "/proc/%d/environ", kid);
+    snprintf(own, sizeof own, "/proc/%d/environ", me);
+    int fd = open(env, O_RDONLY), of = open("/proc/self/environ", O_RDONLY);
+    if (fd < 0 || of < 0) die("environ");
+    close(fd); close(of); close(pfd[1]); close(pfd[0]);
+    waitpid(kid, NULL, 0);
+    ex("expect", "SensitiveFileRead", me); ms("FolderPath", env); end();
+    ex("forbid", "SensitiveFileRead", me); ms("FolderPath", own); end_n(0, "its own");
 }
 
 /* udp_bound gives a UDP socket on a loopback port. With fixed set the program chooses the port
@@ -1474,6 +1515,11 @@ static void net_dns(void)
     ex("expect", "DnsQuery", me); ms("RemoteIP", "127.0.0.243"); af(); mb("MalformedName", 1); end_n(1, "a name that cannot be read");
     sendto(s, "not a query", 11, 0, (void *)&to, sizeof to);
     ex("expect", "ConnectionSuccess", me); ms("RemoteIP", "127.0.0.243"); mi("RemotePort", 53); ms("Protocol", "Udp"); end_n(1, "something else that goes to port 53");
+    n = dns_ask(q, "f.lab.example", 1);
+    struct iovec crumbs[6] = { { q, 1 }, { q + 1, 1 }, { q + 2, 1 }, { q + 3, 1 }, { q + 4, 1 }, { q + 5, (size_t)n - 5 } };
+    mh.msg_iov = crumbs; mh.msg_iovlen = 6;
+    if (sendmsg(s, &mh, 0) < 0 && errno != ECONNREFUSED) die("sendmsg");
+    ex("expect", "DnsQuery", me); ms("RemoteIP", "127.0.0.243"); af(); mb("NameUnreadable", 1); end_n(1, "a query in crumbs");
     close(s); close(c);
 }
 
@@ -1724,6 +1770,388 @@ static void logon_forged(void)
     ex("forbid", "LogonSuccess", kid); end_n(0, "nobody logged on");
 }
 
+/* ---- what auditd was needed for (wire format 4) ---------------------------------------- */
+
+/* child_of runs f in a process of its own, as nobody when asked to, and returns its number. */
+static pid_t child_of(void (*f)(const void *), const void *arg, int nobody)
+{
+    int st;
+    pid_t kid = fork();
+    if (!kid) { if (nobody) as_nobody(); f(arg); _exit(0); }
+    waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) die("a child");
+    return kid;
+}
+
+/* file_dirs: directories, by name and relative to a descriptor. One that exists already gives none. */
+static void file_dirs(void)
+{
+    pid_t me = getpid();
+    char *a = P("dd-%d-a", me), *b = P("dd-%d-b", me);
+    int dfd = open(W, O_DIRECTORY | O_RDONLY);
+
+    if (mkdir(a, 0750) || mkdirat(dfd, base(b), 0700)) die("mkdir");
+    ex("expect", "DirectoryCreated", me); ms("FolderPath", a); ms("FileName", base(a)); af(); ms("RequestedMode", "0750"); end();
+    ex("expect", "DirectoryCreated", me); ms("FolderPath", b); af(); ms("RequestedMode", "0700"); end_n(1, "mkdirat");
+    if (!mkdir(a, 0750)) die("EEXIST expected");
+    ex("expect", "DirectoryCreated", me); ms("FolderPath", a); end_n(1, "still one: it exists");
+    if (rmdir(a) || unlinkat(dfd, base(b), AT_REMOVEDIR)) die("rmdir");
+    ex("expect", "DirectoryDeleted", me); ms("FolderPath", a); end();
+    ex("expect", "DirectoryDeleted", me); ms("FolderPath", b); end_n(1, "unlinkat with AT_REMOVEDIR");
+    ex("forbid", "FileDeleted", me); end_n(0, "they were directories");
+    close(dfd);
+}
+
+/* file_node: a fifo, and a device node, which is a way to a disk past the rights of its files. */
+static void file_node(void)
+{
+    char *f = P("no-%d-fifo", getpid()), *d = P("no-%d-null", getpid());
+
+    if (mkfifo(f, 0600)) die("mkfifo");
+    ex("expect", "FileCreated", getpid()); ms("FolderPath", f); af(); ms("FileType", "fifo"); mnull("Device"); end();
+    if (mknod(d, S_IFCHR | 0600, makedev(1, 3))) { skip("FileCreated", "mknod of a device is not allowed here"); return; }
+    ex("expect", "FileCreated", getpid()); ms("FolderPath", d); af(); ms("FileType", "character_device"); ms("Device", "1:3"); end();
+}
+
+/* file_rawdev: a disk and the memory of the machine, opened by names of our own: the number is what
+ * counts, and an ordinary device is none of them. Nothing is read. */
+static void file_rawdev(void)
+{
+    pid_t me = getpid();
+    char *m = P("rd-%d-mem", me), *n = P("rd-%d-null", me), *b = P("rd-%d-disk", me), num[32];
+    unsigned maj, min;
+    glob_t g;
+    int fd;
+
+    if (mknod(m, S_IFCHR | 0600, makedev(1, 1)) || mknod(n, S_IFCHR | 0600, makedev(1, 3))) { skip("RawDeviceOpened", "mknod of a device is not allowed here"); return; }
+    if ((fd = open(n, O_RDWR)) >= 0) close(fd);
+    ex("forbid", "RawDeviceOpened", me); ms("FolderPath", n); end_n(0, "a device like /dev/null");
+    if ((fd = open(m, O_RDONLY)) < 0) skip("RawDeviceOpened", "/dev/mem cannot be opened here");
+    else { close(fd); ex("expect", "RawDeviceOpened", me); ms("FolderPath", m); af(); ms("Device", "1:1"); ms("FileType", "character_device"); ms("OpenFlags", "O_RDONLY"); end(); }
+    /* The ways to a disk or a keyboard whose number is given when the host starts. */
+    static const char *const other[] = { "/dev/bsg/*", "/dev/nvme[0-9]", "/dev/hidraw*" };
+    for (unsigned k = 0; k < sizeof other / sizeof other[0]; k++) {
+        if (glob(other[k], 0, NULL, &g)) continue;
+        if ((fd = open(g.gl_pathv[0], O_RDONLY | O_NONBLOCK)) < 0) continue;
+        close(fd);
+        ex("expect", "RawDeviceOpened", me); ms("FolderPath", g.gl_pathv[0]); af(); ms("FileType", "character_device"); end();
+    }
+    if (glob("/sys/block/*/dev", 0, NULL, &g)) { skip("RawDeviceOpened", "no disk here"); return; }
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        FILE *f = fopen(g.gl_pathv[i], "r");
+        int ok = f && fscanf(f, "%u:%u", &maj, &min) == 2;
+        if (f) fclose(f);
+        if (!ok || mknod(b, S_IFBLK | 0600, makedev(maj, min))) continue;
+        if ((fd = open(b, O_RDONLY | O_NONBLOCK)) < 0) { unlink(b); continue; }     /* a drive without a disk in it */
+        close(fd);
+        if ((fd = open(b, O_RDONLY | O_NONBLOCK)) >= 0) close(fd);
+        snprintf(num, sizeof num, "%u:%u", maj, min);
+        ex("expect", "RawDeviceOpened", me); ms("FolderPath", b); af(); ms("Device", num); ms("FileType", "block_device"); end_n(1, "opened twice, reported once");
+        return;
+    }
+    skip("RawDeviceOpened", "no disk that can be opened here");
+}
+
+/* file_truncate: a file emptied by its path and by a descriptor, which is how logs are wiped. */
+static void file_truncate(void)
+{
+    pid_t me = getpid();
+    char *a = P("tr-%d-a", me), *b = P("tr-%d-b", me);
+    int fd;
+
+    touch(a, 0644);
+    if ((fd = open(b, O_CREAT | O_EXCL | O_RDWR, 0644)) < 0 || write(fd, "abc", 3) != 3 || ftruncate(fd, 1) || truncate(a, 0)) die("truncate");
+    close(fd);
+    ex("expect", "FileModified", me); ms("FolderPath", a); af(); mb("Truncated", 1); mi("NewSize", 0); end();
+    ex("expect", "FileModified", me); ms("FolderPath", b); af(); mb("Truncated", 1); mi("NewSize", 1); end_n(1, "ftruncate");
+}
+
+/* file_empty: a file emptied by the way it is opened, also where something harmless went before: a second
+ * event about the same file within the window is left out only when it says the same. */
+static void file_empty(void)
+{
+    pid_t me = getpid();
+    char *a = P("em-%d-a", me), *b = P("em-%d-b", me), *c = P("em-%d-c", me), *d = P("em-%d-d", me), *n = P("em-%d-n", me);
+    struct open_how how = { .flags = O_WRONLY | O_TRUNC };
+    int fd;
+
+    touch(a, 0644); touch(b, 0644); touch(c, 0644); touch(d, 0644);
+    if ((fd = open(a, O_RDONLY | O_TRUNC)) < 0) die("open");
+    close(fd);
+    ex("expect", "FileModified", me); ms("FolderPath", a); af(); mb("Truncated", 1); end_n(1, "O_TRUNC with a descriptor that can only read");
+    if ((fd = open(b, O_WRONLY | O_APPEND)) < 0 || write(fd, "x", 1) != 1) die("open");
+    close(fd);
+    if ((fd = open(b, O_WRONLY | O_TRUNC)) < 0) die("open");
+    close(fd);
+    ex("expect", "FileModified", me); ms("FolderPath", b); af(); mnull("Truncated"); end_n(1, "a line added");
+    ex("expect", "FileModified", me); ms("FolderPath", b); af(); mb("Truncated", 1); end_n(1, "and then emptied");
+    if ((fd = open(c, O_RDWR)) < 0 || ftruncate(fd, 5) || ftruncate(fd, 0)) die("ftruncate");
+    close(fd);
+    ex("expect", "FileModified", me); ms("FolderPath", c); af(); mi("NewSize", 5); end_n(1, "ftruncate to some length");
+    ex("expect", "FileModified", me); ms("FolderPath", c); af(); mb("Truncated", 1); mi("NewSize", 0); end_n(1, "and to nothing");
+    if ((fd = (int)syscall(SYS_openat2, AT_FDCWD, d, &how, sizeof how)) < 0) skip("FileModified", "openat2 not available");
+    else { close(fd); ex("expect", "FileModified", me); ms("FolderPath", d); af(); mb("Truncated", 1); end_n(1, "openat2"); }
+    /* Together these two make a file and give its descriptor before Linux 5.7, make one and fail up to 6.3, and
+     * only fail since. */
+    fd = open(n, O_CREAT | O_DIRECTORY | O_WRONLY, 0644);
+    if (fd >= 0) { close(fd); expect_created(n, me); }
+    else if (!access(n, F_OK)) { ex("gap", "FileCreated", me); ms("FolderPath", n); end_n(1, "a call that failed made the file"); }
+}
+
+/* file_times: a file made to look old. A time that stays as it is, is not named. */
+static void file_times(void)
+{
+    pid_t me = getpid();
+    char *a = P("ti-%d-a", me), *b = P("ti-%d-b", me);
+    struct timespec old[2] = { { 0, UTIME_OMIT }, { 1000000000, 500000000 } };
+    int fd;
+
+    touch(a, 0644); touch(b, 0644);
+    if (utimensat(AT_FDCWD, a, old, 0) || (fd = open(b, O_RDONLY)) < 0 || futimens(fd, old)) die("utimensat");
+    close(fd);
+    ex("expect", "FileTimesChanged", me); ms("FolderPath", a); af(); mnull("AccessTime"); ms("ModificationTime", "2001-09-09T01:46:40.500Z"); end();
+    ex("expect", "FileTimesChanged", me); ms("FolderPath", b); af(); ms("ModificationTime", "2001-09-09T01:46:40.500Z"); end_n(1, "futimens");
+    char *c = P("ti-%d-c", me), *d = P("ti-%d-d", me);
+    struct timespec now[2] = { { 0, UTIME_NOW }, { 0, UTIME_NOW } };
+    touch(c, 0644); touch(d, 0644);
+    if (utimensat(AT_FDCWD, c, now, 0) || utimensat(AT_FDCWD, d, NULL, 0)) die("utimensat");
+    ex("expect", "FileTimesChanged", me); ms("FolderPath", c); af(); ms("ModificationTime", "now"); ms("AccessTime", "now"); end_n(1, "what stands in memory may have been something else during the call");
+    ex("forbid", "FileTimesChanged", me); ms("FolderPath", d); end_n(0, "what touch does");
+}
+
+/* file_attr: extended attributes, and the flags of chattr. */
+static void file_attr(void)
+{
+    pid_t me = getpid();
+    char *a = P("at-%d-a", me);
+    int fd, fl;
+
+    touch(a, 0644);
+    if (setxattr(a, "user.ye", "hello", 5, 0)) skip("FileAttributesChanged", "this file system has no extended attributes for users");
+    else {
+        if (removexattr(a, "user.ye")) die("removexattr");
+        ex("expect", "FileAttributesChanged", me); ms("FolderPath", a); af(); ms("Operation", "set"); ms("Attribute", "user.ye"); ms("Value", "hello"); mi("ValueSize", 5); end();
+        ex("expect", "FileAttributesChanged", me); ms("FolderPath", a); af(); ms("Operation", "remove"); ms("Attribute", "user.ye"); end();
+    }
+    if ((fd = open(a, O_RDONLY)) < 0) die("open");
+    if (ioctl(fd, FS_IOC_GETFLAGS, &fl)) { skip("FileAttributesChanged", "this file system has no inode flags"); close(fd); return; }
+    fl |= FS_APPEND_FL;
+    if (ioctl(fd, FS_IOC_SETFLAGS, &fl)) { skip("FileAttributesChanged", "inode flags cannot be set here"); close(fd); return; }
+    ex("expect", "FileAttributesChanged", me); ms("FolderPath", a); af(); ms("Operation", "set_flags"); mb("AppendOnly", 1); mnull("Immutable"); end_n(1, "chattr +a");
+    fl &= ~FS_APPEND_FL;
+    if (ioctl(fd, FS_IOC_SETFLAGS, &fl)) die("the flags cannot be taken back");
+    ex("expect", "FileAttributesChanged", me); ms("FolderPath", a); af(); ms("Operation", "set_flags"); mnull("AppendOnly"); end();
+    close(fd);
+}
+
+/* file_denied: what an account without rights tried on files. One event for each try, with the name of
+ * the call; an error that is no refusal gives none. */
+static void denied_files(const void *arg)
+{
+    const char *f = arg;
+    char *none = P("de-none");
+    if (open(f, O_RDONLY) >= 0 || open(f, O_WRONLY | O_APPEND) >= 0 || !unlink(f) || !chmod(f, 0777) || !chown(f, 65534, 65534) || !truncate(f, 0) ||
+        !rename(f, none) || !mkdir(none, 0700) || open(none, O_RDONLY) >= 0)
+        _exit(1);
+    execl(f, f, (char *)NULL);
+}
+static void file_denied(void)
+{
+    char *d = P("de-%d", getpid()), *f = P("de-%d/f", getpid());
+    static const struct { const char *what, *op, *op2; } T[] = { { "read", "open", "openat" }, { "write", "open", "openat" } };
+
+    if (mkdir(d, 0755)) die("mkdir");
+    touch(f, 0600);
+    pid_t kid = child_of(denied_files, f, 1);
+    for (int i = 0; i < 2; i++) {
+        ex("expect", "FileAccessDenied", kid); ms("FolderPath", f); af(); ms("RequestedAccess", T[i].what); ms("Error", "EACCES"); ms("PathSource", "syscall_arg"); end();
+    }
+    static const char *ops[][2] = { { "unlink", "unlinkat" }, { "chmod", "fchmodat" }, { "chown", "fchownat" }, { "truncate", "truncate" }, { "execve", "execve" } };
+    for (unsigned i = 0; i < sizeof ops / sizeof ops[0]; i++) {
+#ifdef __aarch64__
+        const char *op = ops[i][1];
+#else
+        const char *op = ops[i][0];
+#endif
+        ex("expect", "FileAccessDenied", kid); ms("FolderPath", f); af(); ms("Operation", op); end();
+    }
+    ex("expect", "FileAccessDenied", kid); ms("PreviousFolderPath", f); end_n(1, "a rename has two names");
+    ex("forbid", "FileDeleted", kid); end_n(0, "nothing was deleted");
+    ex("forbid", "ProcessCreated", kid); end_n(0, "nothing was started");
+    kid = fork();
+    if (!kid) { as_nobody(); _exit(open("/ye-not-there/x", O_RDONLY) >= 0); }
+    waitpid(kid, NULL, 0);
+    ex("forbid", "FileAccessDenied", kid); end_n(0, "ENOENT is no refusal");
+}
+
+/* kern_denied: operations refused for want of a right. */
+static void denied_ops(const void *arg)
+{
+    struct sockaddr_in sa = { .sin_family = AF_INET, .sin_port = htons(81), .sin_addr = { htonl(INADDR_LOOPBACK) } };
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    (void)arg;
+    if (!setuid(0) || !chroot("/") || !sethostname("x", 1) || !kill(1, SIGKILL) || !mount("none", "/mnt", "tmpfs", MS_NOSUID, NULL)) _exit(1);
+    if (!bind(s, (void *)&sa, sizeof sa)) _exit(2);
+}
+static void kern_denied(void)
+{
+    int fd = open("/proc/sys/net/ipv4/ip_unprivileged_port_start", O_RDONLY), low = 1024;
+    char b[16] = "";
+    if (fd >= 0 && read(fd, b, sizeof b - 1) > 0) low = atoi(b);
+    if (low <= 81) { skip("OperationDenied", "every account may use port 81 here"); return; }
+    pid_t kid = child_of(denied_ops, NULL, 1);
+    ex("expect", "OperationDenied", kid); af(); ms("Operation", "setuid"); ms("Error", "EPERM"); mi("RequestedUid", 0); end();
+    ex("expect", "OperationDenied", kid); ms("FolderPath", "/"); af(); ms("Operation", "chroot"); end();
+    ex("expect", "OperationDenied", kid); af(); ms("Operation", "sethostname"); end();
+    ex("expect", "OperationDenied", kid); af(); ms("Operation", "kill"); ms("SignalName", "SIGKILL"); mi("TargetPidArgument", 1); end();
+    ex("expect", "OperationDenied", kid); ms("FolderPath", "/mnt"); af(); ms("Operation", "mount"); ms("FileSystemType", "tmpfs"); ms("MountFlags", "nosuid"); end();
+    ex("expect", "OperationDenied", kid); ms("LocalIP", "127.0.0.1"); mi("LocalPort", 81); af(); ms("Operation", "bind"); ms("Error", "EACCES"); end();
+    ex("forbid", "ProcessSignaled", kid); end_n(0, "init was not hit");
+}
+
+/* kern_signal: a signal to another process, by each call. The question whether one is there (signal
+ * 0) and a signal to oneself give none. */
+static void kern_signal(void)
+{
+    pid_t me = getpid(), kid = fork();
+    if (!kid) { execl("/bin/sleep", "sleep", "20", (char *)NULL); _exit(9); }
+    usleep(300000);     /* long enough for it to become sleep */
+    signal(SIGUSR1, SIG_IGN);
+    if (kill(kid, 0) || kill(me, SIGUSR1) || kill(kid, SIGSTOP) || syscall(SYS_tgkill, kid, kid, SIGCONT) || syscall(SYS_tkill, kid, SIGWINCH)) die("kill");
+#ifdef SYS_pidfd_open
+    int fd = syscall(SYS_pidfd_open, kid, 0);
+    if (fd >= 0 && !syscall(SYS_pidfd_send_signal, fd, SIGURG, NULL, 0)) {
+        ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGURG"); mi("TargetPid", kid); end_n(1, "pidfd_send_signal");
+    }
+#endif
+    if (syscall(SYS_tgkill, kid, kid, SIGCHLD)) die("tgkill");
+    ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGCHLD"); mi("TargetPid", kid); end_n(1, "another signal by the same call");
+#ifdef SYS_pidfd_open
+    pid_t kid2 = fork();
+    if (!kid2) { pause(); _exit(9); }
+    if (fd >= 0) close(fd);
+    int fd2 = syscall(SYS_pidfd_open, kid2, 0);
+    if (fd2 >= 0 && fd2 == fd && !syscall(SYS_pidfd_send_signal, fd2, SIGURG, NULL, 0)) {
+        ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGURG"); mi("TargetPid", kid2); end_n(1, "another process behind a descriptor of the same number");
+    }
+    kill(kid2, SIGKILL);
+    waitpid(kid2, NULL, 0);
+    ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGKILL"); mi("TargetPid", kid2); end();
+#endif
+    kill(kid, SIGKILL);
+    waitpid(kid, NULL, 0);
+    ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGSTOP"); mi("Signal", SIGSTOP); mi("TargetPid", kid); mnull("TargetUnresolved"); end();
+    ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGCONT"); mi("TargetPid", kid); end_n(1, "tgkill");
+    ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGWINCH"); end_n(1, "tkill");
+    ex("expect", "ProcessSignaled", me); af(); ms("SignalName", "SIGKILL"); mi("TargetPid", kid); end();
+    ex("forbid", "ProcessSignaled", me); af(); mi("Signal", 0); end_n(0, "only a question");
+    ex("forbid", "ProcessSignaled", me); af(); ms("SignalName", "SIGUSR1"); end_n(0, "to itself");
+}
+
+/* kern_vmread: another process's memory, read without ptrace. */
+static void kern_vmread(void)
+{
+    static int cell = 7;
+    int got = 0, pfd[2];
+    if (pipe(pfd)) die("pipe");
+    pid_t kid = fork();
+    if (!kid) { char x; close(pfd[1]); while (read(pfd[0], &x, 1) > 0) { } _exit(0); }
+    struct iovec l = { &got, sizeof got }, r = { &cell, sizeof got };
+    ssize_t n = process_vm_readv(kid, &l, 1, &r, 1, 0);
+    close(pfd[1]); close(pfd[0]);
+    waitpid(kid, NULL, 0);
+    if (n != sizeof got) { skip("ProcessMemoryRead", "not allowed here"); return; }
+    ex("expect", "ProcessMemoryRead", getpid()); af(); mi("TargetPidArgument", kid); mi("TargetPid", kid); end();
+}
+
+/* kern_clone: a process begun in a namespace of its own, without unshare; and a thread. */
+static int thread_nothing(void *arg) { (void)arg; return 0; }
+static void kern_clone(void)
+{
+    int st = 0;
+    pid_t kid = syscall(SYS_clone, CLONE_NEWUTS | SIGCHLD, NULL, NULL, NULL, 0);
+    if (!kid) _exit(0);
+    if (kid < 0) { skip("NamespaceChanged", "not allowed here"); return; }
+    waitpid(kid, &st, 0);
+    ex("expect", "NamespaceChanged", getpid()); af(); ms("Operation", "clone"); ms("Namespaces", "uts"); mi("TargetPid", kid); mnull("TargetTid"); end();
+    static char stack[65536] __attribute__((aligned(16)));
+    int tid = clone(thread_nothing, stack + sizeof stack, CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_NEWUTS, NULL);
+    if (tid < 0) { skip("NamespaceChanged", "no thread with a namespace of its own here"); return; }
+    usleep(100000);
+    ex("expect", "NamespaceChanged", getpid()); af(); ms("Operation", "clone"); ms("Namespaces", "uts"); mi("TargetTid", tid); end_n(1, "only a thread");
+}
+
+static void denied_sock(const void *arg)
+{
+    const char *name = arg;
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    size_t n = strlen(name);
+    int c = socket(AF_UNIX, SOCK_STREAM, 0);
+    memcpy(a.sun_path, name, n);
+    memcpy(a.sun_path + n, "JUNK", 4);
+    if (!connect(c, (void *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + n))) _exit(1);
+}
+
+/* kern_unixsock: a connection to a socket with the name of a container engine's, and to another. */
+static void kern_unixsock(void)
+{
+    const char *names[2] = { "docker.sock", "other.sock" };
+    char *dir = P("us-%d", getpid());
+    if (mkdir(dir, 0700) || chdir(dir)) die("mkdir");
+    for (int i = 0; i < 2; i++) {
+        struct sockaddr_un a = { .sun_family = AF_UNIX };
+        int s = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0);
+        strcpy(a.sun_path, names[i]);
+        if (bind(s, (void *)&a, sizeof a) || listen(s, 1) || connect(c, (void *)&a, sizeof a)) die("unix socket");
+        close(c); close(s);
+    }
+    ex("expect", "UnixSocketConnected", getpid()); ms("FolderPath", P("us-%d/docker.sock", getpid())); ms("FileName", "docker.sock"); end();
+    ex("expect", "UnixSocketConnected", getpid()); end_n(1, "and none for a socket that is not watched");
+    /* A name that does not end in a zero: it ends where the address does. */
+    char *name = P("us-%d/docker.sock", getpid());
+    if (strlen(name) + 5 > sizeof ((struct sockaddr_un *)0)->sun_path) { skip("FileAccessDenied", "the path is too long for a socket"); return; }
+    if (chmod(dir, 0755) || chmod(name, 0600)) die("chmod");
+    pid_t kid = child_of(denied_sock, name, 1);
+    ex("expect", "FileAccessDenied", kid); ms("FolderPath", name); af(); ms("Operation", "connect"); ms("Error", "EACCES"); end_n(1, "without what lies behind the name");
+}
+
+/* kern_syscall: calls written down as they are, with their arguments and how they ended. */
+static void kern_syscall(void)
+{
+    if (syscall(SYS_personality, 0xffffffffUL) < 0) die("personality");
+    ex("expect", "SystemCall", getpid()); af(); ms("SystemCall", "personality"); mi("SystemCallNumber", SYS_personality); ms("Arg0", "0xffffffff"); mnull("Arg1"); mnull("Error"); end();
+    if (syscall(SYS_perf_event_open, NULL, -1, -1, -1, 8UL) >= 0) die("perf_event_open");
+    ex("expect", "SystemCall", getpid()); af(); ms("SystemCall", "perf_event_open"); ms("Arg4", "0x8"); mnull("Result"); end_n(1, "it failed, and is there with its error");
+}
+
+/* kern_handle: a file opened by its number and not by a name, past every directory above it. */
+static void kern_handle(void)
+{
+    union { struct file_handle h; char room[sizeof(struct file_handle) + MAX_HANDLE_SZ]; } u;
+    char *a = P("ha-%d", getpid());
+    int mnt, dfd = open(W, O_RDONLY | O_DIRECTORY), fd;
+    touch(a, 0644);
+    u.h.handle_bytes = MAX_HANDLE_SZ;
+    if (name_to_handle_at(AT_FDCWD, a, &u.h, &mnt, 0) || (fd = open_by_handle_at(dfd, &u.h, O_RDONLY)) < 0) { skip("FileOpenedByHandle", "not possible on this file system"); return; }
+    close(fd);
+    ex("expect", "FileOpenedByHandle", getpid()); ms("FileName", base(a)); af(); ms("OpenFlags", "O_RDONLY"); end();
+}
+
+/* file_detail: the raw details of an event, compared with what stat(2) says. */
+static void file_detail(void)
+{
+    char *a = P("rd-%d", getpid()), ino[32], dev[32];
+    struct stat st;
+    int fd = open(a, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0640);
+    if (fd < 0 || fstat(fd, &st)) die(a);
+    close(fd);
+    snprintf(ino, sizeof ino, "%lu", (unsigned long)st.st_ino);
+    snprintf(dev, sizeof dev, "%u:%u", major(st.st_dev), minor(st.st_dev));
+    ex("expect", "FileCreated", getpid()); ms("FolderPath", a); af();
+    if (!getenv("YE_ACTS_BASIC")) { ms("FileInode", ino); ms("FileDevice", dev); mi("FileOwnerUid", st.st_uid); mi("ActorUid", getuid()); mi("ActorGid", getgid()); }
+    end();
+}
+
 /* The acts by name, in the order "ye-acts --list" prints them and run.sh performs them. */
 static const struct { const char *name; void (*fn)(void); } ACTS[] = {
     { "file_create", file_create }, { "file_mount", file_mount }, { "file_names", file_names }, { "file_deep", file_deep },
@@ -1742,6 +2170,9 @@ static const struct { const char *name; void (*fn)(void); } ACTS[] = {
     { "file_sensitive", file_sensitive }, { "net_udp", net_udp }, { "net_dns", net_dns }, { "kern_mount", kern_mount }, { "kern_ns", kern_ns },
     { "kern_rawsock", kern_rawsock }, { "kern_uring", kern_uring }, { "kern_vmwrite", kern_vmwrite }, { "kern_time", kern_time },
     { "logon_audit", logon_audit }, { "logon_noright", logon_noright }, { "logon_session", logon_session }, { "logon_forged", logon_forged },
+    { "file_dirs", file_dirs }, { "file_node", file_node }, { "file_rawdev", file_rawdev }, { "file_truncate", file_truncate }, { "file_empty", file_empty }, { "kern_socketcall", kern_socketcall }, { "file_times", file_times }, { "file_attr", file_attr },
+    { "file_denied", file_denied }, { "file_detail", file_detail }, { "kern_denied", kern_denied }, { "kern_signal", kern_signal }, { "kern_vmread", kern_vmread },
+    { "kern_clone", kern_clone }, { "kern_unixsock", kern_unixsock }, { "kern_syscall", kern_syscall }, { "kern_handle", kern_handle },
 };
 
 /* main. With --list it prints the names of the acts. Otherwise the first argument is the work

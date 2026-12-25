@@ -9,14 +9,22 @@ sensor, runs the workload ROUNDS times (bench/sysbench.c), stops the sensor and 
                every loss counter of the final heartbeat
 With --progstat it repeats each workload once with kernel.bpf_stats_enabled=1 and reports the
 average run time of each kernel program (that pass is slower; its ns/op is not reported).
+With --audit-rules FILE it does the same with auditd and those rules in the sensor's place.
 
 Usage: sudo python3 -I bench/sensorbench.py --bin ../sensor/bin [--rounds 5] [--progstat]
                                             [--only cfg,cfg] [--workloads w,w] [--out DIR]
+                                            [--audit-rules FILE [--audit-root DIR --lib DIR]]
+
+--audit-root and --lib: an auditd that was unpacked and not installed, and its libraries. The workloads
+then run with the login id 1000, since most rules are about people who have logged in. While the other
+configurations run, the one rule "-a never,task" is loaded: a kernel in which auditing was ever on does
+some of the work for every system call of every process, with rules or without, until that rule is there.
 """
 import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import statistics
@@ -122,6 +130,61 @@ class Sensor:
         return last, n, size, by
 
 
+# Auditd: the same for auditd with a file of rules. Its events are counted by their serial numbers. The
+# backlog is as large as the STIG's rules make it, and the flush is what auditd ships with.
+class Auditd:
+    def __init__(self, opts, work):
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="au-", dir=work))
+        (self.dir / "plugins.d").mkdir(mode=0o700)
+        (self.dir / "auditd.conf").write_text(
+            f"local_events = yes\nwrite_logs = yes\nlog_file = {self.dir}/audit.log\nlog_format = RAW\nflush = INCREMENTAL_ASYNC\nfreq = 50\nmax_log_file = 4000\n"
+            "max_log_file_action = IGNORE\nspace_left = 75\nspace_left_action = IGNORE\nadmin_space_left = 50\nadmin_space_left_action = IGNORE\n"
+            f"disk_full_action = IGNORE\ndisk_error_action = IGNORE\nplugin_dir = {self.dir}/plugins.d\nq_depth = 2000\noverflow_action = IGNORE\n")
+        os.chmod(self.dir / "auditd.conf", 0o600)
+        self.ctl = opts.auditctl
+        self.ctl("-D")
+        self.p = subprocess.Popen([opts.audit_root + "/usr/sbin/auditd", "-n", "-c", str(self.dir)], env=opts.audit_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        self.ctl("-b", "8192")
+        self.ctl("-e", "1")
+        self.ctl("--reset-lost")
+        for line in pathlib.Path(opts.audit_rules).read_text().splitlines():
+            if line.startswith(("-a", "-w")):
+                self.ctl(*line.split())
+        kernel = [int(d.name) for d in pathlib.Path("/proc").iterdir() if d.name.isdigit() and self.comm(d) == "kauditd"]
+        self.pids = [self.p.pid, *kernel]
+
+    @staticmethod
+    def comm(d):
+        try:
+            return (d / "comm").read_text().strip()
+        except OSError:
+            return ""
+
+    def cpu(self):
+        return cpu_of(self.pids)
+
+    def stop(self):
+        status = dict(x.split(None, 1) for x in self.ctl("-s").stdout.splitlines() if " " in x)
+        self.ctl("-D")
+        self.ctl("-a", "never,task")
+        self.p.send_signal(signal.SIGTERM)
+        self.p.wait(timeout=60)
+        serials, size = set(), 0
+        for f in self.dir.glob("audit.log*"):
+            with open(f, "rb") as h:
+                for line in h:
+                    size += len(line)
+                    serials.add(line.split(b"audit(", 1)[-1].split(b")", 1)[0])
+        shutil.rmtree(self.dir, ignore_errors=True)
+        return {"KernelDropped": int(status.get("lost", 0))}, len(serials), size, {}
+
+
+def login_id():
+    """In the child before the workload starts."""
+    pathlib.Path("/proc/self/loginuid").write_text("1000")
+
+
 # progstat runs the helper of that name and returns what it prints: run count and run time of
 # every kernel program of the sensor. {} if the output is not JSON.
 def progstat(tool):
@@ -142,9 +205,21 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0, help="multiply every workload size")
     ap.add_argument("--out", default="")
     ap.add_argument("--label", default="")
+    ap.add_argument("--audit-rules")
+    ap.add_argument("--audit-root", default="")
+    ap.add_argument("--lib", default="")
     a = ap.parse_args()
     if os.geteuid() != 0:
         sys.exit("sensorbench: run as root on a lab VM")
+    configs, as_user = list(CONFIGS), None
+    if a.audit_rules:
+        a.audit_env = dict(os.environ, LD_LIBRARY_PATH=a.lib)
+        a.auditctl = lambda *x: subprocess.run([a.audit_root + "/usr/sbin/auditctl", *x], env=a.audit_env, capture_output=True, text=True, check=False)
+        if "No rules" not in a.auditctl("-l").stdout or subprocess.run(["pgrep", "-x", "auditd"], capture_output=True, check=False).returncode == 0:
+            sys.exit("sensorbench: audit rules are loaded here, or auditd is running")
+        a.auditctl("-a", "never,task")
+        configs.append((f"auditd, {pathlib.Path(a.audit_rules).name}", Auditd))
+        as_user = login_id
     bindir = pathlib.Path(a.bin).resolve()
     # A private work directory. sysbench has to build; progstat is only needed for --progstat and
     # may fail to build where libbpf's headers are missing.
@@ -160,28 +235,28 @@ def main():
     (work / "dir").mkdir()
     true = shutil.which("true") or "/bin/true"
     argfor = {"file": str(work / "file"), "dir": str(work / "dir"), "true": true, "": ""}
-    only = {x for x in a.only.split(",") if x}
+    only = {x for x in re.split(r",(?! )", a.only) if x}     # the names have commas themselves, with a space behind
     wl = {x for x in a.workloads.split(",") if x}
     results, base = [], {}
     stats_path = pathlib.Path("/proc/sys/kernel/bpf_stats_enabled")
     try:
         # Every configuration with every workload. Each pair gets a sensor of its own, so that the
         # counters of the final heartbeat belong to that workload alone.
-        for cname, cargs in CONFIGS:
-            if only and cname not in only and cname != "no sensor":
+        for cname, cargs in configs:
+            if only and cname not in only and cname != "no sensor" and cargs is not Auditd:
                 continue
             for wname, n, need in WORKLOADS:
                 if wl and wname not in wl:
                     continue
                 n = max(1, int(n * a.scale))
                 cmd = [str(work / "sysbench"), wname, str(n)] + ([argfor[need]] if need else [])
-                sensor = Sensor(bindir, cargs, work) if cargs is not None else None
+                sensor = Auditd(a, work) if cargs is Auditd else Sensor(bindir, cargs, work) if cargs is not None else None
                 # The sensor's CPU time is read before and after the rounds. The 0.3 s before the second
                 # reading give it time for what is still on its way.
                 c0 = sensor.cpu() if sensor else 0.0
                 runs = []
                 for _ in range(a.rounds):
-                    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                    r = subprocess.run(cmd, capture_output=True, text=True, check=False, preexec_fn=as_user)
                     try:
                         runs.append(json.loads(r.stdout))
                     except ValueError:
@@ -199,7 +274,7 @@ def main():
                     # The optional pass with kernel.bpf_stats_enabled=1: a second sensor, the workload once, and
                     # the difference between two progstat readings gives the runs and the average time of each
                     # program. The switch is set back to 0 at once, and again in the finally block below.
-                    if a.progstat and stats_path.exists() and (work / "progstat").exists():
+                    if a.progstat and cargs is not Auditd and stats_path.exists() and (work / "progstat").exists():
                         s2 = Sensor(bindir, cargs, work)
                         stats_path.write_text("1")
                         p0 = progstat(work / "progstat")
@@ -230,6 +305,9 @@ def main():
                 stats_path.write_text("0")
             except OSError:
                 pass
+        if a.audit_rules:
+            a.auditctl("-D")
+            a.auditctl("-e", "0")
         shutil.rmtree(work, ignore_errors=True)
     # The report: a JSON file with every row, and a Markdown table.
     if a.out:

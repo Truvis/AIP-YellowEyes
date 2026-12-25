@@ -22,6 +22,7 @@ import json
 import os
 import pathlib
 import random
+import stat
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -44,7 +45,7 @@ class Host:
         self.name, self.rnd = name, rnd
         self.device_id = uuid.UUID(int=rnd.getrandbits(128)).hex
         self.boot_id = str(uuid.UUID(int=rnd.getrandbits(128)))
-        self.seq = rnd.randint(1000, 5000)
+        self.seq = 0                        # a session begins with id 1, and reportid-gaps.kql counts from there
         self.pid = rnd.randint(2000, 9000)
 
     def next_pid(self):
@@ -143,6 +144,39 @@ def scenario(h, t0, gap, secret=False):
     return ev
 
 
+# append writes the lines to the file of the hour. It is run as root in a directory where another
+# account may write, so it follows no symbolic link and changes the mode and the group only of what
+# it made itself. A directory that belongs to somebody else is left alone: that is where an
+# installed sensor writes, and synthetic events do not belong between real ones.
+def append(directory, name, lines, gid):
+    made = not directory.exists()
+    directory.mkdir(parents=True, exist_ok=True)
+    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(dfd)
+        if st.st_uid != os.geteuid():
+            sys.exit(f"{directory} belongs to uid {st.st_uid}, not to you: this looks like the directory of an installed sensor. Give another one with --dir")
+        if made:
+            os.fchown(dfd, -1, gid)
+            os.fchmod(dfd, 0o750)
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=dfd)
+            os.fchown(fd, -1, gid)
+            os.fchmod(fd, 0o640)
+        except FileExistsError:
+            try:
+                fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            except OSError as e:
+                sys.exit(f"{directory}/{name} is not a regular file of yours: {e.strerror}")
+        with open(fd, "w", encoding="utf-8") as fh:      # append only: AMA tails the file
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                sys.exit(f"{directory}/{name} is not a regular file of yours")
+            fh.write(lines)
+    finally:
+        os.close(dfd)
+
+
 # main: rounds are five minutes apart and the last one starts five minutes ago. The events
 # of all hosts are sorted by time and written to stdout, or appended to the file of the hour
 # with the modes the agent's reader group needs.
@@ -173,17 +207,9 @@ def main():
         sys.stdout.write(lines)
         return 0
     d = pathlib.Path(a.dir)
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / f"events-{now.strftime('%Y%m%d%H')}.json"
-    with open(path, "a", encoding="utf-8") as fh:      # append only: AMA tails the file
-        fh.write(lines)
-    gid = grp.getgrnam(a.group).gr_gid if a.group else -1
-    if os.geteuid() == 0 and a.group:
-        os.chown(d, 0, gid)
-        os.chown(path, 0, gid)
-    os.chmod(d, 0o750)
-    os.chmod(path, 0o640)
-    print(f"appended {len(events)} synthetic events for {len(hosts)} host(s) to {path}")
+    name = f"events-{now.strftime('%Y%m%d%H')}.json"
+    append(d, name, lines, grp.getgrnam(a.group).gr_gid if a.group else -1)
+    print(f"appended {len(events)} synthetic events for {len(hosts)} host(s) to {d / name}")
     return 0
 
 

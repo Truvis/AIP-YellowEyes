@@ -1,5 +1,6 @@
-// watch.go: the files whose reading is reported (SensitiveFileRead), and the controls of the
-// kernel whose writing is (FileModified on /proc, /sys and the like).
+// watch.go: the files whose reading is reported (SensitiveFileRead), the controls of the
+// kernel whose writing is (FileModified on /proc, /sys and the like), and the sockets of programs that
+// do what they are told as root (UnixSocketConnected).
 //
 // Every open on the host passes the kernel programs, so what they do about this has to be one
 // lookup: they compare the name of the file, or of the directory it is in, with a small table.
@@ -27,6 +28,7 @@ var defaultReads = []string{
 	"*/.azure/service_principal_entries.json", "*/gcloud/credentials.db", "*/gcloud/access_tokens.db", "*/gcloud/application_default_credentials.json",
 	"*/.kube/config", "*/etc/kubernetes/admin.conf", "*/etc/rancher/k3s/k3s.yaml", "*/kubernetes.io/serviceaccount/*/token", "*/.docker/config.json",
 	"*/.vault-token", "*/.git-credentials", "*/.netrc", "*/.pgpass", "*/.my.cnf", "*/.npmrc", "*/.pypirc", "*/.config/gh/hosts.yml", "*/.terraform.d/credentials.tfrc.json",
+	"*/proc/*/mem", "*/proc/*/environ", "*/proc/kcore", // the memory and the environment of other processes, the memory of the kernel
 	"*/etc/krb5.keytab", "*/firefox/*/logins.json", "*/firefox/*/key4.db", "*/Login Data",
 }
 
@@ -41,6 +43,13 @@ var defaultWrites = []string{
 	"*/tracing/kprobe_events", "*/tracing/uprobe_events",
 }
 
+// The sockets behind which a program runs whatever it is asked to, as root: container engines, builders,
+// virtual machines. Whoever can connect to one of them is as good as root on the host.
+var defaultSockets = []string{
+	"*/docker.sock", "*/containerd.sock", "*/crio.sock", "*/cri-dockerd.sock", "*/podman.sock", "*/buildkitd.sock", "*/libvirt-sock", "*/virtqemud-sock",
+	"*/lxd/unix.socket", "*/incus/unix.socket",
+}
+
 // The file systems made of controls (statfs(2) and include/uapi/linux/magic.h), as in
 // ye_is_control in yelloweye.bpf.c: proc, sysfs, cgroup, cgroup2, debugfs, tracefs, securityfs,
 // selinuxfs, configfs, binfmt_misc.
@@ -52,12 +61,13 @@ const maxWatch = 1024 // what the kernel table holds
 type watchList struct {
 	read, notRead   []pattern
 	write, notWrite []pattern
+	sock, notSock   []pattern
 	keys            map[string]uint32 // for the kernel table: name to YE_W_*
 	warn            []string
 }
 
 // newWatchList makes the list. The word "default" in a list stands for the built-in one.
-func newWatchList(read, write []string) (*watchList, error) {
+func newWatchList(read, write, sockets []string) (*watchList, error) {
 	w := &watchList{keys: map[string]uint32{}}
 	expand := func(list, def []string) []string {
 		var out []string
@@ -76,7 +86,8 @@ func newWatchList(read, write []string) (*watchList, error) {
 		yes, no   *[]pattern
 		base, dir uint32
 	}{{"watch.read", expand(read, defaultReads), &w.read, &w.notRead, YE_W_READ_BASE, YE_W_READ_DIR},
-		{"watch.write", expand(write, defaultWrites), &w.write, &w.notWrite, YE_W_WRITE_BASE, 0}} {
+		{"watch.write", expand(write, defaultWrites), &w.write, &w.notWrite, YE_W_WRITE_BASE, 0},
+		{"watch.sockets", expand(sockets, defaultSockets), &w.sock, &w.notSock, YE_W_SOCKET, 0}} {
 		for _, text := range x.list {
 			not := strings.HasPrefix(text, "!")
 			p, err := newPattern("", strings.TrimPrefix(text, "!"))
@@ -93,7 +104,7 @@ func newWatchList(read, write []string) (*watchList, error) {
 			if strings.HasSuffix(text, "/") {
 				return nil, fmt.Errorf("%s: %q is a directory: write %s* for the files in it", x.what, text, text)
 			}
-			if p.form == '=' {
+			if p.form == '=' && x.base != YE_W_SOCKET {
 				if st, err := os.Stat(text); err == nil && st.IsDir() {
 					w.warn = append(w.warn, fmt.Sprintf("%s: %s is a directory here, and only the opening of files is reported: write %s/* for the files in it", x.what, text, text))
 				}
@@ -139,18 +150,35 @@ func cutKey(s string) string {
 	return s
 }
 
-// args is the table as ye-kern takes it, in a fixed order.
-func (w *watchList) args() []string {
+// args is the table as ye-kern takes it, in a fixed order. want: the meanings somebody asks for; a name
+// that has none of them stays out.
+func (w *watchList) args(want uint32) []string {
 	names := make([]string, 0, len(w.keys))
-	for k := range w.keys {
-		names = append(names, k)
+	for k, bits := range w.keys {
+		if bits&want != 0 {
+			names = append(names, k)
+		}
 	}
 	sort.Strings(names)
 	out := make([]string, 0, 2*len(names))
 	for _, k := range names {
-		out = append(out, "--watch", strconv.Itoa(int(w.keys[k]))+":"+k)
+		out = append(out, "--watch", strconv.Itoa(int(w.keys[k]&want))+":"+k)
 	}
 	return out
+}
+
+// watchBits is what the switches leave to look for.
+func (sw *switches) watchBits() (want uint32) {
+	if sw.on["SensitiveFileRead"] {
+		want |= YE_W_READ_BASE | YE_W_READ_DIR
+	}
+	if sw.on["FileModified"] {
+		want |= YE_W_WRITE_BASE
+	}
+	if sw.on["UnixSocketConnected"] {
+		want |= YE_W_SOCKET
+	}
+	return want
 }
 
 func anyMatch(ps []pattern, s string) bool {
@@ -162,7 +190,7 @@ func anyMatch(ps []pattern, s string) bool {
 	return false
 }
 
-// reads and writes compare a whole path. Without a list everything the kernel side sent counts.
+// reads, writes and connects compare a whole path. Without a list everything the kernel side sent counts.
 func (w *watchList) reads(p string) bool {
 	return w == nil || (anyMatch(w.read, p) && !anyMatch(w.notRead, p))
 }
@@ -174,6 +202,10 @@ func (w *watchList) telling(p Path) bool {
 }
 
 var everyday = map[string]bool{"config": true, "config.json": true, "token": true, "hosts.yml": true}
+
+func (w *watchList) connects(p string) bool {
+	return w == nil || (anyMatch(w.sock, p) && !anyMatch(w.notSock, p))
+}
 
 func (w *watchList) writes(p string) bool {
 	return w == nil || (anyMatch(w.write, p) && !anyMatch(w.notWrite, p))

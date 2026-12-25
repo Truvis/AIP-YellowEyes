@@ -1,0 +1,32 @@
+// Logs that were deleted, emptied, replaced or moved by something other than the programs that rotate
+// them. One row per program and host, those that touched the system's own logs first.
+// ATT&CK: T1685.006 (formerly T1070.002)
+// Source: https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1070.002/T1070.002.md
+// Needs: the balanced profile. It leaves out FileModified under /var/log, but not that a log was emptied.
+// Misses: single lines taken out in place (utmp and wtmp editors); a file system mounted over /var/log;
+//   logs kept elsewhere; whatever happens after the sensor was stopped (sensor-silence.kql).
+// Expect: applications that rotate their own logs, administrators short of space, journalctl --vacuum-size.
+let lookback = 1d;
+// The programs whose work this is, by their whole path.
+let rotators = dynamic(["/usr/sbin/logrotate", "/usr/lib/systemd/systemd-journald", "/lib/systemd/systemd-journald", "/usr/sbin/auditd", "/sbin/auditd",
+    "/usr/local/libexec/yelloweye/yelloweyed", "/usr/bin/dpkg", "/usr/bin/rpm"]);
+let systemLogs = @"^/var/log/(auth\.log|secure|syslog|messages|kern\.log|daemon\.log|user\.log|cron|maillog|mail\.|boot\.log|dmesg|wtmp|btmp|lastlog|faillog|tallylog|sudo|audit/|journal/|apache2/|httpd/|nginx/|yelloweye/)";
+LinuxDeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileDeleted", "FileModified", "FileRenamed", "FileCreated")
+| where FolderPath startswith "/var/log/" or PreviousFolderPath startswith "/var/log/"
+| where InitiatingProcessFolderPath !in (rotators)
+| extend d = parse_json(AdditionalFields)
+| extend What = case(
+    ActionType == "FileDeleted", "deleted",
+    ActionType == "FileModified" and tobool(d.Truncated) == true, "emptied",
+    // sed -i writes a new file and renames it over the log; mv takes the log away.
+    ActionType == "FileRenamed", "renamed or replaced",
+    ActionType == "FileCreated" and tostring(d.SymlinkTarget) == "/dev/null", "led to /dev/null",
+    "")
+| where What != ""
+| extend Log = iff(PreviousFolderPath startswith "/var/log/" and not(FolderPath startswith "/var/log/"), PreviousFolderPath, FolderPath)
+| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), SystemLogs = dcountif(Log, Log matches regex systemLogs), Logs = make_set(Log, 20), What = make_set(What),
+            CommandLines = make_set(InitiatingProcessCommandLine, 5), LoginUid = max(LoginUid)
+          by DeviceName, InitiatingProcessFolderPath, InitiatingProcessAccountName, InitiatingProcessParentFileName, ContainerId
+| order by SystemLogs desc, LastSeen desc

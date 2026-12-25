@@ -61,9 +61,10 @@ def main():
     row(sum(x[2] for x in out[0]) == n, "duckdb.sql: every event is counted", f"{sum(x[2] for x in out[0])} of {n}; {len(out[0])} rows")
     row(all(x[2] == 0 for x in out[1]), "duckdb.sql: no number is missing", out[1])
     row(isinstance(out[2], list), "duckdb.sql: refused logons", f"{len(out[2])} rows")
-    db.sql("COPY (SELECT * FROM events LIMIT 7) TO 'yelloweye/dt=2026-12-24/hour=11/again.json' (FORMAT json)")        # a repeated delivery
+    again = os.path.dirname(glob.glob("yelloweye/dt=*/hour=*/*")[0]) + "/again.json"
+    db.sql(f"COPY (SELECT * FROM events LIMIT 7) TO '{again}' (FORMAT json)")        # a repeated delivery
     row(db.sql("SELECT count(*) FROM events").fetchall()[0][0] == n + 7 and db.sql("SELECT count(*) FROM once").fetchall()[0][0] == n, "duckdb.sql: the view 'once' has each event once")
-    os.unlink("yelloweye/dt=2026-12-24/hour=11/again.json")
+    os.unlink(again)
 
     # Athena
     ddl, query = statements(open(f"{C}/athena.sql").read())

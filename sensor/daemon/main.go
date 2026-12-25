@@ -24,6 +24,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	rtdebug "runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,7 +193,7 @@ func groupID(name string) (int, error) {
 }
 
 // checkNumbers checks the options that go to ye-kern, with the limits it has for them.
-func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve, cacheMax, keepHours int, beat time.Duration) error {
+func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve, cacheMax, keepHours, maxMB, minFreeMB int, beat time.Duration) error {
 	for _, m := range strings.Split(modules, ",") {
 		if m = strings.TrimSpace(m); m != "" {
 			if err := checkModule(m); err != nil {
@@ -206,10 +207,14 @@ func checkNumbers(modules string, ringMB, wake, rate, burst, seen, reserve, cach
 	for _, x := range []struct {
 		name   string
 		v, max int
-	}{{"wake-bytes", wake, 1 << 30}, {"rate", rate, 10000000}, {"burst", burst, 100000000}, {"seen", seen, 86400}, {"reserve-pct", reserve, 90}, {"cache-max", cacheMax, 1 << 26}, {"keep-hours", keepHours, 10 * 366 * 24}} {
+	}{{"wake-bytes", wake, 1 << 30}, {"rate", rate, 10000000}, {"burst", burst, 100000000}, {"seen", seen, 86400}, {"reserve-pct", reserve, 90}, {"cache-max", cacheMax, 1 << 26}, {"keep-hours", keepHours, 10 * 366 * 24},
+		{"max-mb", maxMB, 1 << 30}, {"min-free-mb", minFreeMB, 1 << 30}} {
 		if x.v < 0 || x.v > x.max {
 			return fmt.Errorf("--%s must be between 0 and %d", x.name, x.max)
 		}
+	}
+	if maxMB > 0 && maxMB < 16 {
+		return fmt.Errorf("--max-mb must be 0 (no limit) or at least 16")
 	}
 	if beat < time.Second || beat > 24*time.Hour {
 		return fmt.Errorf("--heartbeat must be between 1s and 24h")
@@ -258,6 +263,7 @@ func main() {
 		kern      = flag.String("kern", filepath.Join(filepath.Dir(self), "ye-kern"), "path to ye-kern")
 		config    = flag.String("config", "", "configuration file: event types, filters, watched files, output format (sensor/yelloweyed.json is a commented example)")
 		checkConf = flag.Bool("check-config", false, "read the configuration file, say what it amounts to and exit (64 when there is a mistake in it)")
+		fromRules = flag.Bool("from-audit", false, "read auditd's rules from the files and directories given (- for the output of auditctl -l), print the configuration that stands for them, and exit")
 		modules   = flag.String("modules", strings.Join(moduleOrder, ","), "modules to load")
 		outDir    = flag.String("out-dir", "/var/log/yelloweye", `directory for events-YYYYMMDDHH.json ("" disables file output)`)
 		group     = flag.String("group", "", "group that may read the files (root runs only; under systemd use Group=)")
@@ -274,7 +280,9 @@ func main() {
 		fallback  = flag.Bool("fallback", false, "on a kernel that cannot run the BPF programs, report process events and logons through the proc connector and the audit messages instead of not starting (needs CAP_NET_ADMIN and CAP_SYS_PTRACE; yelloweyed-fallback.conf gives them)")
 		beat      = flag.Duration("heartbeat", time.Minute, "SensorHeartbeat interval")
 		redact    = flag.Bool("redact", true, "remove secrets from command lines")
-		hash      = flag.Bool("hash", false, "compute SHA256 of executed files the daemon can read")
+		hash      = flag.Bool("hash", false, "compute SHA256 of executed files the daemon can read (on by itself with the profile verbose or detail full; --hash=false switches it off)")
+		maxMB     = flag.Int("max-mb", 4096, "the most the sensor's files may take on disk together, in MB: beyond it the oldest go first (0: no limit)")
+		minFreeMB = flag.Int("min-free-mb", 256, "what the sensor's files leave free on their file system, in MB, but not more than a twentieth of a small one (0: nothing)")
 		keepHours = flag.Int("keep-hours", 0, "delete the sensor's own files after this many hours (0: never; AMA needs at least 48)")
 		frames    = flag.String("frames", "", `read frames from this file ("-" for stdin) instead of starting ye-kern`)
 		record    = flag.String("record", "", "also save the raw frames to this file")
@@ -299,6 +307,15 @@ func main() {
 			os.Exit(0)
 		}
 		os.Exit(exitUsage) // the flag package has said what is wrong
+	}
+	if *fromRules {
+		if flag.NArg() == 0 {
+			usage("--from-audit needs the files or directories the rules are in (/etc/audit/rules.d), or - and the output of auditctl -l")
+		}
+		if err := fromAudit(flag.Args(), os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fatal("--from-audit: %v", err)
+		}
+		return
 	}
 	// The configuration file. An option on the command line wins over the same option in the file.
 	// A file that is not there, or that this account may not read, does not stop a start: whoever
@@ -334,12 +351,15 @@ func main() {
 	if st.modules != "" && !given["modules"] {
 		*modules = st.modules
 	}
+	if _, inFile := st.options["hash"]; !inFile && !given["hash"] {
+		*hash = st.raw
+	}
 	if *checkConf {
 		if *config == "" {
 			fmt.Println("no --config given: these are the built-in settings")
 		}
 		// What a start would trip over behind the file: the options it sets.
-		err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve, *cacheMax, *keepHours, *beat)
+		err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve, *cacheMax, *keepHours, *maxMB, *minFreeMB, *beat)
 		if err == nil {
 			_, err = parseLevel(*logLevel)
 		}
@@ -377,7 +397,7 @@ func main() {
 	}
 	// Checked here as well as in ye-kern, so that a typing error is a usage error of this program
 	// (64) and not a child that fails and is started again.
-	if err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve, *cacheMax, *keepHours, *beat); err != nil {
+	if err := checkNumbers(*modules, *ringMB, *wake, *rate, *burst, *seen, *reserve, *cacheMax, *keepHours, *maxMB, *minFreeMB, *beat); err != nil {
 		usage("%v", err)
 	}
 	// The log level is known from here on. What was noticed before that (dumpErr) is said now.
@@ -406,12 +426,12 @@ func main() {
 		lg.close(2 * time.Second)
 		os.Exit(code)
 	}
-	// The rules are compiled even with --redact=false, so a broken rule file shows at every start.
+	// The rules are read even with --redact=false, so a broken rule file shows at every start.
 	red, err := newRedactor(*redact)
 	if err != nil {
 		fatal("%v", err)
 	}
-	// --selftest-redact: run the embedded corpus through the Go expressions and exit, with 1 if
+	// --selftest-redact: run the embedded corpus through the scanner and exit, with 1 if
 	// a case fails. The rules are switched on for it, whatever --redact says.
 	if *redactST {
 		red.on = true
@@ -419,7 +439,7 @@ func main() {
 		for _, m := range msgs {
 			fmt.Println("FAIL", m)
 		}
-		fmt.Printf("Go regexp: %d positive, %d negative, %d failure(s)\n", pos, neg, bad)
+		fmt.Printf("redaction: %d positive, %d negative, %d failure(s)\n", pos, neg, bad)
 		if bad > 0 {
 			os.Exit(1)
 		}
@@ -428,10 +448,14 @@ func main() {
 
 	// The state of the sensor. asked and modules begin the same; onHello() corrects modules to
 	// what ye-kern could load.
+	// Garbage: the process cache is long-lived and an event leaves next to nothing behind, so the collector
+	// may wait for more of it than it does by itself, up to a total that stays below the unit's MemoryHigh.
+	rtdebug.SetGCPercent(400)
+	rtdebug.SetMemoryLimit(300 << 20)
 	start := time.Now()
 	s := &Sensor{host: loadHost(start), cache: newCache(*cacheMax), red: red, hasher: newHasher(*hash), started: start,
 		asked: normModules(*modules), modules: normModules(*modules), beatEvery: *beat, lastSweep: start, lastBeat: start,
-		sw: st.sw, filt: st.filt, reps: newRepeats(st.reps), watch: st.watch, config: st.source, logon: newLogons(moduleSet(*modules)["logon"])}
+		sw: st.sw, filt: st.filt, reps: newRepeats(st.reps), watch: st.watch, raw: st.raw, live: *frames == "", config: st.source, logon: newLogons(moduleSet(*modules)["logon"])}
 	lg.Debugf("starting %s: modules %s, files %q, syslog %q, heartbeat %v, rate %d/s burst %d, ring %d MiB, uid %d, host %s",
 		sensorVersion, s.asked, *outDir, *syslogTo, *beat, *rate, *burst, *ringMB, os.Geteuid(), s.host.Name)
 	// Process ids in events are the kernel's. Where can they be looked up? Four cases: a
@@ -480,6 +504,7 @@ func main() {
 			fatal("output directory: %v%s", err, dirHint(err))
 		}
 		fs.shape = st.shapeFor("files")
+		fs.max, fs.minFree = int64(*maxMB)<<20, int64(*minFreeMB)<<20
 		s.sinks = append(s.sinks, fs)
 	}
 	if *syslogTo != "" {
@@ -524,18 +549,14 @@ func main() {
 		defer f.Close()
 		src = f
 	default:
-		// The child asks the kernel to send it SIGTERM when its parent dies (Pdeathsig below, and
-		// ye-kern asks again itself). For the kernel the parent is the thread that started the
-		// child, not the process, and the Go runtime may end a thread it no longer needs. So this
-		// goroutine keeps its thread for good.
-		runtime.LockOSThread() // the child's parent-death signal is tied to this thread
 		args := []string{"--modules", *modules, "--ring-mb", strconv.Itoa(*ringMB), "--wake-bytes", strconv.Itoa(*wake),
 			"--rate", strconv.Itoa(*rate), "--burst", strconv.Itoa(*burst), "--reserve-pct", strconv.Itoa(*reserve), "--seen", strconv.Itoa(*seen)}
 		// What is switched off is switched off in the kernel, and the watch list goes there too.
 		kinds, skip := st.sw.kernMasks()
 		args = append(args, "--kinds", strconv.FormatUint(kinds, 10), "--skip-classes", strconv.FormatUint(skip, 10))
-		if st.sw.on["SensitiveFileRead"] || st.sw.on["FileModified"] {
-			args = append(args, st.watch.args()...)
+		args = append(args, st.watch.args(st.sw.watchBits())...)
+		if st.sw.on["SystemCall"] {
+			args = append(args, st.calls.args()...)
 		}
 		if *fallback {
 			args = append(args, "--fallback")
@@ -582,7 +603,18 @@ func main() {
 		// there is no moment in which one could end it. watchSignals, below, takes them back
 		// for this process.
 		signal.Ignore(syscall.SIGUSR1, syscall.SIGUSR2)
-		if err := child.Start(); err != nil {
+		// The child asks the kernel to send it SIGTERM when its parent dies (Pdeathsig, and ye-kern asks
+		// again itself). For the kernel the parent is the thread that started the child, not the
+		// process, and the Go runtime may end a thread it no longer needs. So a goroutine that does
+		// nothing else starts it and keeps its thread for good. (Not this one: a goroutine that is
+		// tied to a thread has to be woken through it, twice for every frame that is waited for.)
+		started := make(chan error)
+		go func() {
+			runtime.LockOSThread()
+			started <- child.Start()
+			select {}
+		}()
+		if err := <-started; err != nil {
 			fatal("cannot start %s: %v", *kern, err)
 		}
 		lg.Debugf("started %s (pid %d) with %v", *kern, child.Process.Pid, args)
@@ -626,6 +658,11 @@ func main() {
 	var buf []byte
 	var r Record
 	for {
+		if br.Buffered() == 0 { // for the state dump: when the loader was last heard from
+			if _, err := br.Peek(1); err == nil {
+				s.lastFrame.Store(time.Now().UnixNano())
+			}
+		}
 		typ, data, err := readFrame(br, &buf)
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -633,8 +670,6 @@ func main() {
 			}
 			break
 		}
-		// For the state dump: when the loader was last heard from.
-		s.lastFrame.Store(time.Now().UnixNano())
 		if rec != nil {
 			var h [8]byte
 			le.PutUint32(h[0:4], uint32(len(data)))

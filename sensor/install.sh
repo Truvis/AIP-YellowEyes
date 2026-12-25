@@ -4,10 +4,11 @@
 #   sudo ./install.sh              check this host, install binaries, account and unit; start nothing
 #   sudo ./install.sh --enable     the same, then enable and start yelloweyed.service and check that it runs
 #   sudo ./install.sh --dry-run    check this host and say what would be done; change nothing
-#   sudo ./install.sh --uninstall  stop and remove everything except /var/log/yelloweye
+#   sudo ./install.sh --uninstall  stop and remove everything except /var/log/yelloweye. Where the sensor has taken
+#                                  the place of auditd (replace-auditd.sh), auditd runs again first
 #   --force                        with the above: install although the check found a reason not to
 #   --as-root                      start the service as root instead of as the account yelloweye (see below)
-#   --profile NAME                 minimal, balanced (the default) or verbose, in a configuration made from the default
+#   --profile NAME                 minimal, balanced or verbose, in a configuration made from the default
 #   --keep-hours N                 delete the sensor's own event files after N hours (default 0: never)
 #   --config FILE                  install this configuration instead. It is checked before anything is changed
 #   --replace-config               do the last three although there is a configuration already; the old one is kept
@@ -29,7 +30,7 @@
 #                         them up once the kernel programs are attached.
 #   20-fallback.conf      a kernel that cannot run the BPF programs (RHEL 7, Debian 10, Ubuntu 20.04 with
 #                         Linux 5.4): process and logon events only, without BPF.
-# auditd is neither needed nor touched. The sensor reads the audit messages about logons and accounts
+# auditd is neither needed nor touched (replace-auditd.sh is what puts the sensor in its place). The sensor reads the audit messages about logons and accounts
 # where they enter the kernel, whether auditing is on or not. Only with 20-fallback.conf does it depend
 # on that setting of the kernel (audit=1, or auditctl -e 1), which this script does not change.
 # The log agent needs to be in yelloweye-logreaders to read /var/log/yelloweye (see DEPLOY-AND-TEST.md).
@@ -91,10 +92,14 @@ fi
 # configuration, the logs, the account and the group stay. The logs are evidence, and an account that still owns
 # files should not be removed: a later account could get its number and the files with it.
 if [[ $MODE == uninstall ]]; then
+  # Not a moment without a recorder: first auditd, then the end of the sensor.
+  if [[ -f /etc/yelloweye/auditd-before ]]; then
+    bash "$HERE/replace-auditd.sh" --undo || die "auditd does not run again (above), so the sensor stays. Without either: rm /etc/yelloweye/auditd-before, then this once more"
+  fi
   systemctl disable --now yelloweyed.service 2>/dev/null || true
   rm -f "$UNIT" "$DROPDIR"/{05-old-systemd,10-as-root,20-fallback}.conf
   if [[ -L $OLDLIB ]]; then rm -f "$OLDLIB"; else rm -f "$OLDLIB/yelloweyed" "$OLDLIB/ye-kern"; fi
-  rm -f "$LIB/yelloweyed" "$LIB/ye-kern"
+  rm -f "$LIB"/{,.}{yelloweyed,ye-kern}{,.new}
   rmdir "$LIB" "$OLDLIB" "$DROPDIR" 2>/dev/null || true
   systemctl daemon-reload
   say "removed. /etc/yelloweye, /var/log/yelloweye, user yelloweye and group yelloweye-logreaders were left in place."
@@ -134,14 +139,17 @@ trap 'rm -rf "$WORK"' EXIT
 SRC=$WORK/yelloweyed.json
 cp "${NEWCONF:-$HERE/yelloweyed.json}" "$SRC"
 chmod 0600 "$SRC"
-# put <line of the default file> <the same line with another value>: both have to be there, or the
+# put <line of the default file, a pattern> <the line to put there>: the line has to be there, or the
 # default file was changed and this script was not.
+A_PROFILE='  "profile": "[a-z]+",'; NO_OPTIONS='  "options": [{][}],'; A_KEEP='  "options": [{] "keep-hours": [0-9]+ [}],'
 put() {
-  grep -qxF -- "$1" "$SRC" || die "$HERE/yelloweyed.json has no line '$1' any more: give --config FILE instead"
-  awk -v old="$1" -v new="$2" '$0 == old { print new; next } { print }' "$SRC" > "$SRC.new" && mv "$SRC.new" "$SRC"
+  grep -qxE -- "$1" "$SRC" || die "$HERE/yelloweyed.json has no line '$1' any more: give --config FILE instead"
+  awk -v old="^$1\$" -v new="$2" '$0 ~ old { print new; next } { print }' "$SRC" > "$SRC.new" && mv "$SRC.new" "$SRC"
 }
-[[ -z $PROFILE ]] || put '  "profile": "balanced",' "  \"profile\": \"$PROFILE\","
-[[ -z $KEEP || $KEEP -eq 0 ]] || put '  "options": {},' "  \"options\": { \"keep-hours\": $KEEP },"
+[[ -z $PROFILE ]] || put "$A_PROFILE" "  \"profile\": \"$PROFILE\","
+[[ -z $KEEP || $KEEP -eq 0 ]] || put "$NO_OPTIONS" "  \"options\": { \"keep-hours\": $KEEP },"
+# A configuration as it was before these two were put in, to see whether there is more in it.
+plain() { sed -E -e "s/^$A_PROFILE\$/PROFILE/" -e "s/^($NO_OPTIONS|$A_KEEP)\$/OPTIONS/" "$1"; }
 if [[ -n $NEWCONF$PROFILE$KEEP ]]; then
   "$BIN/yelloweyed" --config "$SRC" --check-config > "$WORK/check" 2>&1 || { sed 's/^/install:   /' "$WORK/check" >&2; die "the configuration has a mistake (above). Nothing was installed."; }
 fi
@@ -254,15 +262,26 @@ id yelloweye >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /no
   --gid yelloweye-logreaders yelloweye
 # The binaries, owned by root and writable by nobody else: yelloweyed checks exactly that
 # before it runs ye-kern (checkKern in daemon/main.go). Then the unit.
+# Everything that is replaced is written under another name first and then takes the place of the old
+# one. So there is a whole file at any moment, also when the disk is full or the host stops here.
+# replace <group> <mode> <from> <to>
+replace() {
+  local new=${4%/*}/.${4##*/}.new
+  { install -o root -g "$1" -m "$2" "$3" "$new" && mv -f "$new" "$4"; } || { rm -f "$new"; die "cannot write $4. What was there is untouched."; }
+}
 install -d -o root -g root -m 0755 "$LIB"
-install -o root -g root -m 0755 "$BIN/yelloweyed" "$BIN/ye-kern" "$LIB/"
+# The two belong together, so neither gets its place before both are on the disk.
+for f in yelloweyed ye-kern; do
+  install -o root -g root -m 0755 "$BIN/$f" "$LIB/.$f.new" || { rm -f "$LIB"/.{yelloweyed,ye-kern}.new; die "cannot write to $LIB. What was there is untouched."; }
+done
+for f in yelloweyed ye-kern; do mv -f "$LIB/.$f.new" "$LIB/$f"; done
 # An installation of v10 or earlier: its place becomes a link, because a drop-in or a script of yours
 # may name it.
 if [[ -d $OLDLIB && ! -L $OLDLIB ]]; then
   rm -f "$OLDLIB/yelloweyed" "$OLDLIB/ye-kern"
   if rmdir "$OLDLIB" 2>/dev/null; then ln -s "$LIB" "$OLDLIB"; say "the programs are in $LIB now; $OLDLIB is a link to it"; fi
 fi
-install -o root -g root -m 0644 "$HERE/yelloweyed.service" "$UNIT"
+replace root 0644 "$HERE/yelloweyed.service" "$UNIT"
 # The configuration. It decides what is not logged, so only root may write it, and the sensor
 # refuses one that others can. It may name paths of secrets (watch.read), so not everybody may
 # read it. The file of this host is never overwritten.
@@ -273,10 +292,11 @@ if [[ -e $CONF && -n $REPLACE ]] && ! cmp -s "$SRC" "$CONF"; then
   say "the configuration that was there is now $OLD"
 fi
 if [[ ! -e $CONF ]]; then
-  install -o root -g yelloweye-logreaders -m 0640 "$SRC" "$CONF"
+  replace yelloweye-logreaders 0640 "$SRC" "$CONF"
 elif [[ -n $NEWCONF$PROFILE$KEEP ]] && ! cmp -s "$SRC" "$CONF"; then
   say "kept $CONF as it is: --config, --profile and --keep-hours are for a host without one. --replace-config puts the new one in its place."
-elif ! cmp -s "$HERE/yelloweyed.json" "$CONF"; then
+elif cmp -s "$HERE/yelloweyed.json" "$CONF.new"; then :      # it is there since the last time
+elif [[ $(plain "$HERE/yelloweyed.json") != "$(plain "$CONF")" ]]; then
   install -o root -g yelloweye-logreaders -m 0640 "$HERE/yelloweyed.json" "$CONF.new"
   say "kept $CONF as it is; the default of this version is next to it as $(basename "$CONF").new"
 fi
@@ -285,7 +305,7 @@ fi
 drop() {
   if [[ -n $3 ]]; then
     install -d -o root -g root -m 0755 "$DROPDIR"
-    install -o root -g root -m 0644 "$HERE/$2" "$DROPDIR/$1"
+    replace root 0644 "$HERE/$2" "$DROPDIR/$1"
   elif [[ -e $DROPDIR/$1 ]]; then
     rm -f "$DROPDIR/$1"; rmdir "$DROPDIR" 2>/dev/null || true
     say "removed $DROPDIR/$1: $4"

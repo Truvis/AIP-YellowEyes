@@ -2,19 +2,40 @@ package main
 
 import (
 	"encoding/binary"
+	"os"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func (r *rec) op(cls uint32, a ...uint64) *rec {
-	b := make([]byte, 40)
+// call adds a struct ye_op: a call by its number, how it ended, and its arguments.
+func (r *rec) call(cls, nr uint32, ret int64, a ...uint64) *rec {
+	b := make([]byte, 64)
 	binary.LittleEndian.PutUint32(b, cls)
+	binary.LittleEndian.PutUint32(b[4:], nr)
+	binary.LittleEndian.PutUint64(b[8:], uint64(ret))
 	for i, v := range a {
-		binary.LittleEndian.PutUint64(b[8+8*i:], v)
+		binary.LittleEndian.PutUint64(b[16+8*i:], v)
 	}
 	return r.field(YE_F_OP, b)
+}
+
+// op is a call that succeeded: the first one of the class in the alphabet.
+func (r *rec) op(cls uint32, a ...uint64) *rec {
+	name := "~"
+	for n, c := range sysClass {
+		if c == cls && n < name && len(sysNative().nr[n]) > 0 {
+			name = n
+		}
+	}
+	nr := 0
+	if name != "~" {
+		nr = sysNative().nr[name][0]
+	}
+	return r.call(cls, uint32(nr), 0, a...)
 }
 
 func opRec(cls uint32, a ...uint64) *rec { return newRec(YE_K_SYSOP, 0, 9, 10, 9, 0).op(cls, a...) }
@@ -47,6 +68,16 @@ func TestSysops(t *testing.T) {
 		{"chroot", opRec(YE_SC_CHROOT, 1).path(YE_F_PATH, "/host", 0), map[string]any{"ActionType": "RootDirectoryChanged", "FolderPath": "/host", ".Operation": "chroot"}},
 		{"pivot_root", opRec(YE_SC_PIVOT, 1, 2).str(YE_F_NAME, "."), map[string]any{"ActionType": "RootDirectoryChanged", ".NewRoot": "."}},
 		{"clock_settime", opRec(YE_SC_SETTIME, 0, 1), map[string]any{"ActionType": "SystemTimeChanged", ".Clock": "CLOCK_REALTIME"}},
+		{"clone(CLONE_NEWUSER)", opRec(YE_SC_CLONENS, 0x10000000, 11), map[string]any{"ActionType": "NamespaceChanged", ".Operation": "clone", ".Namespaces": "user", ".TargetPid": 11.0, ".TargetTid": nil}},
+		{"clone(CLONE_THREAD|CLONE_NEWNET)", opRec(YE_SC_CLONENS, 0x40000000, 10, 12), map[string]any{".Namespaces": "net", ".TargetPid": 10.0, ".TargetTid": 12.0}},
+		{"docker.sock", opRec(YE_SC_UNIXCONN, 3).path(YE_F_PATH, "/run/docker.sock", 0), map[string]any{"ActionType": "UnixSocketConnected", "FolderPath": "/run/docker.sock"}},
+		{"docker.sock in a container", opRec(YE_SC_UNIXCONN, 3).path(YE_F_PATH, "/run/docker.sock", YE_PF_OTHERNS), map[string]any{"FileName": "docker.sock", ".OtherMountNamespace": true}},
+		{"process_vm_readv", opRec(YE_SC_VMREAD, 4321), map[string]any{"ActionType": "ProcessMemoryRead", ".TargetPidArgument": 4321.0, ".TargetPid": 4321.0}},
+		{"TIOCSTI", opRec(YE_SC_TIOCSTI, 0).path(YE_F_PATH, "/dev/pts/3", 0), map[string]any{"ActionType": "TerminalInputInjected", "FolderPath": "/dev/pts/3"}},
+		{"open_by_handle_at", opRec(YE_SC_HANDLE, 3, 0x7f00, 2).path(YE_F_PATH, "/etc/shadow", YE_PF_OTHERNS).ino(YE_F_PATH_INO, 5, 99, 1, 0xef53, 0o100640),
+			map[string]any{"ActionType": "FileOpenedByHandle", "FolderPath": "/etc/shadow", "FileMode": "0640", ".OpenFlags": "O_RDWR"}},
+		{"setdomainname", opRec(YE_SC_SETDOMAIN, 1, 3).field(YE_F_NAME, []byte("nis\x00\x00")), map[string]any{"ActionType": "HostnameChanged", ".NewDomainName": "nis"}},
+		{"adjtimex", opRec(YE_SC_ADJTIME, 1), map[string]any{"ActionType": "SystemTimeChanged", ".Operation": "adjtimex", ".Clock": nil}},
 		{"clock_settime with high bits", opRec(YE_SC_SETTIME, 5<<32, 1), map[string]any{".Clock": "CLOCK_REALTIME"}},
 		{"sethostname", opRec(YE_SC_SETHOSTNAME, 1, 3).field(YE_F_NAME, []byte("web\x00\x00")), map[string]any{"ActionType": "HostnameChanged", ".NewHostname": "web"}},
 		{"kexec", opRec(YE_SC_KEXEC), map[string]any{"ActionType": "KexecLoaded"}},
@@ -162,7 +193,7 @@ func TestMalformedQuery(t *testing.T) {
 // name alone is enough to report it.
 func TestWatchedNameOnly(t *testing.T) {
 	s, c := testSensor(t)
-	s.watch, _ = newWatchList([]string{"default"}, []string{"default"})
+	s.watch, _ = newWatchList([]string{"default"}, []string{"default"}, []string{"default"})
 	file := func(kind uint8, fl uint32, p string, magic uint32) []byte {
 		return newRec(kind, fl, 9, 10, 9, 0).ino(YE_F_PATH_INO, 5, 77, 1, magic, 0o100600).path(YE_F_PATH, p, 0).bytes()
 	}
@@ -184,6 +215,26 @@ func TestWatchedNameOnly(t *testing.T) {
 	}
 }
 
+// A process that opens what /proc has about itself is not after the secrets of another.
+func TestOwnProc(t *testing.T) {
+	s, c := testSensor(t)
+	s.watch, _ = newWatchList([]string{"default"}, []string{"default"}, []string{"default"})
+	read := func(p string) []byte {
+		return newRec(YE_K_FILE_SENS, 0, 9, 10, 9, 0).ino(YE_F_PATH_INO, 5, 0, 1, 0x9fa0, 0o100400).path(YE_F_PATH, p, 0).bytes()
+	}
+	feed(t, s, read("/proc/10/environ"), read("/proc/10/task/9/mem"), read("/proc/100/environ"), read("/proc/1/mem"))
+	ev := c.events(t)
+	if len(ev) != 2 || ev[0]["FolderPath"] != "/proc/100/environ" || ev[1]["FolderPath"] != "/proc/1/mem" || s.cnt.unwatched != 2 {
+		t.Fatalf("%d left out, events %v", s.cnt.unwatched, ev)
+	}
+	// In a user namespace of its own a process can put a stolen key there.
+	c.lines = nil
+	feed(t, s, newRec(YE_K_FILE_SENS, YE_FL_USERNS, 9, 10, 9, 0).ino(YE_F_PATH_INO, 5, 0, 1, 0x01021994, 0o100400).path(YE_F_PATH, "/proc/10/k/.ssh/id_rsa", 0).bytes())
+	if len(c.events(t)) != 1 {
+		t.Error("a file that is not of /proc, at a path below it, is not reported")
+	}
+}
+
 func FuzzDNS(f *testing.F) {
 	f.Add(dnsMsg(1, "www", "example", "com"))
 	f.Add([]byte("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x3fabc"))
@@ -198,7 +249,7 @@ func FuzzDNS(f *testing.F) {
 func TestNewFileEvents(t *testing.T) {
 	s, c := testSensor(t)
 	var err error
-	if s.watch, err = newWatchList([]string{"default"}, []string{"default"}); err != nil {
+	if s.watch, err = newWatchList([]string{"default"}, []string{"default"}, []string{"default"}); err != nil {
 		t.Fatal(err)
 	}
 	own := make([]byte, 8)
@@ -266,5 +317,28 @@ func TestContainerOf(t *testing.T) {
 		if id, unit := containerOf(c.cg); id != c.id || unit != c.unit {
 			t.Errorf("%s: %q %q, want %q %q", c.cg, id, unit, c.id, c.unit)
 		}
+	}
+}
+
+// Every class of call whose event rests on the returned value (ye_result_only in the kernel program) has a
+// name: a notice about one without would say that a call was skipped and not which.
+func TestClassNames(t *testing.T) {
+	src, err := os.ReadFile("../bpf/ye_abi.h")
+	if err != nil {
+		t.Skip("not in the kit's tree")
+	}
+	// Looked up in the kernel, so never doubted; and those that are no classes of the tables.
+	others := map[string]bool{"OPEN": true, "OPENAT": true, "CREAT": true, "OPENAT2": true, "MEMFD": true, "SETID": true, "SETFSID": true, "BPF": true,
+		"ACCEPT": true, "OP_FIRST": true, "CLONENS": true, "UNIXCONN": true, "TIOCSTI": true, "HANDLE": true}
+	n := 0
+	for _, m := range regexp.MustCompile(`(?m)^#define YE_SC_(\w+)\s+(\d+)`).FindAllStringSubmatch(string(src), -1) {
+		n++
+		no, _ := strconv.Atoi(m[2])
+		if !others[m[1]] && className[uint32(no)] == "" {
+			t.Errorf("YE_SC_%s has no name", m[1])
+		}
+	}
+	if n < 80 {
+		t.Fatalf("only %d classes read", n)
 	}
 }

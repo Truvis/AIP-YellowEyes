@@ -92,20 +92,24 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `uring-check.sh`, `uring.bt`, `src/uring_ops.c`, `src/fan_watch.c` | io_uring vs syscall-entry, TCP-stack and fanotify observers |
 | `sensor-security/` | TOCTOU, argv spoofing, capabilities, BPF-load visibility, hardened systemd unit; `sensor-hardening.sh`, `sensor-lifecycle.sh`, `sensor-diagnostics.sh` and `sensor-systemd.sh` test the kit's reference sensor itself |
 | `sensor-security/sensor-systemd.sh` | The unit and the installer under a real systemd, which the test starts as PID 1 of namespaces of its own on a copy-on-write view of the host: install, notify and watchdog, capabilities, the system-call filter, journald failing, restart rules, the cases of older systemd, the roads a syslog message takes through journald and rsyslog, the life cycle. Needs the systemd package installed, not booted |
-| `sensor-security/oneline.sh` | The one-line installer and the shipper under that systemd: 25 wrong uses that have to leave nothing behind, the installation, updating, a destination that refuses, a relay, uninstalling |
-| `telemetry/run.sh`, `acts.c`, `score_telemetry.py` | Telemetry acceptance: 52 activities with known ground truth (file, process, network, kernel, evasions), scored against a sensor's output. Tests the reference sensor by default, another sensor with `SENSOR_GLOB` |
+| `sensor-security/oneline.sh` | The one-line installer and the shipper under that systemd: 25 wrong uses that have to leave nothing behind, the installation, updating, updating the shipper too, a destination that refuses, a share that is not mounted, a relay, what the shipper's account could do to root, uninstalling |
+| `telemetry/run.sh`, `acts.c`, `score_telemetry.py` | Telemetry acceptance: 69 activities with known ground truth (file, process, network, kernel, evasions), scored against a sensor's output. Tests the reference sensor by default, another sensor with `SENSOR_GLOB` |
 | `telemetry/stress.sh`, `stress_score.py` | Loss accounting under a file flood, a stalled reader and a swarm of 40 processes: written plus reported lost must equal what the load did |
 | `telemetry/outage.sh`, `syslog_fault.py`, `outage_score.py` | Syslog outages: a receiver that stalls, restarts, comes up late, hangs or refuses (unix socket, TCP, UDP). The files must stay complete and the heartbeat on time; what syslog lost is compared with what the sensor counted |
 | `telemetry/receivers.sh`, `receivers_score.py`, `recv_lines.py`, `recv_load.py` | The sensor's syslog output through the rsyslog and syslog-ng installed on the host, each with a configuration of its own, over a unix socket, UDP and TCP, and on through the forwarding configuration Azure Monitor Agent installs, to a listener: is every message taken apart as meant, and what arrives of a burst |
 | `telemetry/health.sh`, `benign.sh`, `health_score.py` | The health queries in `sentinel/queries`, as Python models, over real sensor output in 15 situations, among them a sensor that runs degraded, one that cannot start and one in a PID namespace of its own |
+| `telemetry/query_cross_check.py` | The same queries, as KQL this time (`sentinel/tools/kqlcheck/kqlrun.js` runs the files), against their models: over what `health.sh` kept, and over random changes to it, both have to return the same rows |
 | `telemetry/docker.py` | The sensor and real Docker containers: what it sees in them from the host, the sensor in one, and the commands of `../INSTALL.md`, "Without systemd", in Debian and Alpine |
 | `kernel-lab/fetch.py`, `run.py`, `init.sh`, `table.py` | The telemetry acceptance test on the kernels of real distributions, in QEMU, without root (below) |
-| `distro-lab/fetch.py`, `run.py`, `images.py`, `acts.sh`, `syslog.sh`, `state.sh`, `audit-on.py`, `table.py` | The one line on the publishers' own cloud images, in QEMU, without root (below) |
+| `distro-lab/fetch.py`, `run.py`, `images.py`, `acts.sh`, `syslog.sh`, `state.sh`, `audit-on.py`, `auditd.sh`, `table.py` | The one line on the publishers' own cloud images, in QEMU, without root (below) |
 | `config-matrix/matrix.py` | Every combination of the settings, checked and live (below) |
 | `shipping/lab.py`, `guard.py`, `agents.py`, `consumers.py` | Every destination of the shipper, the configurations for other agents, and the SQL files (below) |
-| `bench/` | Exec-storm cost of each observer; open-storm event loss by delivery shape; `sensorbench.py`, `syscall-tax.py` and `exit-cost.py` for the reference sensor |
+| `auditd/compare.py` | Does the sensor see what auditd sees? Both record the same 70 acts at the same time, auditd with a set of rules and the sensor with the configuration made from them; a key that only auditd has is a failure unless the test knows the reason (below) |
+| `auditd/as-verbose.rules` | Rules that ask auditd for about what the sensor reports as installed, for comparing the cost of the two |
+| `bench/` | Exec-storm cost of each observer; open-storm event loss by delivery shape; `sensorbench.py`, `syscall-tax.py` and `exit-cost.py` for the reference sensor, the first with `--audit-rules` for auditd too; `volume.py`, what each profile writes about the same work |
 | `dev/selftest.sh`, `dev/security-selftest.sh` | Host-safety and tooling-security tests (lab VM only) |
 | `dev/telemetry_mutations.py`, `dev/health_mutations.py` | Fault injection: plants errors in sensor output and in the query models and requires the scorers to fail |
+| `dev/query_mutations.py` | The same for the KQL files: plants errors in the health, hunting and other queries and requires their tests to fail |
 | `dev/diagnostics_mutations.py` | Fault injection for the loader and the diagnostics paths: plants one bug at a time in `ye-kern.c` or the daemon, rebuilds, and requires `sensor-diagnostics.sh` to fail (lab VM only, about 40 s per bug) |
 | `dev/install_selftest.sh` | The installer's logic on a host without systemd: a private mount namespace and a stand-in `systemctl`, also from a kit that another account unpacked, and against stand-ins for a systemd that cannot grant the two capabilities (lab VM only) |
 | `dev/docs_check.py` | Does what the documentation shows work as shown: configurations, `setup.sh` commands, options, links, anchors |
@@ -116,8 +120,9 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `dev/fixture_sensor.py` | Throwaway stand-in for the sensor's process module |
 | `dev/comments_only.py`, `dev/comments_only_controls.py` | Is the difference between two copies of the kit comments only? Each file is compared by a method that fits its language; the second tool shows with 48 planted changes that the first can fail (`../COMMENTING.md`) |
 | `dev/bpfobj_compare.py`, `dev/binaries_compare.py` | The same question for the built binaries of two kits: do they differ in line information only? (needs Go) |
-| `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (291 entries) still find its text? A second's check after any edit, comments included |
+| `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (430 entries) still find its text? A second's check after any edit, comments included |
 | `dev/rename_kit.py`, `dev/bpfobj_renamed.py` | Kit v9 is kit v8 under another name. The first applies the table of the rename and checks that a copy of the kit is that rename and nothing else; the second asks the same of the built kernel programs (`../REVIEW-V9.md`) |
+| `results/v12/` | Kit v12 results, 2026-12-25: next to auditd and in its place, what each costs, and the earlier tests on the final build; its README lists every file |
 | `results/v11/` | Kit v11 results, 2026-12-24: real distributions, every combination of settings, every destination, and the earlier tests on the final build; its README lists every file |
 | `results/v10/` | Kit v10 results, 2026-12-24: 35 kernels, and the tests on the final build; its README lists every file |
 | `results/v9/` | Kit v9 results, 2026-12-05: the proof that v9 is v8 renamed, and the tests run again on the renamed build; its README lists every file |
@@ -150,14 +155,24 @@ python3 -I run.py --images ~/images --out ~/distros --jobs 3     # five to twent
 python3 -I table.py ~/distros                                    # the Markdown table; exit status 1 if something failed
 ```
 
-With `--ship DIR` (a directory with Vector's archives) the line also sets up the shipper, and everything the sensor wrote has to arrive at the test. `--then "COMMAND"` runs a command in the guest instead of the test: that is how the live part of the matrix runs where every kernel program can.
+With `--ship DIR` (a directory with Vector's archives) the line also sets up the shipper, and everything the sensor wrote has to arrive at the test. `--then "COMMAND"` runs a command in the guest instead of the test: that is how the live part of the matrix runs where every kernel program can. `--auditd` gives auditd a few rules first, puts the sensor in its place with `sensor/replace-auditd.sh`, restarts the guest, and gives the place back; it is for images that come with auditd.
+
+## Next to auditd
+
+```bash
+sudo python3 -I auditd/compare.py --out /root/cmp /usr/share/doc/auditd/examples/rules/30-stig.rules     # lab VM only; several files are done one after the other
+sudo python3 -I bench/sensorbench.py --bin ../sensor/bin --only "all modules (default)" --audit-rules auditd/as-verbose.rules
+sudo python3 -I bench/volume.py --out /root/volume --audit-rules /usr/share/doc/auditd/examples/rules/30-stig.rules
+```
+
+All three load audit rules and take them out again, and do not start where rules are loaded or an auditd is running. `--audit-root DIR` and `--lib DIR` take an auditd that was unpacked and not installed.
 
 ## The configuration matrix
 
 ```bash
 cd config-matrix
-python3 -I matrix.py --check --mistakes                          # no root: 9,486 configurations and 104 mistakes, a few seconds each
-sudo python3 -I matrix.py --live                                 # lab VM only: 66 runs with every pair of 25 settings, about a minute
+python3 -I matrix.py --check --mistakes                          # no root: 11,628 configurations and 125 with a mistake or close to one, about a minute
+sudo python3 -I matrix.py --live                                 # lab VM only: 67 runs with every pair of 29 settings, about a minute
 ```
 
 `--check` compares what `yelloweyed --check-config` says it will report with what a second reading of the documentation says it should. `--live` starts the sensor with each configuration, does one act of every kind, and compares the events, their shape and the sensor's own account of itself.
@@ -169,7 +184,8 @@ cd shipping
 python3 -I lab.py --vector /path/to/vector --jobs 2              # needs docker; every destination, about half a minute each
 python3 -I lab.py --vector /path/to/vector --poison              # events the destination will never take, a wrong setting, a crash
 python3 -I lab.py --vector /path/to/vector --bare --only splunk  # Vector without run.sh: this has to fail
-python3 -I guard.py                                              # run.sh and a Vector that says what the test wants; half a minute, no docker
+python3 -I lab.py --vector /path/to/vector --backlog 220 --only gcs  # three days of event files are waiting: memory, objects; two minutes, no docker for gcs
+python3 -I guard.py                                              # run.sh and a Vector that says what the test wants; a minute, no docker
 python3 -I agents.py                                             # Fluent Bit, Filebeat, the OpenTelemetry Collector, rsyslog
 python3 -I consumers.py --vector /path/to/vector --events DIR    # needs duckdb and sqlglot
 ```

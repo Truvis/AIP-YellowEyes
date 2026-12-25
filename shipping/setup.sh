@@ -18,6 +18,8 @@
 #   --print DEST ...     only write the finished Vector configuration to standard output: for a Vector
 #                        of your own, a container, a configuration management
 #   --status [NAME]      what runs, how much of the event files has arrived, the last errors
+#   --update             bring what is installed to the version of this kit: Vector, run.sh and the unit.
+#                        The settings stay, and only what runs is started again. get.sh does it too
 #   --remove NAME        stop one and delete its configuration, secrets and state
 #   --uninstall          all of them, and the program. The event files are the sensor's and stay
 #
@@ -26,10 +28,16 @@
 # host, or else the build named below, compared with the checksum here. It gets an account of its own,
 # yelloweye-ship, that can read the event files and nothing else of the sensor.
 #
+# On a host without the internet, put the archive of that build (55 MB, the address is below) next to
+# this script, or say where it is: --set VECTOR_URL=/root/vector-....tar.gz
+#
 #   /etc/yelloweye/ship/NAME.yaml        the configuration. Written anew by every run of this script
 #   /etc/yelloweye/ship/NAME.secrets/    one file per secret, readable for root and the account
 #   /var/lib/yelloweye-ship/NAME/        what has been delivered: it goes on there after a restart
 #   yelloweye-ship@NAME.service          the service
+#
+# Exit codes: 0 done; 1 not done, and why; 3 it runs, but the destination has not confirmed anything yet,
+# or, from --status, something is wrong.
 set -euo pipefail
 
 VERSION=0.60.0
@@ -49,6 +57,7 @@ LIB=/usr/local/libexec/yelloweye-ship
 UNIT=/etc/systemd/system/yelloweye-ship@.service
 ACCOUNT=yelloweye-ship
 READERS=yelloweye-logreaders
+ours='^[a-z0-9][a-z0-9-]*$'      # what a destination can be called
 
 say() { printf 'ship: %s\n' "$*"; }
 die() { printf 'ship: %s\n' "$*" >&2; exit 1; }
@@ -134,6 +143,7 @@ settings() {
     case $k in
       *_SECONDS|*_BYTES) [[ ${V[$k]} =~ ^[1-9][0-9]*$ ]] || die "$k is a number, not '${V[$k]}'" ;;
       *_TLS) [[ ${V[$k]} == true || ${V[$k]} == false ]] || die "$k is true or false, not '${V[$k]}'" ;;
+      VECTOR_URL) [[ ${V[$k]} =~ ^(https?:/)?/[^[:space:]]+$ ]] || die "$k is an address, or the full path of a file, not '${V[$k]}'" ;;
       *_URL|*_ENDPOINT|HTTPS_PROXY) [[ ${V[$k]} =~ ^https?://[^[:space:]]+$ ]] || die "$k is an address that begins with https:// (or http://), not '${V[$k]}'" ;;
       *_DIR) [[ ${V[$k]} =~ ^/[A-Za-z0-9._/-]*[A-Za-z0-9]$ && ${V[$k]} != *..* ]] || die "$k is the full path of a directory (letters, digits, . _ - /), not '${V[$k]}'" ;;
     esac
@@ -144,6 +154,14 @@ settings() {
     fi
     [[ ${KIND[$k]-} != file || -r ${V[$k]} ]] || die "$k: cannot read ${V[$k]}"
   done
+  # The unit has a /tmp of its own and does not see /home. A Vector of your own may.
+  case $mode:${V[FILE_DIR]-}/ in
+    print:*) ;;
+    *:/home/*|*:/root/*|*:/run/user/*|*:/tmp/*|*:/var/tmp/*) die "FILE_DIR: the service cannot reach ${V[FILE_DIR]}, it has no access to /home, /root and /run/user and a /tmp and /var/tmp of its own. Take a directory below /srv, for example" ;;
+  esac
+  # Where nothing looks after the memory (run.sh does, for the files of this host) the templates of the
+  # buckets make smaller objects.
+  [[ $mode != print && -z $RECEIVE ]] || V[EVENTS_HELD]=1
 }
 
 quoted() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
@@ -186,8 +204,10 @@ render() {
   printf 'data_dir: %s/%s\n' "$STATE" "$NAME"
   for k in "${!V[@]}"; do [[ ${KIND[$k]-} != secret || -z ${V[$k]} ]] || secrets=1; done
   [[ -z $secrets ]] || printf 'secret:\n  yelloweye: {type: directory, path: %s/%s.secrets, remove_trailing_whitespace: true}\n' "$ETC" "$NAME"
-  # For http:// as well: a destination in one's own network can be reached that way too.
-  [[ -z ${V[HTTPS_PROXY]-} ]] || printf 'proxy: {http: "%s", https: "%s"}\n' "$(quoted "${V[HTTPS_PROXY]}")" "$(quoted "${V[HTTPS_PROXY]}")"
+  # For http:// as well: a destination in one's own network can be reached that way too. Not for the
+  # addresses at which a machine of a cloud asks for its role: they are inside the machine (run.sh has the
+  # same list, for the parts of Vector that do not look here).
+  [[ -z ${V[HTTPS_PROXY]-} ]] || printf 'proxy: {http: "%s", https: "%s", no_proxy: ["169.254.169.254", "169.254.170.2", "169.254.170.23", "fd00:ec2::254", "metadata.google.internal", "localhost", "127.0.0.1"]}\n' "$(quoted "${V[HTTPS_PROXY]}")" "$(quoted "${V[HTTPS_PROXY]}")"
   part=_from-files.yaml; [[ -z $RECEIVE ]] || part=_from-syslog.yaml
   { cat "$T/$part" "$T/_events.yaml"
     ! grep -q '^#: fields' "$T/$DEST.yaml" || cat "$T/_fields.yaml"
@@ -206,7 +226,7 @@ get_vector() {
     if [[ $own == /root/* || $own == /home/* ]]; then say "vector: $own belongs to one user and stays unused"
     elif [[ $v =~ ^0\.([0-9]+) ]] && (( BASH_REMATCH[1] >= 60 )) || [[ $v =~ ^[1-9][0-9]*\. ]]; then
       install -d -o root -g root -m 0755 "$LIB"
-      ln -sfn "$own" "$LIB/vector"
+      [[ $(readlink "$LIB/vector") == "$own" ]] || ln -sfn "$own" "$LIB/vector"
       say "vector: $v, installed on this host"; return
     elif [[ -n $v ]]; then say "vector: $v of this host is older than 0.60 and stays unused"
     else say "vector: the account $ACCOUNT cannot run $own, which stays unused"; fi
@@ -214,33 +234,77 @@ get_vector() {
   if [[ -x $LIB/vector && ! -L $LIB/vector && $("$LIB/vector" --version 2>/dev/null | awk '{print $2}') == "$VERSION" ]]; then say "vector: $VERSION, already there"; return; fi
   [[ -n $sum ]] || die "there is no build of Vector for $arch here; install Vector first (https://vector.dev)"
   f=vector-$VERSION-$arch-unknown-linux-musl.tar.gz
-  if [[ -f $HERE/$f ]]; then cp "$HERE/$f" "$WORK/v.tgz"; say "vector: from $HERE/$f"
+  url=${V[VECTOR_URL]:-$MIRROR/$VERSION/$f}; [[ ! -f $HERE/$f ]] || url=$HERE/$f
+  if [[ $url == /* ]]; then cp "$url" "$WORK/v.tgz" || die "cannot read $url"; say "vector: from $url"
   else
-    url=${V[VECTOR_URL]:-$MIRROR/$VERSION/$f}
     say "vector: fetching $url (55 MB)"
     [[ -z ${V[HTTPS_PROXY]-} ]] || export https_proxy=${V[HTTPS_PROXY]}
     if have curl; then curl -fsSL --retry 3 --connect-timeout 20 -o "$WORK/v.tgz" -- "$url"
     elif have wget; then wget -q -t 3 -T 20 -O "$WORK/v.tgz" -- "$url"
-    else die "neither curl nor wget is installed"; fi || die "cannot fetch $url. Behind a proxy: --set HTTPS_PROXY=http://... Without the internet: put $f into $HERE"
+    else die "neither curl nor wget is installed"; fi || die "cannot fetch $url. Behind a proxy: --set HTTPS_PROXY=http://... Without the internet: put $f into $HERE, or --set VECTOR_URL=/the/way/to/it"
   fi
   [[ $(sha256sum "$WORK/v.tgz" | cut -d' ' -f1) == "$sum" ]] || die "$f does not have the checksum in this script. Nothing was installed"
-  tar -C "$WORK" -xzf "$WORK/v.tgz" "./vector-$arch-unknown-linux-musl/bin/vector"
-  install -d -o root -g root -m 0755 "$LIB"
-  # Under a new name first: the old program may be running.
-  install -o root -g root -m 0755 "$WORK/vector-$arch-unknown-linux-musl/bin/vector" "$LIB/.vector.new"
-  mv -f "$LIB/.vector.new" "$LIB/vector"
+  tar -C "$WORK" -xzf "$WORK/v.tgz" "./vector-$arch-unknown-linux-musl/bin/vector" || die "cannot unpack $f"
+  replace root 0755 "$WORK/vector-$arch-unknown-linux-musl/bin/vector" "$LIB/vector"
   say "vector: $VERSION installed in $LIB, checksum matches"
 }
 
-as_account() { if have runuser; then runuser -u "$ACCOUNT" -- "$@"; else su -s /bin/sh "$ACCOUNT" -c 'exec "$0" "$@"' -- "$@"; fi; }
+# Put a file into its place: replace <group> <mode> <from> <to>. Under a new name first, so that there is a
+# whole one at any moment, the old or the new: it may be running, and the disk may be full.
+replace() {
+  local new=${4%/*}/.${4##*/}.new
+  [[ -d ${4%/*} ]] || install -d -o root -g root -m 0755 "${4%/*}" || die "cannot make ${4%/*}"
+  { install -o root -g "$1" -m "$2" "$3" "$new" && mv -f "$new" "$4"; } || { rm -f "$new"; die "cannot write $4. What was there is untouched"; }
+}
 
-# Bytes of the event files that the destination has confirmed (run.sh explains the file). The
-# directory is the account's, so it is read as the account and not as root.
-confirmed() { { as_account sed 's/"position"/\n&/g' "$STATE/$1/confirmed.json" 2>/dev/null || true; } | awk -F'[:,}]' '/^"position"/{s += $2} END{printf "%d\n", s}'; }
-stamp() { as_account cksum "$STATE/$1/confirmed.json" 2>/dev/null || echo none; }
+# In a session of its own and without the terminal. What has root's terminal can type into it, and the
+# account must not get to be root that way, should somebody have taken it over.
+as_account() {
+  # shellcheck disable=SC2016  # for the other shell
+  if have runuser; then setsid runuser -u "$ACCOUNT" -- "$@" < /dev/null
+  else setsid su -s /bin/sh "$ACCOUNT" -c 'exec "$0" "$@"' -- "$@" < /dev/null; fi
+}
+
+# What the destination has confirmed (run.sh explains the file). The directory it is in is the
+# account's, so it can be anything: no link is followed, nothing is waited for, and it has an end.
+position() { dd if="$STATE/$1/${2:-confirmed.json}" iflag=nofollow,nonblock bs=64k count=64 2>/dev/null || true; }
+# The bytes of the event files that are in it, and something that changes with it.
+confirmed() { position "$@" | sed 's/"position"/\n&/g' | awk -F'[:,}]' '/^"position"/{s += $2} END{printf "%d\n", s}'; }
+stamp() { position "$1" | cksum; }
+
+# What all destinations share: run.sh and the unit.
+programs() {
+  replace root 0755 "$HERE/run.sh" "$LIB/run.sh"
+  replace root 0644 "$HERE/yelloweye-ship@.service" "$UNIT"
+}
+# What the unit of one destination has beside that: dropins <name>.
+dropins() {
+  local n=/etc/systemd/system/yelloweye-ship@$1.service.d v d others=""
+  # What an older systemd does not know it leaves out, which is right for all but two things. The
+  # group @system-service came with 239: without it the filter would let nearly nothing through, and
+  # Vector could not start. The limits under these names came with 231.
+  v=$(systemctl --version | awk 'NR==1{print $2+0}')
+  if (( v > 0 && v < 239 )); then
+    { printf '[Service]\nSystemCallFilter=\n'; (( v >= 231 )) || printf 'MemoryLimit=512M\nCPUShares=205\n'; } > "$WORK/part"
+    replace root 0644 "$WORK/part" "$n/05-old-systemd.conf"
+  else rm -f "$n/05-old-systemd.conf"; fi
+  # All destinations run under one account. So that one of them does not have the passwords of the others:
+  for d in "$ETC"/*.secrets; do [[ ! -d $d || $d == "$ETC/$1.secrets" ]] || others+="InaccessiblePaths=-$d"$'\n'; done
+  if [[ -n $others ]]; then
+    printf '[Service]\n%s' "$others" > "$WORK/part"
+    replace root 0644 "$WORK/part" "$n/20-secrets-of-others.conf"
+  else rm -f "$n/20-secrets-of-others.conf"; fi
+}
+# With SELinux, the labels its policy has for these files: install(1) of RHEL 8 gives a unit one that
+# systemd may not read.
+labels() {
+  local f
+  have restorecon || return 0
+  for f in "$UNIT" "${UNIT%.service}"*.service.d "$LIB" "$ETC" "$STATE"; do [[ ! -e $f ]] || restorecon -R "$f" || true; done
+}
 
 setup() {
-  local k s n v first errors new before since
+  local k s n first errors new before had since
   [[ $(id -u) -eq 0 ]] || die "run this as root"
   { have systemctl && [[ -d /run/systemd/system ]]; } || die "no systemd here. 'setup.sh --print $DEST ...' writes the configuration for a Vector you start yourself"
   [[ -n $RECEIVE ]] || getent group "$READERS" >/dev/null || die "the sensor is not installed here (no group $READERS). Install it first, or use --receive to send on what other hosts send here"
@@ -253,7 +317,7 @@ setup() {
   id -nG "$ACCOUNT" | grep -qw "$READERS" || usermod -aG "$READERS" "$ACCOUNT"
   get_vector
   if [[ $DEST == file ]]; then
-    [[ -d ${V[FILE_DIR]} ]] || die "${V[FILE_DIR]} is not a directory"
+    [[ -d ${V[FILE_DIR]} ]] || die "${V[FILE_DIR]} is not a directory (a share has to be mounted when this runs)"
     as_account test -w "${V[FILE_DIR]}" || die "the account $ACCOUNT cannot write to ${V[FILE_DIR]}. For example: chgrp $ACCOUNT ${V[FILE_DIR]} && chmod 2770 ${V[FILE_DIR]}"
   fi
   install -d -o root -g root -m 0755 "$(dirname "$ETC")"
@@ -281,35 +345,26 @@ setup() {
     die "Vector does not take the configuration (above). $([[ -e $ETC/$NAME.yaml ]] && echo "The one that was there stays as it is" || echo "Nothing was started")"; }
   rm -rf "${ETC:?}/${NAME:?}.secrets"
   rmdir "$new" 2>/dev/null || mv "$new" "$ETC/$NAME.secrets"
-  install -o root -g "$ACCOUNT" -m 0640 "$WORK/config.yaml" "$ETC/$NAME.yaml"
-  cmp -s "$HERE/yelloweye-ship@.service" "$UNIT" || install -o root -g root -m 0644 "$HERE/yelloweye-ship@.service" "$UNIT"
+  replace "$ACCOUNT" 0640 "$WORK/config.yaml" "$ETC/$NAME.yaml"
+  programs
+  for n in $(names); do dropins "$n"; done
   n=/etc/systemd/system/yelloweye-ship@$NAME.service.d
-  rm -f "$n/10-directory.conf" "$n/05-old-systemd.conf"
-  # What an older systemd does not know it leaves out, which is right for all but two things. The
-  # group @system-service came with 239: without it the filter would let nearly nothing through, and
-  # Vector could not start. The limits under these names came with 231.
-  v=$(systemctl --version | awk 'NR==1{print $2+0}')
-  if (( v > 0 && v < 239 )); then
-    install -d -o root -g root -m 0755 "$n"
-    { printf '[Service]\nSystemCallFilter=\n'; (( v >= 231 )) || printf 'MemoryLimit=512M\nCPUShares=205\n'; } > "$n/05-old-systemd.conf"
-  fi
   if [[ $DEST == file ]]; then
-    install -d -o root -g root -m 0755 "$n"
-    printf '[Service]\nReadWritePaths=%s\n' "${V[FILE_DIR]}" > "$n/10-directory.conf"
-  fi
-  install -o root -g root -m 0755 "$HERE/run.sh" "$LIB/run.sh"
-  # With SELinux, the labels its policy has for these files: install(1) of RHEL 8 gives a unit one that
-  # systemd may not read.
-  if command -v restorecon >/dev/null; then
-    for f in "$UNIT" "$n" "$LIB" "$ETC" "$STATE"; do [[ ! -e $f ]] || restorecon -R "$f" || true; done
-  fi
+    printf '[Service]\nReadWritePaths=%s\n' "${V[FILE_DIR]}" > "$WORK/part"
+    # A share that is not mounted, after a start of the host for example, is an empty directory that can
+    # be written to, and what is written there would count as delivered. So run.sh looks first.
+    s=$(stat -c %m "${V[FILE_DIR]}" 2>/dev/null || echo /)
+    if [[ $s =~ ^/[A-Za-z0-9._/-]+$ && $(stat -c %d "$s") != "$(stat -c %d "$(dirname "$s")")" ]]; then printf 'Environment="YELLOWEYE_SHIP_MOUNT=%s"\n' "$s" >> "$WORK/part"; fi
+    replace root 0644 "$WORK/part" "$n/10-directory.conf"
+  else rm -f "$n/10-directory.conf"; fi
+  labels
   systemctl daemon-reload
   s=$(systemctl enable "yelloweye-ship@$NAME" 2>&1) || die "systemctl enable yelloweye-ship@$NAME: $s"
   # Stopped first, so that what it still gets delivered with the old settings is not taken for a success
   # of the new ones. What was refused before was refused with the old ones too (run.sh).
   systemctl stop "yelloweye-ship@$NAME"
-  as_account rm -f "$STATE/$NAME/refused"
-  before=$(stamp "$NAME"); since=$(date +%s)
+  rm -f "$STATE/$NAME/refused"
+  before=$(stamp "$NAME"); had=$(confirmed "$NAME"); since=$(date +%s)
   systemctl start "yelloweye-ship@$NAME"
   say "yelloweye-ship@$NAME runs: from $([[ -n $RECEIVE ]] && echo "syslog on $RECEIVE" || echo /var/log/yelloweye) to $(title "$DEST")"
 
@@ -321,13 +376,15 @@ setup() {
       sleep 1
       if [[ $(stamp "$NAME") != "$before" ]]; then
         s=$(confirmed "$NAME"); [[ $s != 0 ]] || continue
-        if [[ $before == none ]]; then say "delivered: the destination has confirmed the first $s bytes of events"
+        if [[ $had == 0 ]]; then say "delivered: the destination has confirmed the first $s bytes of events"
         else say "delivered: the destination goes on confirming events, $s bytes by now"; fi
         return 0
       fi
     done
   else
-    sleep 5
+    # The first complaint takes a while: one second for keys that are wrong, ten for an address where
+    # nobody answers.
+    for ((n = 0; n < 15; n++)); do sleep 1; [[ -z $(recent_errors "$NAME" "@$since") ]] || break; done
   fi
   errors=$(recent_errors "$NAME" "@$since")
   if [[ -n $errors || ( -z $RECEIVE && -z $k ) ]]; then
@@ -336,9 +393,31 @@ setup() {
     exit 3
   fi
   say "no complaint from the destination so far. The first events arrive $first; then look with: setup.sh --status $NAME"
+  [[ -z $RECEIVE ]] || say "what comes in here as syslog cannot be read a second time: while the destination does not take it, nobody listens on $RECEIVE, and what was under way is lost. The files on the hosts that send have it"
 }
 
-names() { local f; for f in "$ETC"/*.yaml; do [[ -f $f ]] || continue; f=${f##*/}; echo "${f%.yaml}"; done; }
+# Bring run.sh, the unit and Vector to the version of this kit. The settings are not needed for that.
+update() {
+  local before now n
+  [[ $(id -u) -eq 0 ]] || die "run this as root"
+  [[ -e $LIB/run.sh ]] || { say "there is no shipper here to update"; return 0; }
+  WORK=$(mktemp -d /var/lib/.yelloweye-ship.XXXXXX); trap 'rm -rf "${WORK:?}"' EXIT
+  before=$(what_runs)
+  (get_vector) || say "the Vector that is there stays, and goes on working" >&2
+  programs
+  for n in $(names); do dropins "$n"; done
+  labels
+  systemctl daemon-reload
+  now=$(what_runs)
+  if [[ $now == "$before" ]]; then say "the shipper is up to date"; return 0; fi
+  # Those that are not running stay as they are.
+  systemctl try-restart 'yelloweye-ship@*.service' || die "the shipper was updated, but does not start again: setup.sh --status"
+  say "the shipper is updated, and what was running has been started again"
+}
+what_runs() { cksum "$LIB/run.sh" "$UNIT" "${UNIT%.service}"*.service.d/*.conf 2>/dev/null || true; ls -lL --time-style=full-iso "$LIB/vector" 2>/dev/null || true; }
+
+# The destinations this script has set up. Not a copy that somebody has given a name it would not take.
+names() { local f; for f in "$ETC"/*.yaml; do f=${f##*/}; f=${f%.yaml}; [[ ! $f =~ $ours ]] || echo "$f"; done; }
 # Two lines are no news: that Vector leaves out repeats, and that syslog has no answers.
 recent_errors() {
   local e
@@ -349,7 +428,7 @@ recent_errors() {
 }
 
 status() {
-  local n rc=0 total state c e pid
+  local n rc=0 total state c e pid f
   [[ $(id -u) -eq 0 ]] || die "run this as root"
   [[ -n $(names) ]] || { say "nothing is set up. 'setup.sh --list' shows the destinations"; exit 1; }
   for n in ${1:-$(names)}; do
@@ -360,8 +439,10 @@ status() {
     say "$n: $state$( [[ $pid == 0 ]] || awk -v p="$pid" 'FNR==1{on=0} /^Pid:/{on=($2==p)} /^PPid:/{on=(on || $2==p)} /^VmRSS:/{if (on) s+=$2} END{if (s) printf ", %d MiB of memory", s/1024}' /proc/[0-9]*/status 2>/dev/null)"
     [[ $state == active ]] || rc=3
     if grep -q '^    include: ' "$ETC/$n.yaml"; then
-      total=$(find /var/log/yelloweye -name 'events-*.json' -printf '%s\n' 2>/dev/null | awk '{s += $1} END{printf "%d\n", s}'); c=$(confirmed "$n")
-      say "$n: $c of $total bytes in the event files confirmed by the destination"
+      # Vector's own file is newer than the copy of run.sh. After a refusal only the copy counts.
+      f=yelloweye/checkpoints.json; [[ -s $STATE/$n/$f && ! -e $STATE/$n/refused ]] || f=confirmed.json
+      total=$(find /var/log/yelloweye -name 'events-*.json' -printf '%s\n' 2>/dev/null | awk '{s += $1} END{printf "%d\n", s}'); c=$(confirmed "$n" "$f")
+      say "$n: $c of $total bytes in the event files confirmed by the destination$(date -r "$STATE/$n/$f" '+, the last of them at %H:%M:%S' 2>/dev/null)"
     fi
     e=$(recent_errors "$n" -1h)
     [[ -z $e ]] || { say "$n: the last errors within one hour:"; sed 's/^/ship:   /' <<<"$e"; rc=3; }
@@ -371,9 +452,9 @@ status() {
 
 remove() {
   [[ $(id -u) -eq 0 ]] || die "run this as root"
-  [[ $1 =~ ^[a-z0-9][a-z0-9-]*$ && -f $ETC/$1.yaml ]] || die "there is no $1 here (there is: $(names | tr '\n' ' '))"
+  [[ $1 =~ $ours && -f $ETC/$1.yaml ]] || die "there is no $1 here (there is: $(names | tr '\n' ' '))"
   systemctl disable --now "yelloweye-ship@$1" 2>/dev/null || true
-  rm -f "${ETC:?}/${1:?}.yaml" "/etc/systemd/system/yelloweye-ship@${1:?}.service.d/"{05-old-systemd,10-directory}.conf
+  rm -f "${ETC:?}/${1:?}.yaml" "/etc/systemd/system/yelloweye-ship@${1:?}.service.d/"{05-old-systemd,10-directory,20-secrets-of-others}.conf
   rm -rf "${ETC:?}/${1:?}.secrets" "${STATE:?}/${1:?}"
   rmdir "/etc/systemd/system/yelloweye-ship@$1.service.d" 2>/dev/null || true
   systemctl daemon-reload
@@ -381,14 +462,16 @@ remove() {
 }
 
 uninstall() {
-  local n
+  local n f
   [[ $(id -u) -eq 0 ]] || die "run this as root"
   for n in $(names); do remove "$n"; done
   [[ -e $UNIT || -e $LIB ]] || return 0
-  rm -f "$UNIT" "$LIB/vector" "$LIB/.vector.new" "$LIB/run.sh"
+  rm -f "$UNIT" "${UNIT%/*}/.${UNIT##*/}.new" "$LIB"/{,.}{vector,run.sh}{,.new}
   # What a run that was interrupted may have left.
-  rm -rf "${ETC:?}"/.*.secrets.new "${ETC:?}"/*.secrets "${ETC:?}"/.*.yaml.new
+  rm -rf "${ETC:?}"/.*.secrets.new "${ETC:?}"/.*.yaml.new
+  for f in "$ETC"/*.secrets; do n=${f##*/}; [[ ! ${n%.secrets} =~ $ours ]] || rm -rf "${f:?}"; done
   rmdir "$LIB" "$STATE" "$ETC" 2>/dev/null || true
+  for f in "$ETC"/*; do [[ ! -e $f ]] || say "left $f, which is not from this script"; done
   systemctl daemon-reload
   say "removed the shipper; the account $ACCOUNT was left in place"
 }
@@ -407,10 +490,11 @@ while [[ $# -gt 0 ]]; do
     --status) rc=0; status "${1-}" || rc=$?; exit $rc ;;
     --remove) need "$a" "$@"; remove "$1"; exit 0 ;;
     --uninstall) uninstall; exit 0 ;;
+    --update) mode=update ;;
     --set) need "$a" "$@"; put --set "$1"; shift ;;
     --env-file) need "$a" "$@"; env_file "$1"; shift ;;
     --answers) need "$a" "$@"; ANSWERS=$1; shift ;;     # for get.sh: write down what was asked for
-    --name) need "$a" "$@"; NAME=$1; shift; [[ $NAME =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "--name: small letters, digits and -" ;;
+    --name) need "$a" "$@"; NAME=$1; shift; [[ $NAME =~ $ours ]] || die "--name: small letters, digits and -" ;;
     --receive) need "$a" "$@"; RECEIVE=$1; shift
       re='^(tcp|udp):([]0-9A-Za-z.:[-]+:[0-9]+)$'; [[ $RECEIVE =~ $re ]] || die "--receive wants tcp:ADDRESS:PORT or udp:ADDRESS:PORT, for example tcp:0.0.0.0:6514"
       V[RECEIVE_MODE]=${BASH_REMATCH[1]}; V[RECEIVE_ADDRESS]=${BASH_REMATCH[2]} ;;
@@ -420,13 +504,18 @@ while [[ $# -gt 0 ]]; do
        known "$a"; DEST=$a ;;
   esac
 done
+if [[ $mode == update ]]; then
+  [[ -z $DEST ]] || die "--update is for all destinations"
+  update; exit 0
+fi
 [[ -n $DEST ]] || { usage; exit 64; }
 [[ -n $NAME ]] || NAME=$DEST
 if [[ $mode != print ]] && { : > /dev/tty; } 2>/dev/null; then ASK=1; fi
 settings
 case $mode in
   print) out=$(render) || exit 1; printf '%s\n' "$out" ;;     # all of it or nothing
-  check) render > /dev/null; say "$DEST: the settings are complete"
-    if [[ -n $ANSWERS ]]; then for k in "${!GIVEN[@]}"; do [[ ${GIVEN[$k]} != "the terminal" ]] || printf '%s=%s\n' "$k" "${V[$k]}"; done >> "$ANSWERS"; fi ;;
+  # In a shell of its own: render changes the settings, and what was typed is written down below.
+  check) (render) > /dev/null || exit 1; say "$DEST: the settings are complete"
+    if [[ -n $ANSWERS ]]; then for k in "${!GIVEN[@]}"; do [[ ${GIVEN[$k]} != "the terminal" ]] || printf "%s='%s'\\n" "$k" "${V[$k]}"; done >> "$ANSWERS"; fi ;;
   setup) setup ;;
 esac

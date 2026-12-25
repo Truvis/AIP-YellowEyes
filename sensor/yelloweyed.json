@@ -10,55 +10,76 @@
 // with an unknown or misspelt name in it the sensor does not start and says which one it is.
 // yelloweyed-example.json, next to this file in the kit, is a longer one with every entry in use.
 {
-  // How much is on by default:
+  // How much is on. The default is everything the sensor can see; take away from there, with a smaller
+  // profile, by switching off event types, or with rules.
+  //   verbose   every event type (but FileRead, see below), no filters, no repeats counted
+  //   balanced  without directories, times of files, changes of owner, unmounts and ends of sessions;
+  //             files modified in logs, caches and temporary directories left out, repeats counted
   //   minimal   programs started, files created, changes of mode, capabilities and secrets read,
-  //             TCP connections, logons and accounts, rare kernel operations
-  //   balanced  adds files modified, deleted and renamed, failed connections, UDP, DNS queries,
-  //             process exits, changes of credentials, mounts, namespaces, chroot, io_uring
-  //   verbose   adds changes of owner, unmounts and ends of sessions; no filters, no repeats counted
-  "profile": "balanced",
+  //             TCP connections, logons and accounts, rare kernel operations. Changes to files that
+  //             are there already (/etc/passwd, authorized_keys) are not among them
+  "profile": "verbose",
+
+  // full: every event has its raw details as well: inode and device, owner, open flags, all ids and the
+  // capabilities of the acting process, its thread, and the SHA-256 of programs. basic: only what the
+  // columns need. Without this entry: full with the profile verbose, basic with the others.
+  //   "detail": "basic"
 
   // Single event types on or off, on top of the profile. What is off costs nothing: the kernel
   // programs are loaded without it. --check-config lists all names. Two of them have a half for
   // UDP of its own, "ConnectionSuccess.Udp" and "ListeningConnectionCreated.Udp"; without the
   // ending the name is the half for TCP.
-  //   "events": { "DnsQuery": false, "FileOwnerChanged": true }
+  // FileRead is every file every process opens for reading and in no profile: it has to be asked for.
+  //   "events": { "DnsQuery": false, "FileTimesChanged": false }
   "events": {},
+
+  // System calls to write down as they are (SystemCall: the name, the arguments, the result), like the
+  // rules of auditd with -S. "default" is a list of rare ones that change the system (acct, keyctl,
+  // perf_event_open, reboot, swapon and others), and a name with ! in front leaves one out of it. A call
+  // that has events of its own (openat, kill, mount) is not taken a second time: --check-config says so.
+  //   "syscalls": ["default", "!syslog", "mprotect"]
+  "syscalls": ["default"],
 
   // Rules, in this order; the first that fits decides. "drop" leaves the event out, "keep" lets it
   // through past the rules after it. "when" is columns with one pattern or several: every column
   // has to fit, and of its patterns one. "unless" is the opposite. In a pattern * is any text,
   // slashes included, and ? is one character; an address may be a network (10.0.0.0/8). A member
-  // of AdditionalFields is written AdditionalFields.Name.
+  // of AdditionalFields is written AdditionalFields.Name. "tag" decides nothing: every such rule that fits
+  // puts its tag (or its name) into AdditionalFields.Tags, as the keys of auditd's rules do.
   //   { "name": "build trees", "action": "drop", "events": ["FileCreated", "FileModified"],
   //     "when": { "FolderPath": ["/var/lib/jenkins/workspace/*"] }, "unless": { "FileName": "*.sh" } }
+  //   { "name": "1", "action": "tag", "tag": "identity", "when": { "FolderPath": ["/etc/passwd", "/etc/shadow"] } }
   // Every heartbeat has the number of events each rule dropped (FilteredByRule).
   // A process in a user namespace of its own (a rootless container, a sandbox) chooses the paths it
   // is seen with. A rule that drops by a name or a path of a file leaves its events alone, unless
   // it has a condition on AdditionalFields.UserNamespace as well.
   "filters": [],
 
-  // The profiles minimal and balanced come with a few rules of their own, after the ones above:
-  // FileModified in logs, caches, spools and temporary directories, logons of cron and of
-  // systemd's service sessions, sshd's own chroot. false switches them off.
+  // The profiles come with rules of their own, after the ones above. All of them: what this kit's shipper
+  // writes down for itself. minimal and balanced: FileModified in logs, caches, spools and temporary
+  // directories (a log that was emptied is kept), logons of cron and of systemd's service sessions,
+  // sshd's own chroot. false switches them off.
   "profile_filters": true,
 
   // An event that says the same as one before it is counted instead of written: the first is
   // written at once, and when the time is over one more with RepeatCount in AdditionalFields.
-  // "off" writes each one.
-  "repeats": { "DnsQuery": "10m", "SensitiveFileRead": "10m" },
+  // verbose counts none; balanced and minimal count DnsQuery and SensitiveFileRead for 10 minutes, and
+  // "off" writes each one there too.
+  //   "repeats": { "DnsQuery": "10m", "ServiceStarted": "1h" }
+  "repeats": {},
 
   // read: the files whose opening for reading is a SensitiveFileRead. write: the controls in /proc
-  // and /sys whose opening for writing is a FileModified (other files are there without a list).
+  // and /sys whose opening for writing is a FileModified (other files are there without a list). sockets:
+  // the unix sockets a connection to which is a UnixSocketConnected: those of container engines and the like.
   // "default" is the built-in list, a pattern with ! in front an exception. The name of the
   // file has to be written out, or that of the directory it is in: "/srv/*/id.key", "/srv/keys/*".
   //   "read": ["default", "/etc/myapp/secret.key", "!/home/backup/*"]
-  "watch": { "read": ["default"], "write": ["default"] },
+  "watch": { "read": ["default"], "write": ["default"], "sockets": ["default"] },
 
   // What an event looks like, for "all" outputs or for "files", "syslog" and "stdout" each:
   //   "format"             "defender" (flat, columns named as in Defender) or "ecs" (Elastic)
   //   "events"             only these event types go to this output
-  //   "columns", "drop"    only these columns, or all but these
+  //   "columns", "drop"    only these columns, or all but these; "drop" takes AdditionalFields.Name as well
   //   "rename", "add"      { "DeviceName": "host" }, { "environment": "production" }
   //   "additional_fields"  "string" (JSON as text, what Sentinel's agent needs) or "object"
   // Sentinel's table and the queries of the kit need the defaults.
@@ -66,6 +87,8 @@
 
   // Any option of the command line, by its name without the dashes ("yelloweyed --help" has the
   // list). An option on the command line wins over the one here.
-  //   "options": { "syslog": "unixgram:/dev/log", "keep-hours": 48, "rate": 1000 }
+  // The event files together stay below max-mb (4096), and min-free-mb (256) of the disk stay free: the
+  // oldest go first.
+  //   "options": { "syslog": "unixgram:/dev/log", "keep-hours": 48, "max-mb": 10240, "rate": 1000 }
   "options": {},
 }

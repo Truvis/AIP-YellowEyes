@@ -19,7 +19,7 @@ the settings say. What the kernel cannot do is asked of "ye-kern --check --json"
 Everything is written below a new directory in /var/tmp and one in the home directory, both removed at
 the end. --mark is for the child that does the acts.
 """
-import argparse, collections, concurrent.futures as cf, ctypes, functools, glob, itertools, json, os, pwd, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, collections, concurrent.futures as cf, ctypes, functools, glob, itertools, json, mmap, os, pwd, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODULES = ["process", "file", "network", "kernel", "logon"]
@@ -54,8 +54,8 @@ LEVEL = {"minimal": 1, "balanced": 2, "verbose": 3}
 
 def enabled(table, conf):
     """The event types a configuration lets through, by the documentation."""
-    level = LEVEL[conf.get("profile", "balanced")]
-    on = {n for n, (_, p) in table.items() if {"m": 1, "b": 2, "v": 3}[p] <= level}
+    level = LEVEL[conf.get("profile", "verbose")]
+    on = {n for n, (_, p) in table.items() if {"m": 1, "b": 2, "v": 3, "n": 4}[p] <= level}      # none: only by name
     for n, v in conf.get("events", {}).items():
         (on.add if v else on.discard)(n)
     return {n for n in on if table[n][0] in modules_of(conf)}
@@ -94,19 +94,32 @@ def check_one(o, table, conf):
     want = enabled(table, conf)
     if got != want:
         return f"too much: {sorted(got - want)}, missing: {sorted(want - got)}"
+    profile = conf.get("profile", "verbose")
+    said = re.match(r"settings \w+, profile (\w+), detail (\w+)\n", r.stdout)
+    if not said or said.groups() != (profile, conf.get("detail", "full" if profile == "verbose" else "basic")):
+        return f"first line: {r.stdout.splitlines()[0]}"
+    calls = re.search(r"^  system calls written as they are: (.*)$", r.stdout, re.M)
+    names = set(calls[1].split(", ")) if calls else set()
+    want = "SystemCall" in want and conf.get("syscalls", ["default"]) or []
+    if bool(names) != bool(want) or "mlock2" in want and "mlock2" not in names or "!syslog" in want and "syslog" in names or "default" in want and "acct" not in names:
+        return f"system calls: {sorted(names)}"
+    w = re.search(r"^  watched files: (\d+) patterns for reading, (\d+) for writing, (\d+) for sockets", r.stdout, re.M)
+    if not w or any(bool(int(n)) != bool(conf.get("watch", {}).get(k, ["default"])) for n, k in zip(w.groups(), ("read", "write", "sockets"))):
+        return f"watched files: {w and w[0]}"
+    # One rule goes with every profile (the shipper's own records), the others with the two smaller ones.
     f = len(re.findall(r"^  filter \d+: \w+: profile: ", r.stdout, re.M))
-    if bool(f) != (conf.get("profile_filters", True) and conf.get("profile") != "verbose"):
+    if (f > 1, f > 0) != (conf.get("profile_filters", True) and profile != "verbose", conf.get("profile_filters", True)):
         return f"{f} filters of the profile"
     reps = "repeats counted" in r.stdout
     c = conf.get("repeats")
-    if reps != (any(v != "off" for v in c.values()) if c is not None else conf.get("profile") != "verbose"):
+    if reps != (any(v != "off" for v in c.values()) if c is not None else profile != "verbose"):
         return f"repeats counted: {reps}"
     return ""
 
 
 def check_all(o):
     table = event_table(o.readme)
-    if len(table) < 40:
+    if len(table) < 60:
         sys.exit(f"only {len(table)} event types found in {o.readme}")
     subsets = [None] + [list(c) for n in range(1, 6) for c in itertools.combinations(MODULES, n)]
     single = [{n: v} for n in table for v in (True, False)]
@@ -118,6 +131,9 @@ def check_all(o):
         return {k: v for k, v in (("profile", profile), ("modules", modules), ("events", events), ("profile_filters", pf), ("repeats", rep), ("output", output)) if v is not None}
     todo = [make(*c) for c in itertools.product([None, *LEVEL], subsets, groups, [None, False], repeats, outputs)]
     todo += [make(p, None, e, None, None, None) for p in LEVEL for e in single]
+    lists = [{}, *({"syscalls": x} for x in ([], ["default", "!syslog"], ["mlock2"], ["default", "mlock2"])), *({"watch": {k: v}} for k in ("read", "write", "sockets") for v in ([], ["default", "/srv/x"], ["/srv/x"]))]
+    todo += [{**make(p, m, e, None, None, None), **d, **x} for p in [None, *LEVEL] for m in (None, ["process"], ["file"], ["kernel"]) for e in (None, {"SystemCall": False}, {"SystemCall": True})
+             for d in ({}, {"detail": "full"}, {"detail": "basic"}) for x in lists]
     bad = 0
     with cf.ThreadPoolExecutor(o.jobs * 2) as ex:
         for conf, said in zip(todo, ex.map(lambda c: check_one(o, table, c), todo)):
@@ -143,6 +159,11 @@ def mistakes(o):
         ("filters", F(action="ignore")), ("filters", F(events="NoSuchEvent")), ("filters", F(when={"NoColumn": "a"})), ("filters", F(events="SensorDropped")),
         ("filters", F(when={"RemoteIP": "10.0.0.0/99"})), ("filters", {"filters": F()["filters"] * 2}), ("filters", F(wenn={"FileName": "a"})), ("filters", F(name="profile: x")),
         ("profile_filters", {"profile_filters": "no"}),
+        ("detail", {"detail": "some"}), ("detail", {"detail": True}),
+        ("syscalls", {"syscalls": ["nosuchcall"]}), ("syscalls", {"syscalls": "mlock2"}), ("syscalls", {"syscalls": [2]}),
+        ("filters", F(action="tag", tag="a,b")), ("filters", F(tag="x")), ("filters", F(action="tag", when={"LoginUid": ">x"})), ("filters", F(when={"LocalPort": ">="})), ("filters", F(action="tag", tag="a" * 200)),
+        ("watch", {"watch": {"sockets": ["a/b"]}}), ("watch", {"watch": {"sockets": "/run/x.sock"}}),
+        ("options", S("max-mb", -1)), ("options", S("max-mb", 1)), ("options", S("max-mb", "4GB")), ("options", S("min-free-mb", -1)), ("options", S("from-audit", True)),
         ("repeats", {"repeats": {"DnsQuery": "10"}}), ("repeats", {"repeats": {"DnsQuery": "25h"}}), ("repeats", {"repeats": {"DnsQuery": "-1m"}}), ("repeats", {"repeats": {"X": "1m"}}), ("repeats", {"repeats": {"DnsQuery": 10}}),
         ("watch", {"watch": {"read": ["relative/path"]}}), ("watch", {"watch": {"read": "/etc/shadow"}}), ("watch", {"watch": {"exec": []}}), ("watch", {"watch": {"read": ["/srv/*/*"]}}), ("watch", {"watch": {"write": ["/proc/sys/*"]}}),
         ("output", {"output": {"file": {}}}), ("output", {"output": {"files": {"format": "cef"}}}), ("output", {"output": {"files": {"events": ["X"]}}}), ("output", {"output": {"files": {"columns": ["X"]}}}),
@@ -168,6 +189,8 @@ def mistakes(o):
     # and one of each that has to pass: comments, trailing commas, both ends of every range
     good = ["{}", "", '{"PROFILE": "minimal"}', {"watch": {"read": ["/etc/*a", "*/key", "!/x/*"]}}, {"filters": [{"name": "all of them", "action": "drop", "events": "FileCreated"}]}, "// nothing\n{\n /* here */ }", '{"events": {"DnsQuery": false,},}', {"options": {"ring-mb": 1, "reserve-pct": 0, "seen": 0, "rate": 0, "burst": 0, "wake-bytes": 0, "cache-max": 0, "keep-hours": 0}},
             {"options": {"ring-mb": 1024, "reserve-pct": 90, "seen": 86400}}, {"options": {"ring-mb": "64", "stdout": "true"}}, {"options": {"out-dir": "", "stdout": True}}, {"options": {"syslog": "tcp:[::1]:514", "syslog-format": "rfc5424"}},
+            {"detail": "basic", "syscalls": ["default", "!syslog", "mlock2", "openat"], "watch": {"write": [], "sockets": ["*/x.sock"]}}, {"options": {"max-mb": 0, "min-free-mb": 0}}, {"options": {"max-mb": 16}},
+            {"filters": [{"name": "people", "action": "tag", "when": {"LoginUid": ">=1000", "AdditionalFields.ActorUid": ["0", "<100"]}}, {"name": "b", "action": "tag", "tag": "x.y-z@1", "events": ["FileCreated"], "when": {"FileName": "a"}}]},
             {"filters": [{"name": "x", "action": "keep", "events": ["FileCreated"], "when": {"RemoteIP": ["10.0.0.0/8", "::1"], "LocalPort": 80, "AdditionalFields.Truncated": True}}]}]
     for conf in good:
         r = run_check(o, conf)
@@ -181,17 +204,19 @@ def mistakes(o):
 # --- every pair, running --------------------------------------------------------------------------
 
 FACTORS = collections.OrderedDict(
-    profile=["minimal", "balanced", "verbose"],
+    profile=["verbose", "balanced", "minimal"],
+    detail=["", "full", "basic"],
     modules=["all", "process", "file", "network", "kernel", "logon", "process,file", "network,logon"],
     events=["", "on", "off"],                                   # nothing, all on, some off
     sinks=["files", "stdout", "unixgram", "udp", "tcp", "files,unixgram", "files,stdout,tcp"],
     shape=["", "object", "columns", "rename", "ecs", "ecs+", "split"],
     syslog_format=["bsd", "rfc5424"],
-    filters=["", "drop", "keep"],
+    filters=["", "drop", "keep", "tag"],
+    syscalls=["", "none", "more"],                              # the default list, no call, one more
     profile_filters=[True, False],
     repeats=["", "off"],
     redact=[True, False],
-    hash=[False, True],
+    hash=[True, False],
     snapshot=[True, False],
     verify_entry=[False, True],
     strict=[False, True],
@@ -203,6 +228,8 @@ FACTORS = collections.OrderedDict(
     reserve=[25, 0],
     cache_max=[131072, 0, 500],
     keep_hours=[0, 72],
+    max_mb=[4096, 0, 16],
+    min_free=[256, 0],
     log_level=["info", "debug", "error"],
     account=["root", "service"],
     given=["file", "command line"],                             # where the options stand
@@ -234,7 +261,8 @@ def pairwise(factors, seed=5):
     return rows
 
 
-SOME_OFF = {"FileCreated": False, "DnsQuery": False, "ProcessCreated": False, "ConnectionSuccess": False, "FileModeChanged": False, "LogonFailed": False, "RawSocketCreated": False}
+SOME_OFF = {"FileCreated": False, "DnsQuery": False, "ProcessCreated": False, "ConnectionSuccess": False, "FileModeChanged": False, "LogonFailed": False, "RawSocketCreated": False,
+            "DirectoryCreated": False, "FileAccessDenied": False, "SystemCall": False, "ProcessSignaled": False}
 SPLIT_EVENTS = ["ProcessCreated", "FileCreated", "ConnectionSuccess", "MemfdCreated", "LogonFailed"]
 COLUMNS = ["FileName", "ProcessCommandLine", "FolderPath", "InitiatingProcessCommandLine", "Protocol", "RemoteIP", "RemotePort", "RemoteUrl", "LocalPort", "AccountName", "AdditionalFields", "SHA256"]       # what the acts are known by
 
@@ -299,7 +327,10 @@ ACTS = collections.OrderedDict(
     chmod=("FileModeChanged", ["-renamed"]), chown=("FileOwnerChanged", ["-renamed"]), delete=("FileDeleted", ["-renamed"]), secret=("SensitiveFileRead", ["matrix.key"]),
     listen=("ListeningConnectionCreated", []), connect=("ConnectionSuccess", []), accept=("InboundConnectionAccepted", []), refused=("ConnectionFailed", []),
     dns=("DnsQuery", ["-dns.example"]), udp=("ConnectionSuccess.Udp", []), memfd=("MemfdCreated", ["-memfd"]), trace=("ProcessTraced", []), creds=("CredentialsChanged", []),
-    raw=("RawSocketCreated", []), chroot=("RootDirectoryChanged", []), ns=("NamespaceChanged", []), mount=("FileSystemMounted", ["-mnt"]), umount=("FileSystemUnmounted", ["-mnt"]), badlogon=("LogonFailed", ["203.0.113.9"]))
+    raw=("RawSocketCreated", []), chroot=("RootDirectoryChanged", []), ns=("NamespaceChanged", []), mount=("FileSystemMounted", ["-mnt"]), umount=("FileSystemUnmounted", ["-mnt"]),
+    mkdir=("DirectoryCreated", ["-dir"]), rmdir=("DirectoryDeleted", ["-dir"]), times=("FileTimesChanged", ["-old"]), attr=("FileAttributesChanged", ["-old"]), cut=("FileModified", ["-old", "Truncated"]),
+    read=("FileRead", ["-old"]), denied=("FileAccessDenied", ["-secret"]), refusal=("OperationDenied", ["sethostname"]), signal=("ProcessSignaled", ["SIGCONT"]), vmread=("ProcessMemoryRead", []), vmwrite=("ProcessMemoryWritten", []),
+    sock=("UnixSocketConnected", ["matrix.sock"]), call=("SystemCall", ["personality"]), more=("SystemCall", ["mlock2"]), host=("HostnameChanged", ["yemx-name"]), handle=("FileOpenedByHandle", ["-old"]), badlogon=("LogonFailed", ["203.0.113.9"]))
 PROGRAM = {"ConnectionSuccess": "ye_tcp_state", "ConnectionFailed": "ye_tcp_state", "ListeningConnectionCreated": "ye_tcp_state", "ConnectionSuccess.Udp": "ye_udp4", "DnsQuery": "ye_udp4", "LogonFailed": "ye_audit"}
 
 
@@ -346,6 +377,40 @@ def do_acts(mark, d):
         libc.mount(b"none", b"/", None, 0x44000, None)                              # MS_REC | MS_PRIVATE
         libc.mount(b"matrix", f"{p}-mnt".encode(), b"tmpfs", 0, None); libc.umount2(f"{p}-mnt".encode(), 0)
     child(mounts)
+    os.mkdir(f"{p}-dir"); os.rmdir(f"{p}-dir"); os.utime(f"{p}-old", (1e9, 1e9))
+    try:
+        os.setxattr(f"{p}-old", "user.matrix", b"1")
+    except OSError:                                                                 # a file system without them
+        print("skip attr")
+    os.truncate(f"{p}-old", 0); os.close(os.open(f"{p}-old", os.O_RDONLY))
+    os.close(os.open(f"{p}-secret", os.O_CREAT | os.O_WRONLY, 0o600)); os.chmod(d, 0o711)
+
+    def refused():
+        os.setgroups([]); os.setgid(65534); os.setuid(65534)
+        try:
+            os.open(f"{p}-secret", os.O_RDONLY)
+        except OSError:
+            pass
+        libc.sethostname(b"nobody", 6)
+    child(refused)
+    sleeper = subprocess.Popen(["/bin/sleep", "30"])
+    os.kill(sleeper.pid, signal.SIGCONT); sleeper.kill(); sleeper.wait()
+    b = ctypes.create_string_buffer(b"x", 8)                                        # from the parent and back: what is there is written again
+    class Vec(ctypes.Structure):
+        _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+    v = Vec(ctypes.addressof(b), 1)
+
+    def memory():
+        me = ctypes.create_string_buffer(8); w = Vec(ctypes.addressof(me), 1)
+        libc.process_vm_readv(os.getppid(), ctypes.byref(w), 1, ctypes.byref(v), 1, 0); libc.process_vm_writev(os.getppid(), ctypes.byref(w), 1, ctypes.byref(v), 1, 0)
+    child(memory)
+    s = socket.socket(socket.AF_UNIX); s.bind(f"{p}/matrix.sock"); s.listen(); c = socket.socket(socket.AF_UNIX); c.connect(f"{p}/matrix.sock"); c.close(); s.close()
+    libc.personality(0xffffffff)                                                    # asks and changes nothing
+    m = mmap.mmap(-1, 4096); libc.syscall(284 if os.uname().machine == "aarch64" else 325, ctypes.c_void_p(ctypes.addressof(ctypes.c_char.from_buffer(m))), ctypes.c_size_t(4096), 0)
+    child(lambda: (libc.unshare(0x4000000), libc.sethostname(b"yemx-name", 9)))      # CLONE_NEWUTS
+    fh = ctypes.create_string_buffer(struct.pack("Ii", 128, 0), 136); at = os.open(d, os.O_RDONLY); mid = ctypes.c_int()
+    if libc.name_to_handle_at(at, f"{mark}-old".encode(), fh, ctypes.byref(mid), 0) or libc.open_by_handle_at(at, fh, os.O_RDONLY) < 0:
+        print("skip handle")
     try:                                                                            # what sshd says about a wrong password
         n = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 9)
         t = b'op=PAM:authentication grantors=? acct="' + mark.encode() + b'" exe="/usr/sbin/sshd" hostname=203.0.113.9 addr=203.0.113.9 terminal=ssh res=failed\0'
@@ -376,21 +441,27 @@ def live_one(o, table, facts, n, row):
     old = f"{d}/out/events-2020010100.json"; open(old, "w").write("{}\n"); os.chown(old, uid, 0); os.utime(old, (1577836800, 1577836800))
     sinks = row["sinks"].split(",")
     out, looks = shapes(row["shape"], sinks)
-    conf = {"profile": row["profile"], "profile_filters": row["profile_filters"], "output": out, "watch": {"read": ["default", "*/matrix.key"]}}
+    conf = {"profile": row["profile"], "profile_filters": row["profile_filters"], "output": out, "watch": {"read": ["default", "*/matrix.key"], "sockets": ["default", "*/matrix.sock"]}}
+    if row["detail"]:
+        conf["detail"] = row["detail"]
+    if row["syscalls"]:
+        conf["syscalls"] = [] if row["syscalls"] == "none" else ["default", "mlock2"]
     if row["modules"] != "all":
         conf["modules"] = row["modules"].split(",")
     if row["events"]:
         conf["events"] = {k: True for k in table} if row["events"] == "on" else dict(SOME_OFF)
     if row["repeats"]:
         conf["repeats"] = {"SensitiveFileRead": "off", "DnsQuery": "off"}
-    if row["filters"]:
+    if row["filters"] == "tag":
+        conf["filters"] = [{"name": n, "action": "tag", "tag": t, "when": {"InitiatingProcessCommandLine": f"*{mark}*"}} for n, t in (("one", "matrix.1"), ("two", "matrix-2"))]
+    elif row["filters"]:
         conf["filters"] = [{"name": "matrix", "action": "drop", "events": "ProcessCreated", "when": {"ProcessCommandLine": f"*{mark}-dropped*"}}]
         if row["filters"] == "keep":
             conf["filters"].insert(0, {"name": "but", "action": "keep", "events": ["ProcessCreated", "FileModified"], "when": {"InitiatingProcessCommandLine": f"*{mark}*"}})
     rec = next((Receiver(s, d) for s in sinks if s in ("unixgram", "udp", "tcp")), None)
     opt = {"out-dir": f"{d}/out" if "files" in sinks else "", "stdout": "stdout" in sinks, "heartbeat": "5s", "redact": row["redact"], "hash": row["hash"], "no-snapshot": not row["snapshot"], "verify-entry": row["verify_entry"],
            "strict": row["strict"], "fallback": row["fallback"], "rate": row["rate"], "seen": row["seen"], "ring-mb": row["ring_mb"], "wake-bytes": row["wake"], "reserve-pct": row["reserve"], "cache-max": row["cache_max"],
-           "keep-hours": row["keep_hours"], "log-level": row["log_level"]}
+           "keep-hours": row["keep_hours"], "max-mb": row["max_mb"], "min-free-mb": row["min_free"], "log-level": row["log_level"]}
     if rec:
         opt["syslog"] = rec.target
         if rec.kind != "unixgram":
@@ -435,7 +506,10 @@ def live_one(o, table, facts, n, row):
         if p.poll() is not None or time.time() >= end:
             bad(f"did not start (exit {p.poll()}): {said()[-400:]}")
             return n, row, wrong, ""
-        subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--mark", mark, "--dir", w], timeout=120)
+        did = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--mark", mark, "--dir", w], timeout=120, stdout=subprocess.PIPE, text=True)
+        skipped = set(re.findall(r"^skip (\w+)$", did.stdout, re.M))
+        if did.returncode:
+            bad("the acts failed: exit", did.returncode)
         time.sleep(o.settle)
         p.send_signal(signal.SIGTERM)
         if p.wait(30) != 0:
@@ -484,6 +558,8 @@ def live_one(o, table, facts, n, row):
                 q = PROGRAM.get(kind)
                 if q and not facts["programs"].get(q, {}).get("ok"):
                     want = want and kind == "LogonFailed" and facts["auditing"]
+            if act in skipped or (kind == "SystemCall" and act not in {"": ("call",), "none": (), "more": ("call", "more")}[row["syscalls"]]):
+                want = False
             if act == "quiet" and row["profile"] != "verbose" and row["profile_filters"] and row["filters"] != "keep":
                 want = False                # the profile's own filter: temporary directories
             if bool(got) != want:
@@ -494,6 +570,10 @@ def live_one(o, table, facts, n, row):
                     bad(s, "the password is", "there" if row["redact"] else "not there")
                 if bool(re.search(r'"(SHA256|sha256)": "[0-9a-f]{64}"', t)) != row["hash"]:
                     bad(s, "hash:", row["hash"], t[:300])
+                if bool(re.search(r'"Capabilities\\*":', t)) != ((row["detail"] or ("full" if row["profile"] == "verbose" else "basic")) == "full"):
+                    bad(s, "detail:", row["detail"], row["profile"], t[:300])
+                if any(len(re.findall("matrix.1,matrix-2", x)) != (row["filters"] == "tag") for x in map(json.dumps, got)):
+                    bad(s, "tags:", row["filters"], t[:300])
             elif want and act == "secret":
                 once = row["profile"] != "verbose" and not row["repeats"]
                 # three reads: each written, or the first and then one event for the other two

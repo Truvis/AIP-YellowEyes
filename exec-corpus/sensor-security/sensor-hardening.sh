@@ -263,21 +263,23 @@ sleep 4; kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
 row "$([[ ! -s $T/victim ]] && grep -q '"SensorHeartbeat"' "$T/s5.out" && echo PASS || echo FAIL)" "a symlink planted as the events file is not followed" \
   "target file size $(stat -c %s "$T/victim") bytes; the other output kept working ($(grep -c . "$T/s5.out") events on stdout)"
 
-# A full disk: a tmpfs of 256 KiB, of which a ballast file takes 160,000 bytes. The sensor
+# A full disk: a tmpfs of 8 MiB, of which a ballast file takes all but 700 KiB. The sensor
 # writes its events there. 1,500 file creations give more events than fit. Then the ballast is
-# removed and 50 more files are created.
-mkdir -m 0700 "$T/full" "$T/w5"
-if mount -t tmpfs -o size=256k,mode=0700 yefull "$T/full" 2>/dev/null; then
+# removed and 50 more files are created. Twice: once until the kernel says that the disk is full, and once
+# as the sensor is installed, where it stops by itself while a twentieth of the disk is still free.
+for floor in 0 256; do
+if mkdir -p -m 0700 "$T/full" && rm -rf "$T/w5" && mkdir -m 0700 "$T/w5" && mount -t tmpfs -o size=8m,mode=0700 yefull "$T/full" 2>/dev/null; then
   MNT=$T/full
-  head -c 160000 /dev/zero > "$T/full/ballast"
-  "$SENSOR_BIN" --out-dir "$T/full/ev" --heartbeat 1h --rate 0 2>"$T/s5b.err" & SPID=$!
+  head -c $((7492 * 1024)) /dev/zero > "$T/full/ballast"
+  "$SENSOR_BIN" --out-dir "$T/full/ev" --heartbeat 1h --rate 0 --min-free-mb $floor 2>"$T/s5b.err" & SPID=$!
   started "$T/full/ev" || xc_die "the sensor did not start on the small filesystem"
-  sleep 6
+  sleep 1
   for i in $(seq 1 1500); do : > "$T/w5/a$i"; done      # more than the space left can hold
   sleep 3
-  full_seen=$(grep -c 'no space left' "$T/s5b.err")
+  full_seen=$(grep -c 'no space left\|free on the file system' "$T/s5b.err")
+  left=$(($(stat -f -c '%a * %S / 1024' "$T/full")))    # KiB free at the worst moment
   rm -f "$T/full/ballast"                               # space comes back
-  sleep 1
+  sleep 6                                               # it looks every five seconds
   for i in $(seq 1 50); do : > "$T/w5/b$i"; done
   sleep 3
   kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
@@ -308,12 +310,14 @@ print(max(ids), len(ids), lost, torn, after)
 PY
   read -r maxid have lost torn after < "$T/full.txt"
   # the final heartbeat is itself the highest ReportId, so nothing after it can be missing
-  row "$([[ $lost -gt 0 && $((have + lost)) -eq $maxid && $after -eq 50 ]] && echo PASS || echo FAIL)" "full disk: every lost event is counted, and writing resumes" \
-    "$have events in the file + $lost counted lost = $((have + lost)); highest ReportId $maxid; torn lines $torn; all 50 events after space returned are there: $([[ $after -eq 50 ]] && echo yes || echo "no ($after)"); stderr said 'no space left' $full_seen time(s)"
+  row "$([[ $lost -gt 0 && $((have + lost)) -eq $maxid && $after -eq 50 && $full_seen -gt 0 && ( $floor -eq 0 || $left -ge 200 ) ]] && echo PASS || echo FAIL)" \
+    "$([[ $floor -eq 0 ]] && echo 'full disk' || echo 'nearly full disk, which is not filled any further'): every lost event is counted, and writing resumes" \
+    "$left KiB were left free; $have events in the file + $lost counted lost = $((have + lost)); highest ReportId $maxid; torn lines $torn; all 50 events after space returned are there: $([[ $after -eq 50 ]] && echo yes || echo "no ($after)"); stderr said why $full_seen time(s)"
   umount -l "$T/full"; MNT=""
 else
   row INFO "full disk" "skipped: cannot mount a small tmpfs here"
 fi
+done
 
 # ---- 6 unit --------------------------------------------------------------------------------
 # The sensor runs under strace, with a syslog target, so that the system calls of that output

@@ -5,7 +5,7 @@
 #: setting  S3_ENDPOINT?              for a store that is not Amazon's: https://minio.example.com:9000
 #: setting  S3_KMS_KEY_ID?            encrypt with this KMS key instead of the bucket's default
 #: setting  S3_BATCH_SECONDS=300      an object is written when it holds this many seconds
-#: setting  S3_BATCH_BYTES=10000000   or this many bytes, before compression
+#: setting  S3_BATCH_BYTES=10000000   or this many bytes, as Vector counts them: about twice what the events have before compression
 #: secret   AWS_ACCESS_KEY_ID?        leave both out on AWS: the role of the instance is used
 #: secret   AWS_SECRET_ACCESS_KEY?
 #: file     TLS_CA_FILE?              certificate authority, for a store with a certificate of your own
@@ -30,7 +30,11 @@ sinks:
     ssekms_key_id: "@S3_KMS_KEY_ID@"
     encoding: {codec: text}
     framing: {method: newline_delimited}
-    batch: {timeout_secs: @S3_BATCH_SECONDS@, max_bytes: @S3_BATCH_BYTES@}
+    # Vector keeps an object in memory until it is written, 3.5 KB for each event, and that for every host
+    # and hour there are events of. For the files of this host run.sh sees to it that this does not get too
+    # much. Where it does not, with --receive or in a Vector of your own, objects are smaller.
+    batch: {timeout_secs: @S3_BATCH_SECONDS@, max_bytes: @S3_BATCH_BYTES@@EVENTS_HELD:-@}
+    batch: {timeout_secs: @S3_BATCH_SECONDS@, max_bytes: @S3_BATCH_BYTES@@EVENTS_HELD:+, max_events: 500@}
     # Whatever S3 objects to is about the bucket or the keys, never about an event: try again until it is put right.
     retry_strategy: {type: all}
     acknowledgements: {enabled: true}

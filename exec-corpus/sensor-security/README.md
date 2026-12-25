@@ -20,12 +20,12 @@ sudo ./sensor-security/run.sh            # PHANTOM_ITER=200000 XC_TEST_USER=nobo
 sudo ./sensor-security/sensor-hardening.sh     # XC_TEST_USER=yelloweye picks the unprivileged account
 ```
 
-Seventeen checks against the running reference sensor (`../../sensor`): neither process keeps a
+Nineteen checks against the running reference sensor (`../../sensor`): neither process keeps a
 capability after start, as root or as an account with only CAP_BPF and CAP_PERFMON; either
 capability alone fails; root cannot update or write-map its maps (`maptamper write`); records taken
 from its ring buffer by another process are reported one for one (`maptamper steal`); killing
 either process leaves nothing attached; a symlink planted as the events file is not followed; a
-full disk is counted exactly and writing resumes; every syscall it makes, syslog output included,
+full disk is counted exactly and writing resumes, and so is one that is only nearly full; every syscall it makes, syslog output included,
 is inside the unit's filter; a process of the sensor's own account cannot read the memory of
 either program, where command lines are before their secrets are removed; and a crash of either
 leaves no core file. Results: `../results/v7/sensor-hardening.md`. Needs libbpf-dev; strace

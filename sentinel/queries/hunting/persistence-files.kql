@@ -1,0 +1,38 @@
+// New or changed files that make programs start later: cron, systemd, shell profiles, SSH keys, the
+// preload list, PAM, sudo, udev, kernel modules, init scripts. One row per file and writing program.
+// ATT&CK: T1053.003, T1543.002, T1546.004, T1098.004, T1574.006, T1556.003, T1548.003, T1546.017,
+//   T1547.006, T1037.004
+// Source: https://www.elastic.co/security-labs/primer-on-persistence-mechanisms
+// Needs: the balanced profile (minimal has no FileModified and FileRenamed: an edited file is not seen).
+// Misses: what a package brings along (the installers below are left out); a rename through a symbolic
+//   link, because a rename is named as the program passed it; a file written under a second name
+//   (AdditionalFields.LinkCount is above 1 on that event); io_uring.
+// Expect: configuration management (Ansible, Puppet), cloud-init, administrators with an editor, crontab -e;
+//   yum and dnf up to version 4, which install from inside Python and so cannot be left out by path.
+let lookback = 1d;
+// Programs that install software, by their whole path: the name alone is anybody's to take.
+let installers = dynamic(["/usr/bin/dpkg", "/usr/bin/rpm", "/usr/bin/dnf5", "/usr/bin/microdnf", "/usr/bin/rpm-ostree", "/usr/bin/pacman", "/sbin/apk",
+    "/usr/bin/dockerd", "/usr/bin/containerd", "/usr/lib/snapd/snapd"]);
+LinuxDeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| where InitiatingProcessFolderPath !in (installers)
+// No pattern is tied to the beginning of the path: a disk of the host mounted into a container has
+// the same files under another directory.
+| extend Place = case(
+    FolderPath matches regex @"/etc/(crontab|anacrontab|cron\.[a-z]+(/.*)?)$|/var/spool/(cron|at|anacron)/", "cron",
+    FolderPath matches regex @"/systemd/(system|user)(\.control|\.attached)?/.+\.(service|timer|socket|path|mount|automount|conf)$|/systemd/(system|user)-generators/", "systemd",
+    FolderPath matches regex @"/etc/(profile|profile\.d/.+|bash\.bashrc|bashrc|zsh/.+|zshrc|zshenv|environment|update-motd\.d/.+)$|/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin)$|/autostart/[^/]+\.desktop$", "shell and session start",
+    FolderPath matches regex @"/authorized_keys2?$|/etc/ssh/(sshd_config(\.d/.+)?|sshrc)$|/\.ssh/rc$", "SSH access",
+    FolderPath matches regex @"/etc/ld\.so\.(preload|conf(\.d/.+)?)$", "dynamic linker",
+    FolderPath matches regex @"/etc/pam\.(d/.+|conf)$|/security/pam_[^/]+\.so$", "PAM",
+    FolderPath matches regex @"/etc/sudoers(\.d/.+)?$", "sudo",
+    FolderPath matches regex @"/udev/rules\.d/", "udev",
+    FolderPath matches regex @"/etc/modules$|/(modules-load|modprobe)\.d/|/lib/modules/.+\.ko(\.[a-z0-9]+)?$", "kernel modules",
+    FolderPath matches regex @"/etc/(rc\.local|inittab)$|/etc/(rc\.d|init\.d|rc[0-6S]\.d|init)/", "init scripts",
+    "")
+| where Place != ""
+| extend SymlinkTarget = tostring(parse_json(AdditionalFields).SymlinkTarget)
+| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Events = make_set(ActionType), SymlinkTarget = max(SymlinkTarget), LoginUid = max(LoginUid)
+          by DeviceName, Place, FolderPath, ContainerId, InitiatingProcessFolderPath, InitiatingProcessAccountName, InitiatingProcessCommandLine, InitiatingProcessParentFileName
+| order by LastSeen desc, DeviceName asc, FolderPath asc

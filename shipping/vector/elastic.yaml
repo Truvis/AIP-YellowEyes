@@ -20,6 +20,10 @@ sinks:
     type: elasticsearch
     inputs: [fields]
     endpoints: ["@ELASTIC_URL@"]
+    # Vector would ask for the version of the cluster and for its health, which takes the privilege
+    # "monitor". An account that may only write into the stream is the better one.
+    api_version: v8
+    healthcheck: {enabled: false}
     mode: data_stream
     data_stream: {type: logs, dataset: "@ELASTIC_DATASET@", namespace: "@ELASTIC_NAMESPACE@", auto_routing: false, sync_fields: true}
     # No document id of our own: a data stream refuses an id it has already, and Vector takes that for an

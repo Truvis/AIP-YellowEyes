@@ -1,6 +1,7 @@
 // What each sensor says it lost, and why. Count is events, so Lost is exact, except for audit.
 //   ring_full    the kernel programs found no room in the ring buffer
-//   rate_limit   the per-process file-event limit held events back
+//   rate_limit   the limit per process (--rate) held events back: files, connections, DNS, and the
+//                rarer system calls. Programs started and ended are never limited
 //   output       a sink could not write (full disk, syslog target down)
 //   decode       a record did not parse
 //   recursion    a program was skipped because it was already running on that CPU
@@ -11,6 +12,8 @@
 LinuxSensorEvents_CL
 | where TimeGenerated > ago(1d)
 | where ActionType == "SensorDropped"
+// A row that arrived twice counts once (a collector that is not sure sends again).
+| summarize arg_min(TimeGenerated, *) by SensorBootId, ReportId
 | extend d = parse_json(AdditionalFields)
 | extend Reason = tostring(d.Reason)
 | where Reason in ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner", "audit", "logon_table_full")

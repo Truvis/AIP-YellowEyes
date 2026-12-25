@@ -32,8 +32,11 @@ void drop_privileges(void);
  * kernel said that messages were lost. */
 extern int audit_from_program;      /* ye_audit is attached: what user space sends comes from it, not from here */
 extern unsigned long long audit_program_since; /* since when: milliseconds of the wall clock, as in the messages */
+extern unsigned long long audit_held;     /* messages of the kernel beyond what is passed on in a second */
 int audit_open(char *why, size_t n);
 unsigned audit_read(int fd);
+int from_kernel(unsigned type);
+int too_many(unsigned type);
 
 /* procrung.c. proc_possible() says without side effects whether this process could use the proc
  * connector here (1), or gives the reason (0). proc_run() does not return before the sensor is

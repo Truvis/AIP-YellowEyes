@@ -11,8 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,19 +46,28 @@ type Sink interface {
 // relative to that descriptor with O_NOFOLLOW, so a symlink planted in the directory or a
 // later swap of the path cannot redirect the output.
 type fileSink struct {
-	dirPath string        // the directory as it was given, for messages
-	dir     *os.File      // the directory, opened once
-	hour    string        // YYYYMMDDHH of the file being written
-	hourNum int64         // hours since the epoch of the file being written
-	f       *os.File      // the file being written; nil before the first event and after a failed rotate
-	buf     []byte        // whole lines that have not been written yet
-	pending int64         // events in buf
-	keep    time.Duration // --keep-hours; 0: files are never removed
-	lastGC  time.Time     // when old files were last looked for
-	lost    int64         // events that did not reach a file
-	resync  bool          // the file ends in half a line: start the next write on a new line
-	err     error         // the last error
-	shape   *shape        // what the events look like in it; nil: as they are
+	dirPath string                     // the directory as it was given, for messages
+	dir     *os.File                   // the directory, opened once
+	hour    string                     // YYYYMMDDHH of the file being written
+	hourNum int64                      // hours since the epoch of the file being written
+	f       *os.File                   // the file being written; nil before the first event and after a failed rotate
+	buf     []byte                     // whole lines that have not been written yet
+	pending int64                      // events in buf
+	keep    time.Duration              // --keep-hours; 0: files are never removed because of their age
+	lastGC  time.Time                  // when old files were last looked for
+	lost    int64                      // events that did not reach a file
+	resync  bool                       // the file ends in half a line: start the next write on a new line
+	max     int64                      // --max-mb in bytes: what all files together may take; 0: no limit
+	minFree int64                      // --min-free-mb in bytes: what has to stay free on the file system; 0: nothing
+	space   func() (free, floor int64) // room, replaceable in tests
+	size    int64                      // what the files take, as of the last look and with what was written since
+	slack   int64                      // how much more than that was free at the last look
+	looked  time.Time                  // when that was, and the free space looked at
+	since   int64                      // bytes written since
+	full    error                      // why nothing is written at the moment; nil: it is
+	early   int64                      // files removed before their time to make room (FilesRemovedEarly in the heartbeat)
+	err     error                      // the last error
+	shape   *shape                     // what the events look like in it; nil: as they are
 }
 
 // Lines are collected up to this size before a write. The loop also flushes every time it
@@ -102,13 +114,17 @@ func newFileSink(path string, keep time.Duration) (*fileSink, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileSink{dirPath: path, dir: d, keep: keep}, nil
+	s := &fileSink{dirPath: path, dir: d, keep: keep}
+	s.space = s.room
+	s.slack = math.MaxInt64
+	return s, nil
 }
 
 // rotate switches to the file of another hour. What is buffered goes to the old file first.
 // The new file is opened by name relative to the directory descriptor and appended to if it
 // exists, so a restart within the hour continues the same file. It is accepted only if it is
-// a regular file that belongs to this user.
+// a regular file that belongs to this user. If it ends in half a line, because the sensor before
+// this one was stopped in the middle of one, the next event starts on a line of its own.
 func (s *fileSink) rotate(hour string) error {
 	if s.f != nil {
 		s.flushBuf() // what belongs to the old hour goes to the old file
@@ -118,7 +134,7 @@ func (s *fileSink) rotate(hour string) error {
 	// O_NONBLOCK only matters if something that is not a regular file sits at the name (a FIFO
 	// would otherwise block the sensor for good); it is cleared again once the file is checked.
 	fd, err := syscall.Openat(int(s.dir.Fd()), "events-"+hour+".json",
-		syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o640)
+		syscall.O_RDWR|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0o640)
 	if err != nil {
 		return err
 	}
@@ -131,19 +147,25 @@ func (s *fileSink) rotate(hour string) error {
 	s.f = os.NewFile(uintptr(fd), "events-"+hour+".json")
 	s.hour = hour
 	lg.Debugf("output: writing events to %s/events-%s.json", s.dirPath, hour)
-	s.resync = false
+	last := []byte{'\n'}
+	if st.Size > 0 {
+		s.f.ReadAt(last, st.Size-1)
+	}
+	s.resync = last[0] != '\n'
 	return nil
 }
 
 // Write renders the event as one line of JSON in UTF-8 and adds it to the buffer. The file is
-// chosen by the hour of the event's own time.
+// chosen by the hour of the event's own time. An event of an hour that is over goes into the file of
+// this one: a reader may have finished with the old file. Only when the clock itself was set back does
+// the sensor go back to an earlier file.
 func (s *fileSink) Write(e *Event, t time.Time) error {
 	if s.shape != nil && !s.shape.wants(e.f[e.rid-1].s) {
 		return nil
 	}
 	// One file per UTC hour. The hour is compared as a number; the name is only formatted
 	// when it changes.
-	if h := t.Unix() / 3600; h != s.hourNum || s.f == nil {
+	if h := t.Unix() / 3600; s.f == nil || h > s.hourNum || (h < s.hourNum && time.Now().Unix()/3600 < s.hourNum) {
 		s.hourNum = h
 		if err := s.rotate(t.UTC().Format("2006010215")); err != nil {
 			s.lost++
@@ -167,12 +189,19 @@ func (s *fileSink) flushBuf() error {
 	if len(s.buf) == 0 || s.f == nil {
 		return nil
 	}
+	if s.makeRoom(int64(len(s.buf))); s.full != nil {
+		s.lost += s.pending
+		s.buf, s.pending, s.err = s.buf[:0], 0, s.full
+		return s.full
+	}
 	b, lead := s.buf, 0
 	if s.resync {
 		b = append([]byte{'\n'}, s.buf...)
 		lead = 1
 	}
 	n, err := s.f.Write(b)
+	s.size += int64(n)
+	s.since += int64(n)
 	if err == nil {
 		s.buf, s.pending, s.resync = s.buf[:0], 0, false
 		return nil
@@ -203,35 +232,123 @@ func (s *fileSink) Lost() int64    { return s.lost }
 func (s *fileSink) Name() string   { return "files in " + s.dirPath }
 func (s *fileSink) LastErr() error { return s.err }
 
-// gc removes the sensor's own files once they are older than --keep-hours. Microsoft's
-// guidance for AMA is to keep processed files at least two days.
-// Only names of exactly the sensor's pattern with ten digits are touched, never the file being
-// written, and unlinkat removes a name, so a symlink planted under such a name loses the
-// link, not its target.
-func (s *fileSink) gc(now time.Time) {
+// files lists the sensor's own files, oldest first. Only names of exactly its pattern with ten digits count.
+func (s *fileSink) files() []string {
 	names, err := s.dir.Readdirnames(-1)
 	s.dir.Seek(0, io.SeekStart)
 	if err != nil {
-		return
+		return nil
 	}
-	cut := now.UTC().Add(-s.keep).Format("2006010215")
+	own := names[:0]
 	for _, n := range names {
-		if len(n) != len("events-2006010215.json") || !strings.HasPrefix(n, "events-") || !strings.HasSuffix(n, ".json") {
-			continue
+		if len(n) == len("events-2006010215.json") && strings.HasPrefix(n, "events-") && strings.HasSuffix(n, ".json") && strings.Trim(n[7:17], "0123456789") == "" {
+			own = append(own, n)
 		}
-		stamp := n[7:17]
-		if strings.Trim(stamp, "0123456789") != "" || stamp >= cut || stamp == s.hour {
-			continue
-		}
-		if syscall.Unlinkat(int(s.dir.Fd()), n) == nil {
+	}
+	sort.Strings(own)
+	return own
+}
+
+// gc removes the sensor's own files once they are older than --keep-hours. Microsoft's
+// guidance for AMA is to keep processed files at least two days.
+// The file being written is never touched, and unlinkat removes a name, so a symlink planted under
+// such a name loses the link, not its target.
+func (s *fileSink) gc(now time.Time) {
+	cut := now.UTC().Add(-s.keep).Format("2006010215")
+	for _, n := range s.files() {
+		if n[7:17] < cut && n[7:17] != s.hour && syscall.Unlinkat(int(s.dir.Fd()), n) == nil {
 			lg.Debugf("output: removed %s (older than --keep-hours)", n)
+			s.looked = time.Time{} // count again
 		}
 	}
 }
 
+// evidenceAge is how old a file has to be before it goes to make room for others.
+const evidenceAge = 24 * time.Hour
+
+// How often the files are measured: after so many bytes or so much time, and earlier where the space left
+// would not last that long.
+const (
+	lookEvery = 16 << 20
+	lookAfter = 30 * time.Second
+)
+
+// makeRoom sees to it that the files stay within --max-mb and leave --min-free-mb of the disk to others.
+// The oldest files go first, whether somebody has read them or not: a sensor that fills the disk of
+// a server has done more harm than an attacker needs to. When all of them are gone and there is still no
+// room, nothing is written until there is; those events are counted as lost. For the free space only files
+// older than a day go: anybody who may write to that disk can fill it, and what they did just before is not
+// to disappear by that. n: bytes about to be written.
+func (s *fileSink) makeRoom(n int64) {
+	if s.max == 0 && s.minFree == 0 {
+		return
+	}
+	now := time.Now()
+	wait := lookAfter
+	if s.full != nil {
+		wait = 5 * time.Second
+	}
+	over := s.max > 0 && s.size+n > s.max
+	soon := s.full == nil && s.since+n > s.slack/2
+	if age := now.Sub(s.looked); age >= 0 && age < wait && s.since < lookEvery && !soon && (!over || s.full != nil) {
+		return
+	}
+	s.looked, s.since, s.size = now, 0, 0
+	own := s.files()
+	sizes := make([]int64, len(own))
+	for i, name := range own {
+		if st, err := os.Lstat(filepath.Join(s.dirPath, name)); err == nil {
+			sizes[i] = st.Sys().(*syscall.Stat_t).Blocks * 512
+			s.size += sizes[i]
+		}
+	}
+	was := s.full
+	for i := 0; ; i++ {
+		s.full = nil
+		byAge := false
+		free, floor := s.space()
+		if s.slack = math.MaxInt64; free >= 0 {
+			s.slack = free - floor
+		}
+		if s.max > 0 && s.size+n > s.max {
+			s.full = fmt.Errorf("the files in %s have reached --max-mb", s.dirPath)
+		} else if s.slack < n {
+			byAge = true
+			s.full = fmt.Errorf("only %d MB are free on the file system of %s, and --min-free-mb leaves %d MB to others", free>>20, s.dirPath, floor>>20)
+		}
+		for i < len(own) && own[i][7:17] == s.hour {
+			i++
+		}
+		if s.full == nil || i >= len(own) || byAge && own[i][7:17] > now.UTC().Add(-evidenceAge).Format("2006010215") {
+			break
+		}
+		if syscall.Unlinkat(int(s.dir.Fd()), own[i]) == nil {
+			s.size -= sizes[i]
+			s.early++
+			lg.Warnf("output: %v: removed %s", s.full, own[i])
+		}
+	}
+	if s.full != nil && was == nil {
+		lg.Warnf("output: %v, and there is no file left that may go: events are lost until there is room", s.full)
+	} else if s.full == nil && was != nil {
+		lg.Infof("output: there is room again in %s", s.dirPath)
+	}
+}
+
+// room is what is free on the file system and what has to stay free: --min-free-mb, but not more than
+// a twentieth of a small one. -1 when it cannot be told.
+func (s *fileSink) room() (free, floor int64) {
+	var st syscall.Statfs_t
+	if s.minFree == 0 || syscall.Fstatfs(int(s.dir.Fd()), &st) != nil || st.Bsize <= 0 {
+		return -1, 0
+	}
+	unit := int64(st.Bsize)
+	return int64(st.Bavail) * unit, min(s.minFree, int64(st.Blocks)*unit/20)
+}
+
 // State describes the sink for the state dump (SIGUSR1).
 func (s *fileSink) State() string {
-	return fmt.Sprintf("writing events-%s.json, %d event(s) not yet on disk", s.hour, s.pending)
+	return fmt.Sprintf("writing events-%s.json, %d event(s) not yet on disk, %d MB in all files, %d file(s) removed early", s.hour, s.pending, s.size>>20, s.early)
 }
 
 func (s *fileSink) Close() error {
@@ -643,21 +760,31 @@ func (s *syslogSink) Close() error {
 // hasher computes the SHA256 column for process images. It runs with the daemon's (no)
 // privileges, so it can only hash files that are world readable. It opens by path and then
 // checks that device and inode are the ones the kernel executed; a file swapped after exec
-// is skipped rather than hashed wrong. Results are cached by device, inode, size and mtime.
+// is skipped rather than hashed wrong. Results are cached by device, inode, size and the times of the last
+// change.
 type hasher struct {
 	on      bool               // --hash
 	max     int64              // largest file that is hashed: 64 MiB
 	cache   map[hashKey]string // results, see hashKey
+	slow    map[hashKey]int64  // files that took too long, and in which second: they are tried again after a minute
+	spent   time.Duration      // how long hashing has taken in the current second, and
+	most    time.Duration      // how long it may
 	budget  int64              // bytes that may still be hashed in the current second
 	window  int64              // the second the budget belongs to
 	now     func() int64       // seconds; replaceable in tests
-	Skipped int64              // files not hashed because the budget of the second was used up (HashSkipped in the heartbeat)
+	limit   time.Duration      // the longest one file may take
+	Skipped int64              // files not hashed because the budget of the second or the time for one file was used up (HashSkipped in the heartbeat)
 }
 
-// Hashing happens on the event path, so it is bounded: at most hashPerSec bytes per second.
-// An exec storm of large, never-seen binaries gets events without SHA256 instead of a
-// stalled sensor.
-const hashPerSec = 256 << 20
+// Hashing happens on the event path, so it is bounded: at most hashPerSec bytes per second, hashTime for one
+// file and hashShare of every second for all of them, which a slow disk can make long. An exec storm of
+// large or many never-seen binaries gets events without SHA256 instead of a stalled sensor.
+const (
+	hashPerSec = 128 << 20
+	hashTime   = 150 * time.Millisecond
+	hashShare  = 250 * time.Millisecond
+	hashAgain  = 60 // seconds
+)
 
 // Filesystems whose reads can block for as long as a server likes: never read from them
 // on the event path. (NFS, CIFS, SMB2, FUSE, 9p, Ceph, AFS, Coda)
@@ -665,24 +792,25 @@ var remoteFS = map[uint32]bool{0x6969: true, 0xff534d42: true, 0xfe534d42: true,
 	0x00c36400: true, 0x5346414f: true, 0x73757245: true}
 
 // hashKey identifies the content of a file well enough for a cache: the same inode with the
-// same size and modification time is taken to hold the same bytes.
+// same size and times is taken to hold the same bytes. The modification time can be set to anything by
+// whoever owns the file; the change time cannot.
 type hashKey struct {
-	dev   uint32
-	ino   uint64
-	size  int64
-	mtime int64
+	dev          uint32
+	ino          uint64
+	size         int64
+	mtime, ctime int64
 }
 
 // newHasher returns a hasher. With on false every sum is empty and no file is opened.
 func newHasher(on bool) *hasher {
-	return &hasher{on: on, max: 64 << 20, cache: make(map[hashKey]string), now: func() int64 { return time.Now().Unix() }}
+	return &hasher{on: on, max: 64 << 20, limit: hashTime, most: hashShare, cache: map[hashKey]string{}, slow: map[hashKey]int64{}, now: func() int64 { return time.Now().Unix() }}
 }
 
 // sum returns the SHA-256 of an executed file in hex, or "" when it is not computed. That is
 // the case when hashing is off; when the file is deleted, lies on a network or FUSE file
 // system, cannot be opened by this user, is not the inode the kernel executed, is larger than
-// max or has another size than at the exec; and when the budget of this second is used up,
-// which is the only case counted in Skipped.
+// max or has another size than at the exec; and when the budget of this second or the time for
+// one file is used up, the two cases that are counted in Skipped.
 // O_NONBLOCK keeps the open of something that is not a regular file from waiting; the check
 // that follows turns such a thing down anyway.
 func (h *hasher) sum(path string, ino inoInfo) string {
@@ -702,24 +830,40 @@ func (h *hasher) sum(path string, ino inoInfo) string {
 		st.Size > h.max || uint64(st.Size) != ino.Size {
 		return ""
 	}
-	k := hashKey{ino.Dev, ino.Ino, st.Size, st.Mtim.Nano()}
+	k := hashKey{ino.Dev, ino.Ino, st.Size, st.Mtim.Nano(), st.Ctim.Nano()}
 	if v, ok := h.cache[k]; ok {
 		return v
 	}
-	if now := h.now(); now != h.window {
-		h.window, h.budget = now, hashPerSec
+	begin, second := time.Now(), h.now()
+	if second != h.window {
+		h.window, h.budget, h.spent = second, hashPerSec, 0
 	}
-	if h.budget < st.Size {
+	if t, ok := h.slow[k]; ok && second-t < hashAgain && second >= t {
+		return ""
+	}
+	if h.budget < st.Size || h.spent >= h.most {
 		h.Skipped++
 		return ""
 	}
 	h.budget -= st.Size
-	d := sha256.New()
-	if _, err := io.Copy(d, io.LimitReader(f, h.max+1)); err != nil {
-		return ""
+	defer func() { h.spent += time.Since(begin) }()
+	if len(h.cache)+len(h.slow) > 8192 { // bounded: drop everything rather than track ages
+		h.cache, h.slow = map[hashKey]string{}, map[hashKey]int64{}
 	}
-	if len(h.cache) > 8192 { // bounded: drop everything rather than track ages
-		h.cache = make(map[hashKey]string)
+	d, end := sha256.New(), begin.Add(h.limit)
+	for {
+		_, err := io.CopyN(d, f, 1<<20)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return ""
+		}
+		if time.Now().After(end) {
+			h.Skipped++
+			h.slow[k] = second // the next one would not be faster
+			return ""
+		}
 	}
 	v := hex.EncodeToString(d.Sum(nil))
 	h.cache[k] = v

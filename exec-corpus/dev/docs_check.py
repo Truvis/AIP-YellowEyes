@@ -98,7 +98,7 @@ def main():
             if tool == "get.sh":        # what it hands on to setup.sh
                 i = argv.index("--ship"); argv = [argv[i + 1]] + argv[i + 2:]
             argv = [x for x in argv if x not in ("--check", "--print", "...")]
-            if not argv or argv[0] in ("--list", "--show", "--status", "--remove", "--uninstall") or re.search(r"\bNAME\b|DEST", argv[0]):
+            if not argv or argv[0] in ("--list", "--show", "--status", "--update", "--remove", "--uninstall") or re.search(r"\bNAME\b|DEST", argv[0]):
                 continue
             dest = argv[0]
             if not os.path.exists(f"{KIT}/shipping/vector/{dest}.yaml"):

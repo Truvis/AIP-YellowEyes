@@ -17,6 +17,7 @@ type shape struct {
 	only    map[string]bool   // the event types this output gets; nil: all. The sensor's reports on itself always go
 	names   map[string]string // the name a column is written under; "" leaves it out. A column not in it keeps its name
 	keep    map[string]bool   // the columns that are written; nil: all
+	less    map[string]bool   // the members of AdditionalFields that are left out
 	add     []field           // constant columns at the end
 	objects bool              // AdditionalFields as a JSON object instead of a string
 	ecs     bool              // Elastic Common Schema: nested objects, see ecs.go
@@ -112,10 +113,20 @@ func (c *shapeConf) build() (*shape, error) {
 			sh.keep[k] = true
 		}
 	}
-	if err := check("drop", c.Drop...); err != nil {
-		return nil, err
-	}
 	for _, k := range c.Drop {
+		if m, ok := strings.CutPrefix(k, "AdditionalFields."); ok {
+			if !knownMember[m] && !lateMember[m] {
+				return nil, fmt.Errorf("drop: unknown member %q of AdditionalFields (upper and lower case count)", m)
+			}
+			if sh.less == nil {
+				sh.less = map[string]bool{}
+			}
+			sh.less[m] = true
+			continue
+		}
+		if err := check("drop", k); err != nil {
+			return nil, err
+		}
 		for _, m := range mustHave {
 			if k == m {
 				return nil, fmt.Errorf("drop: %s has to stay: an event without it is of no use (rename it if the name is in the way)", k)
@@ -210,9 +221,15 @@ func sortNested(f []field) {
 	})
 }
 
+// The members that are added behind the filters: they can be left out, not filtered by.
+var lateMember = map[string]bool{"Tags": true, "RepeatCount": true, "RepeatFirstSeen": true, "RepeatOfReportId": true}
+
+// maxName is how long a name in the configuration, or a tag, can be.
+const maxName = 128
+
 // plainName reports whether a name can stand in a JSON object without escapes.
 func plainName(s string) bool {
-	if s == "" || len(s) > 128 {
+	if s == "" || len(s) > maxName {
 		return false
 	}
 	return strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.@-") == ""
@@ -243,9 +260,18 @@ func renderAs(dst []byte, e *Event, ascii bool, sh *shape) []byte {
 		dst = appendValue(dst, f, ascii)
 	}
 	for i := range e.f {
-		if k := sh.name(e.f[i].k); k != "" {
-			put(k, &e.f[i])
+		k := sh.name(e.f[i].k)
+		if k == "" {
+			continue
 		}
+		if sh.less != nil && e.f[i].k == "AdditionalFields" {
+			f := e.f[i]
+			if f.s = without(f.s, sh.less); f.s != "" {
+				put(k, &f)
+			}
+			continue
+		}
+		put(k, &e.f[i])
 	}
 	for i := range sh.add {
 		put(sh.add[i].k, &sh.add[i])

@@ -51,24 +51,28 @@ NEEDS = {
                     "BpfProgramLoaded", "InboundConnectionAccepted", "SensorDropped", "FileModified", "FileOwnerChanged", "FileCapabilitiesChanged",
                     "SensitiveFileRead", "ListeningConnectionCreated.Udp", "ProcessMemoryWritten", "KernelModuleUnloaded", "KexecLoaded",
                     "FileSystemMounted", "FileSystemUnmounted", "NamespaceChanged", "RootDirectoryChanged", "RawSocketCreated", "IoUringCreated",
-                    "SystemTimeChanged", "HostnameChanged"},
+                    "SystemTimeChanged", "HostnameChanged", "FileAttributesChanged", "FileTimesChanged", "DirectoryCreated", "DirectoryDeleted", "FileAccessDenied", "RawDeviceOpened",
+                    "UnixSocketConnected", "ProcessMemoryRead", "ProcessSignaled", "TerminalInputInjected", "FileOpenedByHandle", "SystemCall", "OperationDenied"},
     "ye_tcp_state": {"ConnectionSuccess", "ConnectionFailed", "ListeningConnectionCreated"},
     "ye_kmod": {"KernelModuleLoaded"},
     "ye_create": {"FileCreated"},
     "ye_create_n": {"FileCreated"},
     "ye_udp4": {"ConnectionSuccess.Udp", "DnsQuery"},
     "audit": {"LogonFailed", "LogonSessionEnded", "PasswordChangeAttempt", "UserAccountCreated", "UserAccountDeleted", "UserAccountModified",
-              "UserAccountAddedToLocalGroup", "UserAccountRemovedFromLocalGroup", "SecurityGroupCreated", "SecurityGroupDeleted"},
+              "UserAccountAddedToLocalGroup", "UserAccountRemovedFromLocalGroup", "SecurityGroupCreated", "SecurityGroupDeleted",
+              "ServiceStarted", "ServiceStopped", "SecurityPolicyDenied", "SecurityPolicyChanged", "AuditConfigChanged", "FirewallRulesChanged", "PromiscuousModeChanged"},
 }
+# FileRead is not in these tables: no profile has it on, so it is switched off and never missing.
 # MODULE_OF: the module (--modules) each event type belongs to. The process module is not in
 # it: its events are never "missing", because a sensor without them does not start.
 MODULE_OF = {"FileCreated": "file", "FileDeleted": "file", "FileRenamed": "file", "FileModeChanged": "file",
              "ConnectionSuccess": "network", "ConnectionFailed": "network", "ListeningConnectionCreated": "network", "InboundConnectionAccepted": "network",
              "MemfdCreated": "kernel", "ProcessTraced": "kernel", "CredentialsChanged": "kernel", "BpfProgramLoaded": "kernel", "KernelModuleLoaded": "kernel",
              "ConnectionSuccess.Udp": "network", "ListeningConnectionCreated.Udp": "network", "DnsQuery": "network", "LogonSuccess": "logon", "LoginUidSet": "logon"}
-MODULE_OF.update({a: "file" for a in ("FileModified", "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead")})
+MODULE_OF.update({a: "file" for a in ("FileModified", "FileOwnerChanged", "FileCapabilitiesChanged", "SensitiveFileRead", "FileAttributesChanged", "FileTimesChanged", "DirectoryCreated", "DirectoryDeleted", "FileAccessDenied", "RawDeviceOpened")})
 MODULE_OF.update({a: "kernel" for a in ("ProcessMemoryWritten", "KernelModuleUnloaded", "KexecLoaded", "FileSystemMounted", "FileSystemUnmounted",
-                                        "NamespaceChanged", "RootDirectoryChanged", "RawSocketCreated", "IoUringCreated", "SystemTimeChanged", "HostnameChanged")})
+                                        "NamespaceChanged", "RootDirectoryChanged", "RawSocketCreated", "IoUringCreated", "SystemTimeChanged", "HostnameChanged",
+                                        "UnixSocketConnected", "ProcessMemoryRead", "ProcessSignaled", "TerminalInputInjected", "FileOpenedByHandle", "SystemCall", "OperationDenied")})
 MODULE_OF.update({a: "logon" for a in NEEDS["audit"]})
 # What the fallback without BPF programs (Kern.rung "proc") can see. Everything else is off.
 PROC_RUNG = {"ProcessCreated", "ProcessExited", "CredentialsChanged", "LogonSuccess", "LoginUidSet"} | NEEDS["audit"]
@@ -488,11 +492,11 @@ def main():
           f"{len(acting) - len(no_actor) - len(late)} of {len(acting)} carry InitiatingProcessFileName"
           + (f"; {len(late)} of the fallback say that the process was gone before it could be looked up" if late else "")
           + (f"; first without: {no_actor[0].get('ActionType')} pid {actor(no_actor[0])}" if no_actor else ""))
-    # A path has to be absolute, unless the sensor says itself that it could not complete it:
-    # PathTruncated (longer than a record holds) or PathUnresolved (a relative path and nothing to
-    # start it from).
-    rel = [e for e in events if any(isinstance(e.get(k), str) and e[k] not in ("", "unknown") and not e[k].startswith("/") for k in ("FolderPath", "InitiatingProcessFolderPath"))
-           and not e["_af"].get("PathTruncated") and not e["_af"].get("PathUnresolved")]
+    # A path has to be absolute, unless the sensor says itself that it could not complete it: it begins
+    # with "..." (longer than a record holds, so the beginning is missing), or PathUnresolved (a
+    # relative path and nothing to start it from).
+    rel = [e for e in events if any(isinstance(e.get(k), str) and e[k] not in ("", "unknown") and not e[k].startswith(("/", ".../")) for k in ("FolderPath", "InitiatingProcessFolderPath"))
+           and not e["_af"].get("PathUnresolved")]
     check("FolderPath is always absolute", not rel, f"{len(rel)} relative" + (f", e.g. {rel[0].get('FolderPath')!r}" if rel else ""))
     # The secrets: not in the files, not in the sensor's own log (at any level), not in syslog.
     for sec in a.secret:

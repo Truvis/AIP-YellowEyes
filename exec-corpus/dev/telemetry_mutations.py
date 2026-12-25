@@ -5,7 +5,9 @@ Takes the files of a passing telemetry run without extra options (expect.jsonl, 
 in one specific way per case, and checks that score_telemetry.py reports it. A test that has
 only ever passed proves nothing; each case here is a way a real sensor could be wrong.
 """
+import concurrent.futures
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -228,6 +230,39 @@ def m_link_as_plain(lines, expect, d):  # a hard link reported without what it l
     lines[i] = json.dumps(e).encode()
 
 
+# _change_af: in the first event the predicate accepts, change what is in AdditionalFields.
+def _change_af(lines, pred, change):
+    i = idx(lines, pred)
+    e = json.loads(lines[i]); af = json.loads(e["AdditionalFields"]); change(af); e["AdditionalFields"] = json.dumps(af)
+    lines[i] = json.dumps(e).encode()
+
+
+# _acts: an event of this type by the program that does the acts.
+def _acts(kind, word=""):
+    return lambda e: e["ActionType"] == kind and e.get("InitiatingProcessFileName") == "ye-acts" and word in e.get("AdditionalFields", "")
+
+
+def m_no_refusals(lines, expect, d):   # the kernel refused something, and nothing says so
+    lines[:] = [x for x in lines if b'"ActionType":"OperationDenied"' not in x and b'"ActionType":"FileAccessDenied"' not in x]
+
+
+def m_refusal_other_error(lines, expect, d):   # EPERM reported as EACCES
+    _change_af(lines, _acts("OperationDenied", '"EPERM"'), lambda af: af.update(Error="EACCES"))
+
+
+def m_signal_other_target(lines, expect, d):   # a signal reported as sent to another process
+    _change_af(lines, _acts("ProcessSignaled"), lambda af: af.update(TargetPid=1))
+
+
+def m_syscall_shifted(lines, expect, d):   # the arguments of a listed system call, one place off
+    _change_af(lines, _acts("SystemCall", '"Arg0":"0xffffffff"'), lambda af: af.update(Arg0=af.get("Arg1", "0x0")))
+
+
+def m_directory_as_file(lines, expect, d):   # mkdir reported as a new file
+    i = idx(lines, _acts("DirectoryCreated"))
+    lines[i] = lines[i].replace(b'"DirectoryCreated"', b'"FileCreated"')
+
+
 # Label, damage, and whether the scorer has to fail on it. The last case is the control in the
 # other direction: an event that closes a known gap is not a failure, and has to be counted as
 # GAP CLOSED.
@@ -259,6 +294,11 @@ CASES = [
     ("a modified file reported as a new one", m_modified_as_created, True),
     ("a login id a process gave itself, reported as a logon", m_forged_logon, True),
     ("a mount without its source", m_mount_without_source, True),
+    ("nothing about what the kernel refused", m_no_refusals, True),
+    ("a refusal with another error", m_refusal_other_error, True),
+    ("a signal to another process", m_signal_other_target, True),
+    ("the arguments of a system call one place off", m_syscall_shifted, True),
+    ("a new directory reported as a file", m_directory_as_file, True),
     ("control: an event that closes a known gap is not a failure", m_gap_closed, False),
 ]
 
@@ -272,8 +312,9 @@ def main():
     ok = rc == 0
     print(("PASS" if ok else "FAIL") + "  baseline: the untouched run passes")
     bad = 0 if ok else 1
-    for label, fn, must_fail in CASES:
-        rc, res = run(src, fn, validator)
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        results = list(pool.map(lambda c: run(src, c[1], validator), CASES))
+    for (label, _, must_fail), (rc, res) in zip(CASES, results):
         failed = rc != 0
         good = failed == must_fail and (must_fail or res["tally"].get("GAP CLOSED", 0) >= 1)
         fails = res["tally"].get("FAIL", 0) + sum(1 for c in res["checks"] if c[1] == "FAIL")

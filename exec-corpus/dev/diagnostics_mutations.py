@@ -174,7 +174,7 @@ def main():
         if rc:
             print("FAIL  baseline: the diagnostics test does not pass on the unmodified code: " + "; ".join(failed) + "\n" + text[-400:])
             return 1
-        print("PASS  baseline: the unmodified code passes")
+        print("PASS  baseline: the unmodified code passes", flush=True)
         bad = 0
         # One bug at a time: plant it, rebuild the program it is in, run the test, put the source back
         # and rebuild. A bug that does not build is a failure of this tool, not a bug that was caught.
@@ -202,8 +202,12 @@ def main():
             if rc2:
                 print(f"FAIL  cannot restore the build after '{what}'\n{text2[-300:]}")
                 return 1
+            if rc and not failed:  # it refused to start, for example because of another sensor: that says nothing about the bug
+                print(f"FAIL  {what}: the diagnostics test did not run: {(text.strip().splitlines() or ['no output'])[-1][:200]}", flush=True)
+                bad += 1
+                continue
             caught = rc != 0 and failed
-            print(("PASS" if caught else "FAIL") + f"  {what}: " + (f"caught by {len(failed)} row(s), first: {failed[0][:80]}" if caught else "SURVIVED"))
+            print(("PASS" if caught else "FAIL") + f"  {what}: " + (f"caught by {len(failed)} row(s), first: {failed[0][:80]}" if caught else "SURVIVED"), flush=True)
             bad += not caught
         print(f"\n{len(cases) - bad} of {len(cases)} planted bugs caught")
         return 1 if bad else 0

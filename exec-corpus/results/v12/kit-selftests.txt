@@ -1,0 +1,53 @@
+Self-tests of the kit and of the test tooling, v12 (kernel 6.18.44-fc-v5705, 2026-12-25).
+Commands are given from the top of the kit.
+
+== cd sensor/daemon && go vet . && go test -count=1 -v .
+go vet: no finding
+655 pass, 0 fail (147 test functions and the seed inputs of 13 fuzz targets)
+
+== cd sensor/daemon && go test -race -count=1 .
+ok  	yelloweye.local/sensor	22.863s
+
+== cd sensor/daemon && go test -run '^$' -fuzz '^NAME$' -fuzztime 40s (FuzzRecord, FuzzAuditRules: 120s)
+FuzzAuditRules: 508541 executions, no failure
+FuzzGlob: 528513 executions, no failure
+FuzzConfig: 577703 executions, no failure
+FuzzRecord: 141699 executions, no failure
+FuzzJSONString: 422630 executions, no failure
+FuzzSyslogFit: 467049 executions, no failure
+FuzzRedact: 573890 executions, no failure
+FuzzHello: 825133 executions, no failure
+FuzzKernelVersion: 805675 executions, no failure
+FuzzRelay: 559361 executions, no failure
+FuzzHeartbeatFinding: 503387 executions, no failure
+FuzzAudit: 35565 executions, no failure
+FuzzDNS: 524037 executions, no failure
+
+== sensor/bin/ye-kern --self-test
+self-test: 10758 of 10758 checks passed
+
+== exec-corpus/dev/bpf_floors.py and --self-test
+27 programs; every one calls only what the kernel it is promised on has
+self-test: 5 of 5 checks passed
+
+== exec-corpus/dev/syscall_tables.py
+308 rows in three tables, 0 differences
+
+== sentinel/tools/selftest_kit.py
+33 passed, 0 failed
+
+== sentinel/tools/redaction.py --test and fuzz_validate_events.py
+Python re (install google-re2 to test under RE2): 72 positive, 64 negative, 0 failure(s)
+test_breaking_a_typed_column_is_caught: ok
+
+== node sentinel/tools/kqlcheck/kqlrun_test.js
+165 passed, 0 failed
+
+== node sentinel/tools/kqlcheck/query_test.js
+36 passed, 0 failed
+
+== node sentinel/tools/kqlcheck/hunting_test.js
+171 passed, 0 failed
+
+== exec-corpus/dev/fuzz_score.py
+test_sensor: ok

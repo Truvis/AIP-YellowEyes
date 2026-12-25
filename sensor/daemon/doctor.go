@@ -401,14 +401,19 @@ func (k *kernCheck) gone(prog string) bool {
 	return false
 }
 
-// checkAuditing asks whether the kernel's auditing is switched on. It matters to a sensor without
-// ye_audit only: that one gets what PAM, sshd and useradd report from the kernel, which passes it on
-// while auditing is on and throws it away otherwise. Debian and Ubuntu start with it off.
+// checkAuditing asks whether the kernel's auditing is switched on. It matters most to a sensor without
+// ye_audit: that one gets what PAM, sshd and useradd report from the kernel, which passes it on
+// while auditing is on and throws it away otherwise. To any other it is about the three things the
+// kernel itself says only then. Debian and Ubuntu start with it off.
 func (d *doctor) checkAuditing() {
 	if d.kern == nil || !strings.Contains(normModules(d.o.modules), "logon") {
 		return
 	}
 	if p, ok := d.kern.Programs["ye_audit"]; ok && p.OK && !d.procOnly && d.kern.Result != "proc_only" {
+		if on, err := d.o.auditing(); err == nil && !on {
+			d.add("info", "auditing", "switched off on this host: changes of audit rules, of the firewall and of the mode of a network card are not reported (AuditConfigChanged, FirewallRulesChanged, PromiscuousModeChanged). Everything else is reported",
+				"'auditctl -e 1' switches it on until the next boot, the kernel parameter audit=1 for good. No audit rule is needed")
+		}
 		return
 	}
 	if d.kern.gone("audit") { // before Linux 3.16

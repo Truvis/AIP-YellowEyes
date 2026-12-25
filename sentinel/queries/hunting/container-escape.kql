@@ -1,0 +1,45 @@
+// Signs of a way out of a container: a process in one writes a switch of the kernel, enters other
+// namespaces, mounts a disk or opens it directly, mounts a control group hierarchy, loads a kernel module,
+// talks to the container engine, or opens a file by its number.
+// ATT&CK: T1611
+// Sources: https://github.com/redcanaryco/atomic-red-team/blob/master/atomics/T1611/T1611.md (nsenter into
+//   the host, mount of the host's disk), https://unit42.paloaltonetworks.com/cve-2022-0492-cgroups/ (release_agent),
+//   https://www.trendmicro.com/en_us/research/24/f/commando-cat-a-novel-cryptojacking-attack-.html (the
+//   socket of Docker), https://seclists.org/oss-sec/2014/q2/565 (open_by_handle_at)
+// Needs: the balanced profile.
+// Misses: a container that was given the host's directories from the start: it has to change nothing. An
+//   engine's socket under a name that is not on the list watch.sockets. On hosts where the sensor finds no container id, only processes in a user
+//   namespace of their own are looked at.
+// Expect: pods that are part of the system (network and storage plugins, node agents, Docker in Docker).
+//   Take them out by UnitName or by their program, for the one sign they show. Also a container runtime
+//   under another path than those below, or one that runs from a sealed copy of itself (/memfd:...).
+let lookback = 1d;
+// The programs that set containers up, by their whole path.
+let runtimes = dynamic(["/usr/bin/runc", "/usr/sbin/runc", "/usr/local/sbin/runc", "/usr/bin/crun", "/usr/bin/containerd-shim-runc-v2", "/usr/local/bin/containerd-shim-runc-v2",
+    "/usr/bin/dockerd", "/usr/bin/containerd", "/usr/bin/conmon", "/usr/libexec/crio/conmon", "/usr/bin/podman", "/usr/bin/buildkitd"]);
+let disks = dynamic(["ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "vfat", "exfat", "ntfs3", "iso9660"]);
+LinuxSensorEvents_CL
+| where TimeGenerated > ago(lookback)
+| where ActionType in ("FileModified", "NamespaceChanged", "FileSystemMounted", "KernelModuleLoaded", "UnixSocketConnected", "FileOpenedByHandle", "RawDeviceOpened")
+| extend d = parse_json(AdditionalFields)
+| where isnotempty(ContainerId) or tobool(d.UserNamespace) == true
+| where InitiatingProcessFolderPath !in (runtimes)
+| extend Source = tostring(d.MountSource), FileSystem = tostring(d.FileSystemType)
+| extend Sign = case(
+    // /proc/PID/mem is another process' memory and no way out by itself: process-injection.kql.
+    ActionType == "FileModified" and tobool(d.KernelControl) == true and not(FolderPath matches regex @"/[0-9]+/mem$"), strcat("wrote the kernel control ", FolderPath),
+    // "any": the program did not say what kind the namespace has to be.
+    ActionType == "NamespaceChanged" and tostring(d.Operation) == "setns" and tostring(d.Namespaces) has_any ("mnt", "pid", "any"), strcat("entered namespaces: ", tostring(d.Namespaces)),
+    // By the type of the file system too: mknod makes the device of the host's disk under any name.
+    ActionType == "FileSystemMounted" and (FileSystem in (disks) or Source matches regex @"^/dev/(sd|vd|xvd|hd|nvme|mmcblk|dm-|mapper/|md|disk/|nbd|root)"), strcat("mounted the disk ", Source, " at ", FolderPath),
+    ActionType == "FileSystemMounted" and FileSystem == "cgroup", strcat("mounted a control group hierarchy at ", FolderPath),
+    ActionType == "KernelModuleLoaded", strcat("loaded the kernel module ", tostring(d.ModuleName)),
+    ActionType == "UnixSocketConnected", strcat("connected to the container engine at ", FolderPath),
+    // The number of the file is guessed or read off, and the directories above it are not asked.
+    ActionType == "FileOpenedByHandle", strcat("opened by its number ", FolderPath),
+    ActionType == "RawDeviceOpened" and tostring(d.FileType) == "block_device", strcat("opened the disk ", tostring(d.Device), " as ", FolderPath),
+    "")
+| where Sign != ""
+| summarize Times = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Signs = make_set(Sign, 20), CommandLines = make_set(InitiatingProcessCommandLine, 10)
+          by DeviceName, ContainerId, UnitName, InitiatingProcessFolderPath, InitiatingProcessAccountName
+| order by array_length(Signs) desc, LastSeen desc

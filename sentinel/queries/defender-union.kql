@@ -1,14 +1,15 @@
 // One process view across MDE-managed hosts and sensor-only hosts.
 // Needs the Defender XDR connector streaming DeviceProcessEvents into this workspace.
 // Both sides are cut to the same columns and the same day, and Source says where a row came
-// from. The Linux side is the function LinuxDeviceProcessEvents, which has to be deployed.
+// from. The Linux side is the function LinuxDeviceProcessEvents, which has to be deployed. It also
+// has a row for every program that ended (ProcessExited), which is left out here.
 union
     (DeviceProcessEvents
      | where Timestamp > ago(1d)
      | project Timestamp, DeviceName, ActionType, FileName, FolderPath, ProcessCommandLine, AccountName,
                InitiatingProcessFileName, InitiatingProcessCommandLine, Source = "MDE"),
     (LinuxDeviceProcessEvents
-     | where Timestamp > ago(1d)
+     | where Timestamp > ago(1d) and ActionType == "ProcessCreated"
      | project Timestamp, DeviceName, ActionType, FileName, FolderPath, ProcessCommandLine, AccountName,
                InitiatingProcessFileName, InitiatingProcessCommandLine, Source = "LinuxSensor")
 | order by Timestamp desc

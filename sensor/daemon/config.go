@@ -38,12 +38,15 @@ const maxConfig = 1 << 20
 // fileConfig is the file as it is written. sensor/yelloweyed.json is a commented example with
 // every entry.
 type fileConfig struct {
-	Profile string          `json:"profile"`
-	Modules []string        `json:"modules"`
-	Events  map[string]bool `json:"events"`
-	Filters []struct {
+	Profile  string          `json:"profile"`
+	Detail   string          `json:"detail"`
+	Modules  []string        `json:"modules"`
+	Events   map[string]bool `json:"events"`
+	Syscalls []string        `json:"syscalls"`
+	Filters  []struct {
 		Name   string               `json:"name"`
 		Action string               `json:"action"`
+		Tag    string               `json:"tag"`
 		Events oneOrMany            `json:"events"`
 		When   map[string]oneOrMany `json:"when"`
 		Unless map[string]oneOrMany `json:"unless"`
@@ -51,8 +54,9 @@ type fileConfig struct {
 	ProfileFilters *bool             `json:"profile_filters"`
 	Repeats        map[string]string `json:"repeats"`
 	Watch          struct {
-		Read  []string `json:"read"`
-		Write []string `json:"write"`
+		Read    []string `json:"read"`
+		Write   []string `json:"write"`
+		Sockets []string `json:"sockets"`
 	} `json:"watch"`
 	Output  map[string]*shapeConf `json:"output"`
 	Options map[string]any        `json:"options"`
@@ -97,6 +101,8 @@ type settings struct {
 	filt    *filters
 	reps    map[string]time.Duration
 	watch   *watchList
+	calls   *syscallList
+	raw     bool // events with all their details
 	shapes  map[string]*shape
 	options map[string]string // command-line options the file sets
 }
@@ -105,8 +111,19 @@ type settings struct {
 var outputNames = []string{"all", "files", "syslog", "stdout"}
 
 // Options that make no sense in a file: they say what to do and not how, or they are for tests.
-var notInFile = map[string]bool{"config": true, "check-config": true, "doctor": true, "no-live": true, "json": true, "version": true, "selftest-redact": true,
+var notInFile = map[string]bool{"config": true, "check-config": true, "from-audit": true, "doctor": true, "no-live": true, "json": true, "version": true, "selftest-redact": true,
 	"frames": true, "record": true, "kern": true, "kern-args": true, "modules": true, "help": true, "h": true}
+
+// shipperRule leaves out what the shipper of this kit writes down for itself: how far it has got, in a file
+// of its own directory, about once a second. With every profile, or the reports about sending events
+// would be most of what is sent. The program is one that only root can put there, and the place has to be
+// right as well.
+func shipperRule() *rule {
+	return &rule{name: "profile: the shipper's own records",
+		actions: map[string]bool{"FileCreated": true, "FileModified": true, "FileDeleted": true, "FileRenamed": true, "FileModeChanged": true, "FileTimesChanged": true},
+		when: []cond{mustCond("FolderPath", "/var/lib/yelloweye-ship/*"), mustCond("InitiatingProcessFolderPath", "/usr/local/libexec/yelloweye-ship/*"),
+			mustCond("UnitName", "yelloweye-ship@*")}}
+}
 
 // profileRules are the filters that belong to a profile. They come after the rules of the file, so
 // a "keep" there wins, and "profile_filters": false switches them off.
@@ -116,7 +133,7 @@ var notInFile = map[string]bool{"config": true, "check-config": true, "doctor": 
 // their logs and caches.
 func profileRules(profile string) []*rule {
 	if profile == "verbose" {
-		return nil
+		return []*rule{shipperRule()}
 	}
 	mk := func(name, event, column string, values ...string) *rule {
 		return &rule{name: "profile: " + name, actions: map[string]bool{event: true}, when: []cond{mustCond(column, values...)}}
@@ -129,6 +146,7 @@ func profileRules(profile string) []*rule {
 	quiet.unless = []cond{
 		mustCond("AdditionalFields.KernelControl", "*"),
 		mustCond("AdditionalFields.LinkCount", "*"),
+		mustCond("FolderPath", "/var/log/yelloweye/*"),
 		mustCond("FolderPath",
 			"/etc/*", "/usr/*", "/boot/*", "/run/systemd/*.service", "/run/systemd/*.timer", "/run/systemd/*.socket", "/run/systemd/*.path", "/run/systemd/*.conf",
 			"/run/udev/rules.d/*", "/run/modprobe.d/*", "/run/sysctl.d/*", "/run/tmpfiles.d/*", "/run/polkit-1/rules.d/*",
@@ -136,8 +154,11 @@ func profileRules(profile string) []*rule {
 			"/var/lib/rancher/*/server/manifests/*", "/var/lib/dpkg/info/*", "/var/lib/cloud/scripts/*", "/var/lib/cloud/*/scripts/*",
 			"*/.ssh/*", "*/authorized_keys", "*/.bashrc", "*/.bash_profile", "*/.bash_login", "*/.bash_logout", "*/.profile", "*/.zshrc", "*/.zshenv", "*/.zprofile", "*/.zlogin"),
 	}
+	// A log that was emptied, or cut to a length. Programs only append to theirs.
+	cut := mk("FileModified of a log that was emptied", "FileModified", "FolderPath", "/var/log/*", "*.log")
+	cut.keep, cut.when = true, append(cut.when, mustCond("AdditionalFields.Truncated", "true"))
 	return []*rule{
-		quiet,
+		shipperRule(), cut, quiet,
 		mk("scheduled jobs and service sessions", "LogonSuccess", "LogonType", "Batch", "Service"),
 		mk("sshd's own chroot", "RootDirectoryChanged", "FolderPath", "/run/sshd", "/var/empty/sshd", "/usr/share/empty.sshd", "/var/lib/empty", "/run/sshd/*"),
 	}
@@ -360,11 +381,28 @@ func (c *fileConfig) build() (*settings, error) {
 	st := &settings{shapes: map[string]*shape{}, options: map[string]string{}, reps: map[string]time.Duration{}}
 	var err error
 	if c.Profile == "" {
-		c.Profile = "balanced"
+		c.Profile = defaultProfile
 	}
 	if st.sw, err = newSwitches(c.Profile, c.Events); err != nil {
 		return nil, fmt.Errorf("events: %w", err)
 	}
+	switch c.Detail {
+	case "":
+		st.raw = c.Profile == "verbose"
+	case "full":
+		st.raw = true
+	case "basic":
+	default:
+		return nil, fmt.Errorf("detail must be full or basic, not %q", c.Detail)
+	}
+	calls := c.Syscalls
+	if calls == nil {
+		calls = []string{"default"}
+	}
+	if st.calls, err = newSyscallList(calls); err != nil {
+		return nil, err
+	}
+	st.warn = append(st.warn, st.calls.warn...)
 	if c.Modules != nil {
 		for _, m := range c.Modules {
 			if err := checkModule(m); err != nil {
@@ -382,7 +420,7 @@ func (c *fileConfig) build() (*settings, error) {
 		} else {
 			names[n] = true
 		}
-		r, err := newRule(f.Name, f.Action, f.Events, f.When, f.Unless)
+		r, err := newRule(f.Name, f.Action, f.Tag, f.Events, f.When, f.Unless)
 		if err != nil {
 			return nil, fmt.Errorf("filters: number %d (%s): %w", i+1, f.Name, err)
 		}
@@ -416,14 +454,13 @@ func (c *fileConfig) build() (*settings, error) {
 		}
 		st.reps[k] = d
 	}
-	read, write := c.Watch.Read, c.Watch.Write
-	if read == nil {
-		read = []string{"default"}
+	lists := [3][]string{c.Watch.Read, c.Watch.Write, c.Watch.Sockets}
+	for i := range lists {
+		if lists[i] == nil {
+			lists[i] = []string{"default"}
+		}
 	}
-	if write == nil {
-		write = []string{"default"}
-	}
-	if st.watch, err = newWatchList(read, write); err != nil {
+	if st.watch, err = newWatchList(lists[0], lists[1], lists[2]); err != nil {
 		return nil, err
 	}
 	st.warn = append(st.warn, st.watch.warn...)
@@ -460,7 +497,7 @@ func (c *fileConfig) build() (*settings, error) {
 	return st, nil
 }
 
-func newRule(name, action string, events []string, when, unless map[string]oneOrMany) (*rule, error) {
+func newRule(name, action, tag string, events []string, when, unless map[string]oneOrMany) (*rule, error) {
 	r := &rule{name: name}
 	if name == "" {
 		return nil, fmt.Errorf("a filter needs a name: the heartbeat counts by it")
@@ -469,8 +506,18 @@ func newRule(name, action string, events []string, when, unless map[string]oneOr
 	case "drop":
 	case "keep":
 		r.keep = true
+	case "tag":
+		if r.tag = tag; tag == "" {
+			r.tag = name
+		}
+		if !plainName(r.tag) {
+			return nil, fmt.Errorf("a tag has letters, digits, _ . @ and -, unlike %q (without \"tag\" it is the name of the rule)", r.tag)
+		}
 	default:
-		return nil, fmt.Errorf("action has to be drop or keep, not %q", action)
+		return nil, fmt.Errorf("action has to be drop, keep or tag, not %q", action)
+	}
+	if tag != "" && action != "tag" {
+		return nil, fmt.Errorf("a tag goes with the action tag, not with %s", action)
 	}
 	if len(events) > 0 {
 		r.actions = map[string]bool{}
@@ -549,7 +596,11 @@ func (st *settings) describe(w io.Writer, modules string) {
 			on[a.module] = append(on[a.module], a.name)
 		}
 	}
-	fmt.Fprintf(w, "settings %s, profile %s\n", st.source, st.sw.profile)
+	detail := "basic"
+	if st.raw {
+		detail = "full"
+	}
+	fmt.Fprintf(w, "settings %s, profile %s, detail %s\n", st.source, st.sw.profile, detail)
 	for _, x := range st.warn {
 		fmt.Fprintf(w, "  warning: %s\n", x)
 	}
@@ -568,6 +619,8 @@ func (st *settings) describe(w io.Writer, modules string) {
 			verb := "drop"
 			if r.keep {
 				verb = "keep"
+			} else if r.tag != "" {
+				verb = "tag " + r.tag
 			}
 			fmt.Fprintf(w, "  filter %d: %s: %s\n", i+1, verb, r.name)
 		}
@@ -582,7 +635,11 @@ func (st *settings) describe(w io.Writer, modules string) {
 	if len(names) > 0 {
 		fmt.Fprintf(w, "  repeats counted: %s\n", strings.Join(names, ", "))
 	}
-	fmt.Fprintf(w, "  watched files: %d patterns for reading, %d for writing, %d names in the kernel table\n", len(st.watch.read), len(st.watch.write), len(st.watch.keys))
+	fmt.Fprintf(w, "  watched files: %d patterns for reading, %d for writing, %d for sockets, %d names in the kernel table\n",
+		len(st.watch.read), len(st.watch.write), len(st.watch.sock), len(st.watch.keys))
+	if want["kernel"] && st.sw.on["SystemCall"] && len(st.calls.names) > 0 {
+		fmt.Fprintf(w, "  system calls written as they are: %s\n", strings.Join(st.calls.names, ", "))
+	}
 	opts := make([]string, 0, len(st.options))
 	for k, v := range st.options {
 		opts = append(opts, "--"+k+"="+v)

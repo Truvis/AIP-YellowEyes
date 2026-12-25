@@ -8,13 +8,16 @@
 #   curl -fsSL https://raw.githubusercontent.com/Truvis/AIP-YellowEyes/main/get.sh | sudo bash -s -- --profile minimal
 #
 #   --check              look at this host and say what would be done; change nothing
-#   --profile NAME       minimal, balanced (the default) or verbose
+#   --profile NAME       minimal, balanced or verbose (the default: everything on, nothing filtered)
 #   --keep-hours N       delete the sensor's own event files after N hours (default 72; 0: never)
 #   --config FILE|URL    use this configuration instead of the default one
 #   --replace-config     although there is a configuration already (the old one is kept beside the new)
 #   --ship DESTINATION   also send the events on: s3, splunk, elastic, ... (shipping/setup.sh --list)
 #   --set NAME=VALUE     a setting of that destination, such as S3_BUCKET=my-logs; can be repeated
 #   --env-file FILE      a file with such settings, one NAME=VALUE in a line: the place for secrets
+#   --replace-auditd     put the sensor in the place of auditd: its configuration is made from the audit rules this
+#                        host has, and once it runs with that, auditd is stopped. With --check: what would become
+#                        of each rule. --uninstall brings auditd back (sensor/replace-auditd.sh)
 #   --as-root, --force   handed to sensor/install.sh, which explains them
 #   --uninstall          remove the sensor, and the shipper with its settings and secrets; the sensor's
 #                        configuration and the event files stay
@@ -28,10 +31,12 @@
 # sensor/install.sh --enable from there. That checks the kernel, installs the service, starts it
 # and says whether it runs. With --ship, shipping/setup.sh sets up the way to the destination.
 #
-# Running it again updates the binaries and the unit and leaves the configuration alone.
+# Running it again updates the binaries and the unit, and the shipper where there is one, and leaves
+# the configuration alone.
 #
-# Exit codes: 0 done; 1 not installed, or installed and not running, and why; 3 the sensor is
-# installed and runs, but with --ship the destination has not confirmed any events yet.
+# Exit codes: 0 done; 1 not installed, or installed and not running, and why (after --uninstall: not all
+# of it is removed). With the sensor installed and running: 3 the destination of --ship has not confirmed
+# any events yet; 4 the shipper is not set up, or not updated, and why; 5 auditd is still in its place, and why.
 #
 # A script that is piped into a root shell can do anything. To read it first, or to install a
 # version you chose: INSTALL.md, "Without piping into a shell".
@@ -49,9 +54,16 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 # fetch <url> <file>: with curl or with wget, whichever there is. Both take a proxy from
 # https_proxy, which sudo drops: "sudo https_proxy=... bash", or --source.
+# An https:// address must not lead to an http:// one: whoever is on the way there could answer. wget has
+# no option for that, so what it says about its way is looked at.
 fetch() {
-  if have curl; then curl -fsSL --retry 3 --connect-timeout 20 -o "$2" -- "$1"
-  elif have wget; then wget -q -t 3 -T 20 -O "$2" -- "$1"
+  local only=() way
+  if have curl; then
+    [[ $1 != https://* ]] || only=(--proto-redir "=https")
+    curl -fsSL --retry 3 --connect-timeout 20 ${only[@]+"${only[@]}"} -o "$2" -- "$1"
+  elif have wget; then
+    way=$(wget -S -t 3 -T 20 -O "$2" -- "$1" 2>&1) || { tail -n 3 <<<"$way" >&2; return 1; }
+    if [[ $1 == https://* ]] && grep -qiE '^ *Location: *http://' <<<"$way"; then say "$1 leads to an address without encryption" >&2; rm -f "$2"; return 1; fi
   else die "neither curl nor wget is installed; install one of them, or give the kit with --source"; fi
 }
 
@@ -126,16 +138,18 @@ check_binaries() {
 }
 
 uninstall() {
-  [[ -f $KIT/shipping/setup.sh ]] && { bash "$KIT/shipping/setup.sh" --uninstall || true; }
-  if [[ -f $KIT/sensor/install.sh ]]; then bash "$KIT/sensor/install.sh" --uninstall
+  local bad=""
+  [[ ! -f $KIT/shipping/setup.sh ]] || bash "$KIT/shipping/setup.sh" --uninstall || bad="the shipper"
+  if [[ -f $KIT/sensor/install.sh ]]; then bash "$KIT/sensor/install.sh" --uninstall || bad+="${bad:+ and }the sensor"
   else die "$KIT/sensor/install.sh is not there. Where the kit was unpacked by hand, run sensor/install.sh --uninstall from it"; fi
+  [[ -z $bad ]] || die "$bad could not be removed (above). $KIT stays for the next try"
   if [[ -f $KIT/.from-get.sh ]]; then rm -rf "${KIT:?}"; say "removed $KIT"; else say "left $KIT, which this script did not make"; fi
 }
 
 usage() { sed -n '2,/^# Everything is in functions/p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed '$d; s/^# \{0,1\}//' | grep . || echo "usage: https://github.com/$REPO/blob/main/INSTALL.md"; }
 
 main() {
-  local mode=install ship="" config="" install=() set_=() a
+  local mode=install ship="" config="" auditd="" install=() set_=() a
   REF=main; SOURCE=""; SHA256=""; work=""
   local keep=72 keep_given="" profile=""
   need() { [[ $# -ge 2 && -n $2 ]] || die "$1 needs a value"; }
@@ -148,6 +162,7 @@ main() {
       --keep-hours) need "$a" "$@"; keep=$1; keep_given=1; shift ;;
       --config) need "$a" "$@"; config=$1; shift ;;
       --replace-config|--as-root|--force) install+=("$a") ;;
+      --replace-auditd) auditd=1 ;;
       --ship) need "$a" "$@"; ship=$1; shift ;;
       --set) need "$a" "$@"; [[ $1 == [A-Z]*=* ]] || die "--set wants NAME=VALUE, not '$1'"; set_+=(--set "$1"); shift ;;
       --env-file) need "$a" "$@"; [[ -r $1 ]] || die "--env-file: cannot read $1"; set_+=(--env-file "$(readlink -f "$1")"); shift ;;
@@ -155,7 +170,7 @@ main() {
       --source) need "$a" "$@"; SOURCE=$1; shift ;;
       --sha256) need "$a" "$@"; SHA256=$1; shift; [[ $SHA256 =~ ^[0-9a-fA-F]{64}$ ]] || die "--sha256 wants 64 hexadecimal digits" ;;
       -h|--help) usage; exit 0 ;;
-      *) die "unknown option '$a' (--check, --profile, --keep-hours, --config, --replace-config, --ship, --set, --env-file, --as-root, --force, --uninstall, --ref, --source, --sha256)" ;;
+      *) die "unknown option '$a' (--check, --profile, --keep-hours, --config, --replace-config, --replace-auditd, --ship, --set, --env-file, --as-root, --force, --uninstall, --ref, --source, --sha256)" ;;
     esac
   done
   [[ -z $config || -z $profile$keep_given ]] || die "--config brings its own profile and options: leave out --profile and --keep-hours, or --config"
@@ -172,7 +187,8 @@ main() {
   [[ -d $(dirname "$KIT") ]] || install -d -o root -g root -m 0755 "$(dirname "$KIT")"
   work=$(mktemp -d "$KIT.new.XXXXXX") || die "cannot make a directory in $(dirname "$KIT")"
   # work is global: this runs when main is over
-  trap 'rm -rf "${work:?}"; rm -f "${work:?}.tar.gz" "${work:?}.conf" "${work:?}.ship"; [[ ! -e $KIT ]] || rm -rf "${work:?}.old"' EXIT
+  # The old kit goes back when this ends between the two that change its place below.
+  trap '[[ -e $KIT || ! -e ${work:?}.old ]] || mv "${work:?}.old" "$KIT"; rm -rf "${work:?}"; rm -f "${work:?}.tar.gz" "${work:?}.conf" "${work:?}.ship"; [[ ! -e $KIT ]] || rm -rf "${work:?}.old"' EXIT
   get_kit "$work"
   check_binaries "$work"
   chown -R root:root "$work"; chmod -R go-w "$work"; chmod 0755 "$work"
@@ -198,6 +214,7 @@ main() {
   fi
   if [[ $mode == check ]]; then
     bash "$work/sensor/install.sh" --dry-run --enable ${install[@]+"${install[@]}"}
+    [[ -z $auditd ]] || bash "$work/sensor/replace-auditd.sh" --show
     say "nothing was changed."
     exit 0
   fi
@@ -212,6 +229,10 @@ main() {
   rm -rf "${work:?}.old"
   [[ ! -e $KIT ]] || mv "$KIT" "$work.old"
   mv "$work" "$KIT"
+  # An archive of Vector that somebody has put into the old one, for a host without the internet, if it is
+  # the version this kit wants.
+  a=vector-$(sed -n 's/^VERSION=//p' "$KIT/shipping/setup.sh")-$(uname -m)-unknown-linux-musl.tar.gz
+  if [[ -f $work.old/shipping/$a && ! -e $KIT/shipping/$a ]]; then ln "$work.old/shipping/$a" "$KIT/shipping/$a" || true; fi
   a=0
   bash "$KIT/sensor/install.sh" --enable ${install[@]+"${install[@]}"} || a=$?
   if [[ $a -ne 0 ]]; then
@@ -219,15 +240,23 @@ main() {
     if ! cmp -s /usr/local/libexec/yelloweye/yelloweyed "$KIT/sensor/bin$([[ $(uname -m) == aarch64 ]] && echo /aarch64)/yelloweyed" || [[ ! -f /etc/systemd/system/yelloweyed.service ]]; then
       rm -rf "${KIT:?}"; [[ ! -e $work.old ]] || mv "$work.old" "$KIT"
     fi
-    exit "$a"
+    exit 1
+  fi
+  if [[ -n $auditd ]] && ! bash "$KIT/sensor/replace-auditd.sh"; then
+    auditd=bad; say "the sensor is installed and runs, but not in the place of auditd (above). Again: sudo bash $KIT/sensor/replace-auditd.sh" >&2
+  fi
+  if [[ -e /usr/local/libexec/yelloweye-ship/run.sh ]]; then
+    bash "$KIT/shipping/setup.sh" --update ${set_[@]+"${set_[@]}"} || { say "the sensor is installed and runs, but the shipper is not updated (above). Again: sudo bash $KIT/shipping/setup.sh --update" >&2; exit 4; }
   fi
   a=0
   [[ -z $ship ]] || bash "$KIT/shipping/setup.sh" "$ship" ${set_[@]+"${set_[@]}"} || a=$?
+  # The codes of this script are its own, whatever the other one ended with.
   case $a in
     0) ;;
     3) say "the sensor is installed and runs. The way to the destination is not proven yet (above)" >&2 ;;
-    *) say "the sensor is installed and runs, but the shipper is not set up (above). When that is put right: sudo bash $KIT/shipping/setup.sh $ship ..." >&2; a=3 ;;
+    *) say "the sensor is installed and runs, but the shipper is not set up (above). When that is put right: sudo bash $KIT/shipping/setup.sh $ship ..." >&2; a=4 ;;
   esac
+  [[ $auditd != bad || $a -ne 0 ]] || a=5
 
   say "done. Look at the events:   sudo sh -c 'tail -f /var/log/yelloweye/events-*.json'"
   say "what is logged, and how:    /etc/yelloweye/yelloweyed.json (then: systemctl restart yelloweyed)"

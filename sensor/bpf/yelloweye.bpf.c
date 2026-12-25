@@ -9,7 +9,8 @@
  *     the socket, the loaded program. Never from syscall-entry arguments.
  *   - Where no object exists after the call (unlink, rename, chmod by path) the string the
  *     process passed is reported as such (YE_F_UPATH), and userspace labels it.
- *   - Only operations that succeeded are reported: the hook is syscall exit, not entry.
+ *   - What is reported as done was done: the hook is syscall exit, not entry. A call that the
+ *     kernel refused (EPERM, EACCES) is reported as that, under a record kind of its own.
  *   - Identity (argv, image) is captured once, at exec.
  * Verifier notes: variable lengths are stored in the record and read back (ye_len) so every
  * code path continues with the same abstract state; without that the path walks multiply. */
@@ -75,6 +76,27 @@ char LICENSE[] SEC("license") = "GPL";
 #define YE_O_CREAT 0x40
 #define YE_O_EXCL 0x80
 #define YE_O_TMPFILE 0x400000
+#if defined(__TARGET_ARCH_arm64)
+#define YE_O_DIRECTORY 0x4000
+#else
+#define YE_O_DIRECTORY 0x10000
+#endif
+/* The two errors that mean "you may not", and the flag of renameat2 that swaps two files. */
+#define YE_EPERM 1
+#define YE_EACCES 13
+#define YE_RENAME_EXCHANGE 2
+/* The three requests of ioctl(2) that are looked at: two that set the flags of a file (chattr:
+ * immutable, append only), in the forms of 64-bit and 32-bit programs, and one that puts a character
+ * into the input of a terminal as if somebody had typed it. */
+#define YE_FS_IOC_SETFLAGS 0x40086602
+#define YE_FS_IOC32_SETFLAGS 0x40046602
+#define YE_FS_IOC_FSSETXATTR 0x401c5820
+#define YE_TIOCSTI 0x5412
+/* In struct timex, modes: a step of the clock and not one of the fine adjustments NTP makes all day. */
+#define YE_ADJ_SETOFFSET 0x0100
+/* A descriptor that stands for a process: from Linux 6.9 on it is a file on a file system of its own. */
+#define YE_PIDFS_MAGIC 0x50494446
+#define YE_NAME_PIDFD 0x5d64666469705bULL    /* "[pidfd]" */
 /* The directory descriptor that means "the current directory", and the unlinkat flag that turns
  * the call into an rmdir. */
 #define YE_AT_FDCWD (-100)
@@ -82,12 +104,17 @@ char LICENSE[] SEC("license") = "GPL";
 /* File type bits of an inode's mode: only regular files are reported when they are opened. */
 #define YE_S_IFMT 0170000
 #define YE_S_IFREG 0100000
+#define YE_S_IFBLK 0060000
+#define YE_S_IFCHR 0020000
 /* Socket families, the protocol number of TCP and the TCP states (include/net/tcp_states.h)
  * that the network program and the accept handler test. */
+#define YE_AF_UNSPEC 0
+#define YE_AF_UNIX 1
 #define YE_AF_INET 2
 #define YE_AF_INET6 10
 #define YE_AF_PACKET 17
 #define YE_SOCK_RAW 3
+#define YE_SOCK_PACKET 10            /* the old way to ask for a packet socket; the family is then ignored */
 #define YE_IPPROTO_TCP 6
 #define YE_IPPROTO_UDP 17
 #define YE_IPPROTO_UDPLITE 136
@@ -143,6 +170,7 @@ char LICENSE[] SEC("license") = "GPL";
  * ye_owner: who started an outgoing TCP connection. Remembered under the socket's address when
  *           the SYN is sent, used when the outcome arrives (ye_tcp_state). quiet: the process was
  *           over its rate limit then. That is counted already, and the outcome is not reported.
+ *           YE_LISTENS: no connection at all, but a listening socket that has no port yet.
  * ye_rl:    the rate limit state of one process. last: when tokens were last added (ns,
  *           CLOCK_MONOTONIC). tokens: how many file events it may still write. noticed: when it
  *           was last named in a notice.
@@ -158,6 +186,16 @@ char LICENSE[] SEC("license") = "GPL";
  * ye_mark:  what the first copies of the programs have done in this task (ye_done_by_first). bits:
  *           YE_T_*. ev: for the TCP program, which change of which socket. */
 struct ye_buf { __u8 d[YE_BUF]; };
+#define YE_LISTENS 2
+/* The last 16 bytes of a ye_buf are used by ye_put_path: the mount namespace that the process of the record
+ * is in, to compare with, and the write position after the path, on its way back to the caller.
+ * (The buffer cannot be larger: a value of a per-CPU map ends at 32 KiB.) A record long enough to
+ * reach them has no room for a path any more, and nothing asks then. */
+#define YE_BUF_NS(b) (*(__u64 *)&(b)->d[YE_BUF - 8])
+#define YE_BUF_POS(b) (*(volatile __u64 *)&(b)->d[YE_BUF - 16])
+/* ye_call: the system call in progress, for the handlers that need more of it than fits into the
+ * five arguments a BPF function can have. */
+struct ye_call { __u32 nr; __u32 compat; __s64 ret; __u64 a[6]; };
 struct ye_owner { __u32 tgid; __u32 tid; __u32 uid; __u32 quiet; __u64 start; };
 struct ye_rl { __u64 last; __u64 tokens; __u64 noticed; };
 struct ye_seenkey { __u32 tgid; __u32 what; __u64 mm; __u64 a; __u64 b; };
@@ -184,6 +222,7 @@ const volatile struct ye_cfg ye_c = {};
  *             twice at a time on one CPU. The programs that can fire from an interrupt (TCP
  *             state, and the small fixed records) build on the stack.
  * ye_dnsbuf   The same for the UDP programs: one for each of them and each second copy.
+ * ye_callbuf  The system call in progress, one for each CPU like the buffers.
  * ye_snapbuf  The buffer of the startup snapshot. A plain array, not per CPU: the snapshot
  *             program may sleep and wake up on another CPU. Only ye-kern runs it, once.
  * ye_sys,     System call number to class (YE_SC_*); 0 means "not interesting". One byte per
@@ -204,11 +243,12 @@ const volatile struct ye_cfg ye_c = {};
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 8 << 20); } ye_events SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 2); __type(key, __u32); __type(value, struct ye_buf); } ye_scratch SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct ye_buf); } ye_snapbuf SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct ye_call); } ye_callbuf SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1024); __type(key, __u32); __type(value, __u8); } ye_sys SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 512); __type(key, __u32); __type(value, __u8); } ye_sys32 SEC(".maps");
 /* Counters live in one mmap-able page: ye-kern reads them without a syscall, which also keeps
  * working after it has dropped every capability on kernels that then refuse bpf(2). */
-struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(map_flags, BPF_F_MMAPABLE); __uint(max_entries, YE_ST_MAX); __type(key, __u32); __type(value, __u64); } ye_stats SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(map_flags, BPF_F_MMAPABLE); __uint(max_entries, YE_ST_STRIDE); __type(key, __u32); __type(value, __u64); } ye_stats SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 16384); __type(key, __u64); __type(value, struct ye_owner); } ye_sock SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 8192); __type(key, __u32); __type(value, struct ye_rl); } ye_rate SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 16384); __type(key, struct ye_seenkey); __type(value, __u64); } ye_seen SEC(".maps");
@@ -220,11 +260,14 @@ struct { __uint(type, BPF_MAP_TYPE_TASK_STORAGE); __uint(map_flags, BPF_F_NO_PRE
 
 /* ---- small helpers ------------------------------------------------------------------- */
 
-/* Add one to a counter (slots: YE_ST_* in ye_abi.h). One set of slots is shared by all CPUs,
- * hence the atomic add. ye-kern reads the page about once a second and sends the numbers on;
+/* Add one to a counter (slots: YE_ST_* in ye_abi.h). Every CPU has a set of slots of its own, so that
+ * they do not fight over the same memory: on a busy name server every datagram counts something. The
+ * add is atomic all the same, because an interrupt on this CPU can count too. ye-kern makes the map
+ * large enough for the CPUs of the host, adds the sets up about once a second and sends the numbers on;
  * that is how lost and suppressed records become SensorDropped events and heartbeat counters. */
 static __always_inline void ye_stat(__u32 slot)
 {
+    slot += bpf_get_smp_processor_id() * YE_ST_STRIDE;
     __u64 *v = bpf_map_lookup_elem(&ye_stats, &slot);
     if (v)
         __sync_fetch_and_add(v, 1);
@@ -375,6 +418,11 @@ static __always_inline int ye_busy(__u8 kind)
 {
     return !(kind <= YE_K_SNAP || kind == YE_K_BPF_LOAD || kind == YE_K_KMOD || kind == YE_K_AUDIT || kind == YE_K_NOTICE);
 }
+/* The busiest among them, which have to stop first: what is done to files, UDP flows, DNS. */
+static __always_inline int ye_bulk(__u8 kind)
+{
+    return (kind >= YE_K_FILE_CREATE && kind <= YE_K_FILE_LAST) || kind == YE_K_UDP || kind == YE_K_DNS || (kind >= YE_K_DIR && kind <= YE_K_FILE_DENIED);
+}
 
 /* Which budget of its process a record of a busy class is taken from, so that a flood of one sort
  * does not use up another: DNS queries do not hide file events. */
@@ -385,8 +433,12 @@ static __always_inline __u32 ye_budget(__u8 kind)
     case YE_K_UDP: return 2;
     case YE_K_DNS: return 3;
     case YE_K_TCP_CONNECT: case YE_K_TCP_FAIL: case YE_K_TCP_ACCEPT: return 4;
-    case YE_K_TCP_LISTEN: case YE_K_UDP_BIND: case YE_K_MEMFD: case YE_K_PTRACE: case YE_K_CRED: return 5;
+    case YE_K_TCP_LISTEN: case YE_K_UDP_BIND: case YE_K_RAWDEV: case YE_K_MEMFD: case YE_K_PTRACE: case YE_K_CRED: return 5;
     case YE_K_AUDIT: return 6;
+    case YE_K_FILE_DENIED: case YE_K_OP_DENIED: return 7;
+    case YE_K_FILE_TIMES: case YE_K_FILE_ATTR: return 8; /* one for each file of an archive that is unpacked */
+    case YE_K_FILE_READ: return 9;
+    case YE_K_BPF_LOAD: return 10;                      /* only what was not one: see ye_sc_bpf */
     }
     return 0;                                           /* files */
 }
@@ -403,15 +455,18 @@ static __always_inline int ye_may_submit(__u8 kind, __u64 *fl)
         __u64 avail = bpf_ringbuf_query(&ye_events, BPF_RB_AVAIL_DATA);
 
         /* The busy classes stop using the ring while part of it is still free, so a flood of
-         * them cannot push out process, connection or kernel records. */
-        if (ye_c.file_limit && ye_busy(kind) && avail > ye_c.file_limit) {
+         * them cannot push out the records of processes and logons. Files, UDP flows and DNS queries
+         * stop earlier than connections and the calls of the kernel module. */
+        if (ye_c.file_limit && ye_busy(kind) && avail > (ye_bulk(kind) ? ye_c.file_limit : ye_c.busy_limit)) {
             ye_stat(YE_ST_DROP + kind);
             return 0;
         }
-        /* Wake the reader once enough data is waiting instead of on every record. ye-kern
-         * also polls on a timer, so a quiet period cannot strand records. */
+        /* Wake the reader once enough data is waiting instead of on every record, and not again
+         * for every record that comes while it is on its way; but do when the backlog grows beyond
+         * twice the mark, which it does not while the reader keeps up. ye-kern also looks by a timer,
+         * so a quiet period cannot strand records. */
         if (ye_c.wake_bytes)
-            *fl = avail >= ye_c.wake_bytes ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP;
+            *fl = avail >= ye_c.wake_bytes && (avail < 2ULL * ye_c.wake_bytes || avail > ye_c.file_limit / 2) ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP;
     }
     return 1;
 }
@@ -484,12 +539,12 @@ __noinline int ye_notice(__u32 code, __u32 about)
  * away each time.
  * Nothing is locked. Threads of one process on several CPUs can race on the bucket; the worst
  * outcome is a few events more or fewer than the limit, which is not worth a lock on this path. */
-static __always_inline int ye_rate_ok(__u32 tgid, __u8 kind)
+static __always_inline int ye_rate_from(__u32 tgid, __u8 kind, __u32 budget)
 {
     if (!ye_c.rate)
         return 1;
     __u64 now = bpf_ktime_get_ns();
-    tgid |= ye_budget(kind) << 24;                      /* process ids stay below 2^22 */
+    tgid |= budget << 24;                               /* process ids stay below 2^22 */
     struct ye_rl *r = bpf_map_lookup_elem(&ye_rate, &tgid);
     if (!r) {
         struct ye_rl n = { .last = now, .tokens = ye_c.burst, .noticed = 0 };
@@ -519,6 +574,7 @@ static __always_inline int ye_rate_ok(__u32 tgid, __u8 kind)
     r->tokens = tok - 1;
     return 1;
 }
+static __always_inline int ye_rate_ok(__u32 tgid, __u8 kind) { return ye_rate_from(tgid, kind, ye_budget(kind)); }
 
 /* Whether this process did the same thing within the window already: opened the same file for
  * writing, read the same watched file, sent to the same UDP peer. A program that appends to its
@@ -604,11 +660,21 @@ YE_DEF_PUT_STR(ye_put_ustr256, 256, bpf_probe_read_user_str)
  * A struct mount is not reached from its struct vfsmount through a pointer: the vfsmount is a
  * member of it. mnt_off is the offset of that member in the running kernel, and
  * (void *)mnt - mnt_off is what the kernel itself calls real_mount().
- * __noinline keeps one copy of the loop in the program instead of one per call. */
-static __noinline __u64 ye_put_path(struct ye_buf *b, __u64 off, __u16 id, struct dentry *d, struct vfsmount *mnt)
+ * The path is what a process in the mount namespace of the file sees. For nearly every file that is the
+ * namespace of the process the record is about. But /proc/PID/root and descriptors lead into the
+ * others, and there anybody can have mounted what they like where they like (after unshare -Urm):
+ * the walk then ends at the root of another namespace, or of none, and YE_PF_OTHERNS says so.
+ * This is the most expensive thing here for the verifier, and about twenty places need it. So the walk is a
+ * function that is not static: the kernel checks such a function once, by itself, and not again for every path that leads to it.
+ * It takes numbers only, so it finds the buffer itself; and since some kernels allow such a function to
+ * return nothing but 0 or 1, the new write position goes back through the buffer (YE_BUF_POS). */
+static __always_inline int ye_walk(struct ye_buf *b, __u64 off, __u16 id, struct dentry *d, struct vfsmount *mnt)
 {
-    if (!b || off > YE_BUF - 4 - 1 - 4096 - 260)
-        return off;
+    if (!b)
+        return 0;
+    YE_BUF_POS(b) = off;
+    if (off > YE_BUF - 4 - 1 - 4096 - 260)
+        return 0;
     struct ye_tlv *t = YE_TLV(b, off);
     __u8 *flags = (__u8 *)(t + 1);
     __u8 *seg = flags + 1;
@@ -628,8 +694,11 @@ static __noinline __u64 ye_put_path(struct ye_buf *b, __u64 off, __u16 id, struc
         if (d == root) {                                /* top of this mount: step to its parent */
             struct mount *m = (void *)mnt - mnt_off;
             struct mount *pm = BPF_CORE_READ(m, mnt_parent);
-            if (pm == m)
-                break;                                  /* namespace root: done */
+            if (pm == m) {                              /* the root of a namespace: done */
+                if (YE_BUF_NS(b) && (__u64)BPF_CORE_READ(m, mnt_ns) != YE_BUF_NS(b))
+                    pf |= YE_PF_OTHERNS;
+                break;
+            }
             d = BPF_CORE_READ(m, mnt_mountpoint);
             mnt = (void *)pm + mnt_off;
             continue;
@@ -664,8 +733,31 @@ done:;
     __u32 w = ye_len(t, 0xFFF);
     *flags = pf;
     t->len = w + 1;
-    return off + 4 + 1 + w;
+    YE_BUF_POS(b) = off + 4 + 1 + w;
+    return 0;
 }
+/* which: the buffer, as in ye_scratch_get. The snapshot has a buffer of its own, and a program that may
+ * sleep must not even contain a lookup in a per-CPU map: hence a second function. */
+#define YE_SNAPBUF 2
+__noinline int ye_path(__u32 which, __u64 off, __u32 id, __u64 d, __u64 mnt)
+{
+    return ye_walk(ye_scratch_get(which), off, id, (void *)d, (void *)mnt);
+}
+__noinline int ye_path_snap(__u64 off, __u32 id, __u64 d, __u64 mnt)
+{
+    __u32 z = 0;
+    return ye_walk(bpf_map_lookup_elem(&ye_snapbuf, &z), off, id, (void *)d, (void *)mnt);
+}
+static __always_inline __u64 ye_put_path_in(const __u32 which, struct ye_buf *b, __u64 off, __u16 id, struct dentry *d, struct vfsmount *mnt)
+{
+    if (which == YE_SNAPBUF)
+        ye_path_snap(off, id, (__u64)d, (__u64)mnt);
+    else
+        ye_path(which, off, id, (__u64)d, (__u64)mnt);
+    return YE_BUF_POS(b);
+}
+/* For the handlers of the syscall-exit program. */
+#define ye_put_path(b, off, id, d, mnt) ye_put_path_in(1, b, off, id, d, mnt)
 
 /* The directory a cgroup directory is in, under either name of the member. */
 static __always_inline struct kernfs_node *ye_kn_parent(struct kernfs_node *kn)
@@ -792,7 +884,7 @@ static __always_inline struct file *ye_fd_file(struct task_struct *t, long n)
 /* Fields, in this order: YE_F_IDS (parent, audit login uid and session, credentials), YE_F_COMM,
  * YE_F_TTY, YE_F_EXE_INO, YE_F_CGROUP, YE_F_CWD, YE_F_EXE_PATH. loginuid and sessionid exist only in kernels
  * built with audit support; 0xffffffff is the kernel's own value for "not set". */
-static __always_inline __u64 ye_put_proc(struct ye_buf *b, __u64 off, struct task_struct *p, struct mm_struct *mm)
+static __always_inline __u64 ye_put_proc(const __u32 which, struct ye_buf *b, __u64 off, struct task_struct *p, struct mm_struct *mm)
 {
     struct ye_ids ids = {};
     char comm[16] = {};
@@ -809,13 +901,17 @@ static __always_inline __u64 ye_put_proc(struct ye_buf *b, __u64 off, struct tas
     }
     ye_read_creds(p, &ids.c);
     off = ye_put_raw(b, off, YE_F_IDS, &ids, sizeof(ids));
+    __u64 caps = 0;
+    const struct cred *cr = BPF_CORE_READ(p, cred);
+    BPF_CORE_READ_INTO(&caps, cr, cap_effective);
+    off = ye_put_raw(b, off, YE_F_CAPEFF, &caps, sizeof(caps));
     bpf_probe_read_kernel(comm, sizeof(comm), &p->comm);
     off = ye_put_raw(b, off, YE_F_COMM, comm, sizeof(comm));
     off = ye_put_kstr64(b, off, YE_F_TTY, &tty->name);
     off = ye_put_inode(b, off, YE_F_EXE_INO, BPF_CORE_READ(exe, f_inode));
     off = ye_put_cgroup(b, off, p);
-    off = ye_put_path(b, off, YE_F_CWD, BPF_CORE_READ(p, fs, pwd.dentry), BPF_CORE_READ(p, fs, pwd.mnt));
-    off = ye_put_path(b, off, YE_F_EXE_PATH, BPF_CORE_READ(exe, f_path.dentry), BPF_CORE_READ(exe, f_path.mnt));
+    off = ye_put_path_in(which, b, off, YE_F_CWD, BPF_CORE_READ(p, fs, pwd.dentry), BPF_CORE_READ(p, fs, pwd.mnt));
+    off = ye_put_path_in(which, b, off, YE_F_EXE_PATH, BPF_CORE_READ(exe, f_path.dentry), BPF_CORE_READ(exe, f_path.mnt));
     return off;
 }
 
@@ -837,7 +933,8 @@ static __always_inline int ye_exec_record(struct task_struct *p, struct linux_bi
     __u64 off = sizeof(*h);
 
     ye_fill_hdr(h, YE_K_EXEC, p);
-    off = ye_put_proc(b, off, p, mm);
+    YE_BUF_NS(b) = (__u64)BPF_CORE_READ(p, nsproxy, mnt_ns);
+    off = ye_put_proc(0, b, off, p, mm);
     off = ye_put_kstr4k(b, off, YE_F_FILENAME, BPF_CORE_READ(bprm, filename));
     off = ye_put_kstr256(b, off, YE_F_INTERP, BPF_CORE_READ(bprm, interp));
 
@@ -888,6 +985,52 @@ int BPF_PROG(ye_exec_t, struct task_struct *p, int old_pid, struct linux_binprm 
 /* The fork record: fixed size, built on the stack. */
 struct ye_rec_fork { struct ye_hdr h; struct ye_tlv t; struct ye_child c; } YE_REC;
 
+/* The record of a call without names: a header and the call itself. */
+struct ye_rec_op { struct ye_hdr h; struct ye_tlv t; struct ye_op op; } YE_REC;
+
+/* Namespaces a process gets at its birth, from clone(2) and clone3(2) with CLONE_NEW* flags: how every
+ * container starts. The flags are arguments of a call that is not looked at (clone3 has them in
+ * the memory of the process), so the two processes are compared. It is reported like an unshare
+ * of the parent, with the id of the child. The first question is cheap and nearly always answered with
+ * no: a child without a namespace of its own shares the parent's structure. */
+static __noinline int ye_clone_ns(struct task_struct *parent, struct task_struct *child, __u32 tgid, __u32 tid)
+{
+    struct nsproxy *pn = BPF_CORE_READ(parent, nsproxy), *cn = BPF_CORE_READ(child, nsproxy);
+    struct ye_rec_op r = {};
+    __u64 fl = 0;
+
+    if (BPF_CORE_READ(parent, cred, user_ns) != BPF_CORE_READ(child, cred, user_ns))
+        fl |= 0x10000000;                               /* CLONE_NEWUSER */
+    if (pn != cn) {
+        if (BPF_CORE_READ(pn, mnt_ns) != BPF_CORE_READ(cn, mnt_ns))
+            fl |= 0x00020000;                           /* CLONE_NEWNS */
+        if (BPF_CORE_READ(pn, uts_ns) != BPF_CORE_READ(cn, uts_ns))
+            fl |= 0x04000000;                           /* CLONE_NEWUTS */
+        if (BPF_CORE_READ(pn, ipc_ns) != BPF_CORE_READ(cn, ipc_ns))
+            fl |= 0x08000000;                           /* CLONE_NEWIPC */
+        if (BPF_CORE_READ(pn, pid_ns_for_children) != BPF_CORE_READ(cn, pid_ns_for_children))
+            fl |= 0x20000000;                           /* CLONE_NEWPID */
+        if (BPF_CORE_READ(pn, net_ns) != BPF_CORE_READ(cn, net_ns))
+            fl |= 0x40000000;                           /* CLONE_NEWNET */
+        if (bpf_core_field_exists(pn->cgroup_ns) && BPF_CORE_READ(pn, cgroup_ns) != BPF_CORE_READ(cn, cgroup_ns))
+            fl |= 0x02000000;                           /* CLONE_NEWCGROUP */
+        if (bpf_core_field_exists(pn->time_ns_for_children) && BPF_CORE_READ(pn, time_ns_for_children) != BPF_CORE_READ(cn, time_ns_for_children))
+            fl |= 0x00000080;                           /* CLONE_NEWTIME */
+    }
+    if (!fl || !cn || !ye_rate_ok(BPF_CORE_READ(parent, tgid), YE_K_SYSOP))
+        return 0;                                       /* no nsproxy: the child is gone already */
+    ye_fill_hdr(&r.h, YE_K_SYSOP, parent);
+    r.h.len = sizeof(r);
+    r.t.id = YE_F_OP;
+    r.t.len = sizeof(r.op);
+    r.op.cls = YE_SC_CLONENS;
+    r.op.a[0] = fl;
+    r.op.a[1] = tgid;
+    if (tid != tgid)
+        r.op.a[2] = tid;
+    return ye_submit(&r, sizeof(r), YE_K_SYSOP);
+}
+
 /* ye_fork: a new process. Reported at the end of the kernel's fork; a new thread is skipped.
  * The header names the forking process. YE_F_CHILD carries the child's process id, its parent
  * as the kernel has it (not the forker when CLONE_PARENT was used) and its start time, which
@@ -897,8 +1040,14 @@ static __always_inline int ye_fork_do(struct task_struct *parent, struct task_st
 {
     struct ye_rec_fork r = {};
 
-    if (BPF_CORE_READ(child, pid) != BPF_CORE_READ(child, tgid))
-        return 0;                                       /* a new thread, not a new process */
+    if (BPF_CORE_READ(child, pid) != BPF_CORE_READ(child, tgid)) {
+        /* A new thread, not a new process. It can have namespaces of its own all the same. */
+        if (!(ye_c.flags & YE_CFG_CLONE_NS) || BPF_CORE_READ(parent, nsproxy) == BPF_CORE_READ(child, nsproxy) || ye_done_by_first(YE_T_FORK, second, 0))
+            return 0;
+        ye_clone_ns(parent, child, BPF_CORE_READ(child, tgid), BPF_CORE_READ(child, pid));
+        ye_leave();
+        return 0;
+    }
     if (ye_done_by_first(YE_T_FORK, second, 0))
         return 0;
     ye_fill_hdr(&r.h, YE_K_FORK, parent);
@@ -911,6 +1060,8 @@ static __always_inline int ye_fork_do(struct task_struct *parent, struct task_st
     r.c.start_lo = st;
     r.c.start_hi = st >> 32;
     ye_submit(&r, sizeof(r), YE_K_FORK);
+    if (ye_c.flags & YE_CFG_CLONE_NS)
+        ye_clone_ns(parent, child, r.c.tgid, r.c.tgid);
     ye_leave();
     return 0;
 }
@@ -975,9 +1126,10 @@ int ye_snap(struct bpf_iter__task *ctx)
     __u64 off = sizeof(*h);
 
     ye_fill_hdr(h, YE_K_SNAP, p);
+    YE_BUF_NS(b) = (__u64)BPF_CORE_READ(p, nsproxy, mnt_ns);
     if (!mm)
         h->flags |= YE_FL_KTHREAD;
-    off = ye_put_proc(b, off, p, mm);
+    off = ye_put_proc(YE_SNAPBUF, b, off, p, mm);
     if (off <= YE_BUF - 4 - 4096 - 8) {
         unsigned long s = BPF_CORE_READ(mm, arg_start), e = BPF_CORE_READ(mm, arg_end);
         __u64 n = e > s ? e - s : 0;
@@ -1022,8 +1174,9 @@ int ye_snap_lite(struct bpf_iter__task *ctx)
     __u64 off = sizeof(*h);
 
     ye_fill_hdr(h, YE_K_SNAP, p);
+    YE_BUF_NS(b) = (__u64)BPF_CORE_READ(p, nsproxy, mnt_ns);
     h->flags |= mm ? YE_FL_NOARGV : YE_FL_KTHREAD;
-    off = ye_put_proc(b, off, p, mm);
+    off = ye_put_proc(YE_SNAPBUF, b, off, p, mm);
     return ye_finish(b, off, YE_K_SNAP);
 }
 
@@ -1050,6 +1203,7 @@ static __always_inline __u64 ye_put_root(struct ye_buf *b, __u64 off, struct tas
  * from. dfd: the directory descriptor the call was given, YE_AT_FDCWD for the current directory.
  * An absolute string needs no base. For a relative one the base is the current directory or the
  * directory open at dfd, either one read from kernel objects.
+ * An empty string stands for the descriptor itself (AT_EMPTY_PATH), and the base alone is the name then.
  * A string that cannot be read (the process may have unmapped it since) leaves an empty field
  * and sets YE_FL_UFAULT. The string is read here, at syscall exit, a second time after the
  * kernel read it: a process that changes it in between makes the two differ. That is why user
@@ -1064,10 +1218,13 @@ static __always_inline __u64 ye_put_upath(struct ye_buf *b, __u64 off, struct ta
     __u8 first = 0;
 
     off = ye_put_ustr4k(b, off, id, (void *)uptr);
-    if (ye_len(pt, 0xFFF) == 0)
-        ((struct ye_hdr *)b->d)->flags |= YE_FL_UFAULT;
-    else
+    if (ye_len(pt, 0xFFF) == 0) {
+        if (bpf_probe_read_user(&first, 1, (void *)uptr))
+            ((struct ye_hdr *)b->d)->flags |= YE_FL_UFAULT;
+        first = 0;
+    } else {
         first = *(__u8 *)(pt + 1);
+    }
     if (first == '/')
         return off;
     if ((int)dfd == YE_AT_FDCWD)
@@ -1087,7 +1244,31 @@ static __always_inline struct ye_buf *ye_begin(__u8 kind, struct task_struct *t,
     struct ye_hdr *h = (void *)b->d;
     ye_fill_hdr(h, kind, t);
     h->flags |= hf;
+    YE_BUF_NS(b) = (__u64)BPF_CORE_READ(t, nsproxy, mnt_ns);
     return b;
+}
+
+/* The file at descriptor n: what it is and where it is, both from the file object. */
+static __always_inline __u64 ye_put_fd(struct ye_buf *b, __u64 off, struct file *f)
+{
+    off = ye_put_inode(b, off, YE_F_PATH_INO, BPF_CORE_READ(f, f_inode));
+    return ye_put_path(b, off, YE_F_PATH, BPF_CORE_READ(f, f_path.dentry), BPF_CORE_READ(f, f_path.mnt));
+}
+
+/* What a call was told to work on: a descriptor (byfd), or a path as a string. */
+static __always_inline __u64 ye_put_object(struct ye_buf *b, __u64 off, struct task_struct *t, int byfd, long dfd, __u64 upath)
+{
+    if (byfd)
+        return ye_put_fd(b, off, ye_fd_file(t, (int)dfd));
+    off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, dfd, upath);
+    return ye_put_root(b, off, t);
+}
+
+/* The system call in progress (ye_exit_work has put it there). */
+static __always_inline struct ye_call *ye_call_get(void)
+{
+    __u32 z = 0;
+    return bpf_map_lookup_elem(&ye_callbuf, &z);
 }
 
 /* Write the record of an opened file: what it is and where it is, both from the file object. */
@@ -1098,10 +1279,9 @@ static __always_inline int ye_put_file(__u8 kind, struct task_struct *t, struct 
         return 0;
     __u64 off = sizeof(struct ye_hdr);
 
-    /* The inode, the open flags as the file object has them, and the path from its dentry. */
-    off = ye_put_inode(b, off, YE_F_PATH_INO, BPF_CORE_READ(f, f_inode));
+    /* The open flags as the file object has them, the inode, and the path from its dentry. */
     off = ye_put_raw(b, off, YE_F_FLAGS, &fl, sizeof(fl));
-    off = ye_put_path(b, off, YE_F_PATH, BPF_CORE_READ(f, f_path.dentry), BPF_CORE_READ(f, f_path.mnt));
+    off = ye_put_fd(b, off, f);
     return ye_finish(b, off, kind);
 }
 
@@ -1137,15 +1317,17 @@ static __always_inline int ye_is_control(unsigned long magic)
 /* What the dispatcher knows about an open from its arguments (the third argument of ye_sc_open). */
 #define YE_HOW_SURE 1   /* O_CREAT|O_EXCL: a successful call created a file */
 #define YE_HOW_TRUNC 2  /* O_TRUNC: the kernel does not keep this flag in the open file */
+#define YE_HOW_EMPTY 4  /* openat2: O_TRUNC as far as the memory of the caller still says so; look at the file as well */
 
-/* open, openat, creat, openat2. Three events come from here, and all three rest on the opened
+/* open, openat, creat, openat2. Four events come from here, and all four rest on the opened
  * file object, so the path cannot be swapped under us:
  *   created (FMODE_CREATED): O_CREAT on an existing file is not a creation;
  *   an existing regular file opened for writing: the common form of a file being modified. What
  *     is written, and whether anything is, is not looked at: that would mean a program on every
  *     write(2) on the host;
- *   a file on the watch list opened for reading.
- * The last two are reported once a window for a process and a file (ye_seen_before). */
+ *   a file on the watch list opened for reading;
+ *   a disk, the memory or an input device opened.
+ * The last three are reported once a window for a process and a file (ye_seen_before). */
 /* Whether the open that returned f created the file. The kernel marks such a file (FMODE_CREATED)
  * since Linux 4.19. RHEL 8 is 4.18 and does not: there ye_create notes which directory entry this
  * thread last asked for a new file under, and a file that hangs on that entry is the new one. In
@@ -1169,6 +1351,60 @@ static __always_inline int ye_created(struct file *f, __u32 mode, __u32 how, int
         return 1;
     *other = 1;
     return 0;
+}
+
+/* An open that can read, of a file on the watch list or, when that is asked for, of any. */
+static __always_inline int ye_open_read(struct task_struct *t, struct file *f, struct inode *ino, struct dentry *d, __u32 fl, __u32 hf)
+{
+    __u8 kind = YE_K_FILE_SENS;
+
+    /* By far the most opens on a host end here, so the cheap question comes first. */
+    if (!YE_ON(YE_K_FILE_SENS) || !(ye_c.flags & YE_CFG_WATCH) ||
+        (!(ye_watched(d) & YE_W_READ_BASE) && !(ye_watched(BPF_CORE_READ(d, d_parent)) & YE_W_READ_DIR))) {
+        if (!YE_ON(YE_K_FILE_READ) || ye_is_control(BPF_CORE_READ(ino, i_sb, s_magic)))
+            return 0;
+        kind = YE_K_FILE_READ;
+    }
+    if (ye_seen_before(t, YE_K_FILE_SENS, BPF_CORE_READ(ino, i_ino), (__u64)ino ^ BPF_CORE_READ(ino, i_sb, s_dev), ye_c.seen_s, YE_ST_SEEN))
+        return 0;
+    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
+        return 0;
+    return ye_put_file(kind, t, f, fl, hf);
+}
+
+/* Devices behind which lies what the file system would have guarded: every block device, /dev/mem, kmem and
+ * port (character devices 1:1, 1:2 and 1:4), the keyboards and mice below /dev/input (13), and the other ways to
+ * a disk, /dev/sg* (21) and /dev/mtd* (90). Those that get their number when the host starts (/dev/nvme0,
+ * /dev/bsg/, /dev/hidraw*) are looked up by ye-kern. */
+static __always_inline int ye_is_rawdev(__u32 type, __u32 dev)
+{
+    __u32 major = dev >> 20;
+
+    if (type == YE_S_IFCHR)
+        for (int i = 0; i < YE_RAW_MAJORS; i++)
+            if (ye_c.raw_major[i] && major == ye_c.raw_major[i])
+                return 1;
+    return type == YE_S_IFBLK || (type == YE_S_IFCHR && (major == 13 || major == 21 || major == 90 || dev == (1 << 20 | 1) || dev == (1 << 20 | 2) || dev == (1 << 20 | 4)));
+}
+
+/* An open of something that is no regular file. Once a window for a process and a device, reading and
+ * writing apart. */
+static __always_inline int ye_open_device(struct task_struct *t, struct file *f, struct inode *ino, __u32 type, __u32 fl, __u32 mode, __u32 hf)
+{
+    __u32 dev = BPF_CORE_READ(ino, i_rdev);
+
+    if (!YE_ON(YE_K_RAWDEV) || !ye_is_rawdev(type, dev) ||
+        ye_seen_before(t, YE_K_RAWDEV, dev, mode & YE_FMODE_WRITE, ye_c.seen_s, YE_ST_SEEN) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_RAWDEV))
+        return 0;
+    struct ye_buf *b = ye_begin(YE_K_RAWDEV, t, hf);
+    if (!b)
+        return 0;
+    __u64 off = sizeof(struct ye_hdr);
+
+    off = ye_put_raw(b, off, YE_F_FLAGS, &fl, sizeof(fl));
+    off = ye_put_raw(b, off, YE_F_REQUEST, &dev, sizeof(dev));
+    off = ye_put_fd(b, off, f);
+    return ye_finish(b, off, YE_K_RAWDEV);
 }
 
 /* how: YE_HOW_*. With YE_HOW_SURE a successful call created a file, whatever the descriptor holds
@@ -1200,30 +1436,30 @@ __noinline int ye_sc_open(long ret, __u32 hf, __u32 how)
         if (!f || (fl & YE_O_PATH))
             return 0;                                   /* a mere handle */
         struct dentry *d = BPF_CORE_READ(f, f_path.dentry);
+        __u32 type = BPF_CORE_READ(ino, i_mode) & YE_S_IFMT;
 
-        if (mode & YE_FMODE_WRITE) {
-            if (!YE_ON(YE_K_FILE_WRITE) || (BPF_CORE_READ(ino, i_mode) & YE_S_IFMT) != YE_S_IFREG)
-                return 0;                               /* a device or a pipe */
+        if (type != YE_S_IFREG)
+            return ye_open_device(t, f, ino, type, fl, mode, hf);
+        if (mode & YE_FMODE_READ)
+            ye_open_read(t, f, ino, d, fl, hf);         /* also when it can write as well: what was read is not known either way */
+        /* openat2 has its flags in memory that another thread can change. That a file which was opened for
+         * writing is empty now is what can be known. */
+        if ((how & YE_HOW_EMPTY) && (mode & YE_FMODE_WRITE) && !BPF_CORE_READ(ino, i_size))
+            how |= YE_HOW_TRUNC;
+        /* O_TRUNC empties a file also through a descriptor that can only read. */
+        if ((mode & YE_FMODE_WRITE) || (how & YE_HOW_TRUNC)) {
+            if (!YE_ON(YE_K_FILE_WRITE))
+                return 0;
             if (ye_is_control(BPF_CORE_READ(ino, i_sb, s_magic)) && !(ye_watched(d) & YE_W_WRITE_BASE))
                 return 0;
-            if (ye_seen_before(t, YE_K_FILE_WRITE, BPF_CORE_READ(ino, i_ino), (__u64)ino ^ BPF_CORE_READ(ino, i_sb, s_dev), ye_c.seen_s, YE_ST_SEEN))
+            /* A window of its own for emptying it: a line added first must not hide that. */
+            if (ye_seen_before(t, YE_K_FILE_WRITE | (how & YE_HOW_TRUNC) << 9, BPF_CORE_READ(ino, i_ino), (__u64)ino ^ BPF_CORE_READ(ino, i_sb, s_dev), ye_c.seen_s, YE_ST_SEEN))
                 return 0;
             if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_WRITE))
                 return 0;
             return ye_put_file(YE_K_FILE_WRITE, t, f, fl, how & YE_HOW_TRUNC ? hf | YE_FL_TRUNCATED : hf);
         }
-        if (!YE_ON(YE_K_FILE_SENS) || !(ye_c.flags & YE_CFG_WATCH) || !(mode & YE_FMODE_READ))
-            return 0;
-        /* By far the most opens on a host end here, so the cheap question comes first. */
-        if (!(ye_watched(d) & YE_W_READ_BASE) && !(ye_watched(BPF_CORE_READ(d, d_parent)) & YE_W_READ_DIR))
-            return 0;
-        if ((BPF_CORE_READ(ino, i_mode) & YE_S_IFMT) != YE_S_IFREG)
-            return 0;                                   /* a directory of that name */
-        if (ye_seen_before(t, YE_K_FILE_SENS, BPF_CORE_READ(ino, i_ino), (__u64)ino ^ BPF_CORE_READ(ino, i_sb, s_dev), ye_c.seen_s, YE_ST_SEEN))
-            return 0;
-        if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_SENS))
-            return 0;
-        return ye_put_file(YE_K_FILE_SENS, t, f, fl, hf);
+        return 0;
     }
     /* The limit is asked before any work is done for the record. */
     if (!YE_ON(YE_K_FILE_CREATE) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_CREATE))
@@ -1231,15 +1467,18 @@ __noinline int ye_sc_open(long ret, __u32 hf, __u32 how)
     return ye_put_file(YE_K_FILE_CREATE, t, f, fl, hf);
 }
 
-/* unlink, unlinkat, chmod, fchmodat: the object is gone or was never opened, so the name is
- * the string the process passed. */
-/* kind: YE_K_FILE_DELETE or YE_K_FILE_CHMOD. dfd and upath: as the call was given them, dfd
- * being YE_AT_FDCWD for the forms without one. mode: the new mode for chmod, otherwise 0. */
-__noinline int ye_sc_path1(__u32 kind, long dfd, __u64 upath, __u32 mode, __u32 hf)
+/* unlink, rmdir, mkdir, mknod, truncate, chmod, each with its "at" form: the object is gone or was
+ * never opened, so the name is the string the process passed. */
+/* kh: the record kind, and the header flags above it (YE_KH). dfd and upath: as the call was given
+ * them, dfd being YE_AT_FDCWD for the forms without one. mode: the new mode, or the mode of what
+ * is new, otherwise 0. more: for mknod the device number, for truncate the new length. */
+#define YE_KH(kind, hf) ((kind) | ((hf) << 8))
+__noinline int ye_sc_path1(__u32 kh, long dfd, __u64 upath, __u32 mode, __u64 more)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
+    __u32 kind = kh & 0x3f, hf = kh >> 8, dev = more;
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
+    if (!YE_ON(kind) || !ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
         return 0;
     struct ye_buf *b = ye_begin(kind, t, hf);
     if (!b)
@@ -1247,26 +1486,31 @@ __noinline int ye_sc_path1(__u32 kind, long dfd, __u64 upath, __u32 mode, __u32 
     __u64 off = sizeof(struct ye_hdr);
 
     off = ye_put_raw(b, off, YE_F_MODE, &mode, sizeof(mode));
-    off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, dfd, upath);
-    off = ye_put_root(b, off, t);
+    if (kind == YE_K_FILE_NODE)
+        off = ye_put_raw(b, off, YE_F_FLAGS, &dev, sizeof(dev));
+    else if (kind == YE_K_FILE_WRITE)
+        off = ye_put_raw(b, off, YE_F_SIZE, &more, sizeof(more));
+    off = ye_put_object(b, off, t, 0, dfd, upath);
     return ye_finish(b, off, kind);
 }
 
 /* rename and link: two names, both strings the process passed. A BPF function takes at most
- * five arguments, so the record kind and the header flags travel in one (YE_KH). */
-#define YE_KH(kind, hf) ((kind) | ((hf) << 8))
+ * five arguments, so the record kind and the header flags travel in one, and the flags of renameat2
+ * in the byte on top (two files that change places are not one file with a new name). */
+#define YE_KHF(kind, hf, fl) (YE_KH(kind, (hf) & 0xffff) | ((__u32)(fl) & 0xff) << 24)
 __noinline int ye_sc_path2(__u32 kh, long odfd, __u64 opath, long ndfd, __u64 npath)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
-    __u32 kind = kh & 0xff, hf = kh >> 8;
+    __u32 kind = kh & 0x3f, hf = kh >> 8 & 0xffff, fl = kh >> 24;
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
+    if (!YE_ON(kind) || !ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
         return 0;
     struct ye_buf *b = ye_begin(kind, t, hf);
     if (!b)
         return 0;
     __u64 off = sizeof(struct ye_hdr);
 
+    off = ye_put_raw(b, off, YE_F_FLAGS, &fl, sizeof(fl));
     off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, odfd, opath);
     off = ye_put_upath(b, off, t, YE_F_UPATH2, YE_F_BASE2, ndfd, npath);
     off = ye_put_root(b, off, t);
@@ -1278,7 +1522,7 @@ __noinline int ye_sc_symlink(__u64 target, long ndfd, __u64 npath, __u32 hf)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_SYMLINK))
+    if (!YE_ON(YE_K_FILE_SYMLINK) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_SYMLINK))
         return 0;
     struct ye_buf *b = ye_begin(YE_K_FILE_SYMLINK, t, hf);
     if (!b)
@@ -1291,8 +1535,10 @@ __noinline int ye_sc_symlink(__u64 target, long ndfd, __u64 npath, __u32 hf)
     return ye_finish(b, off, YE_K_FILE_SYMLINK);
 }
 
-/* fchmod and fchown: an fd exists, so the name comes from the file object. */
-/* kind: YE_K_FILE_CHMOD or YE_K_FILE_CHOWN. a: the mode, or the uid. b: the gid.
+/* fchmod, fchown, ftruncate: an fd exists, so the name comes from the file object. */
+/* kind: YE_K_FILE_CHMOD, YE_K_FILE_CHOWN or YE_K_FILE_WRITE. a: the mode, the uid, or the lower half
+ * of the new length. b: the gid or the upper half. Of the files that are cut, only those with a name:
+ * a memfd and the shared memory of a browser get their size in this way all day long.
  * A descriptor that is gone by the time this runs leaves nothing that could name the file, but the
  * call succeeded: it is counted, and the process that arranged it is named. */
 __noinline int ye_sc_fdattr(__u32 kind, long fd, __u32 a, __u32 b, __u32 hf)
@@ -1301,8 +1547,19 @@ __noinline int ye_sc_fdattr(__u32 kind, long fd, __u32 a, __u32 b, __u32 hf)
     struct file *f = ye_fd_file(t, fd);
     __u32 own[2] = { a, b };
 
-    if (!f)
+    if (!YE_ON(kind & 0x3f))
+        return 0;
+    if (!f) {
         ye_stat(YE_ST_MISMATCH);
+    } else if (kind == YE_K_FILE_WRITE) {
+        struct inode *ino = BPF_CORE_READ(f, f_inode);
+
+        if ((BPF_CORE_READ(ino, i_mode) & YE_S_IFMT) != YE_S_IFREG || !BPF_CORE_READ(ino, i_nlink))
+            return 0;
+        if (ye_seen_before(t, YE_K_FILE_WRITE | 1 << 8 | !(a | b) << 9, BPF_CORE_READ(ino, i_ino), (__u64)ino ^ BPF_CORE_READ(ino, i_sb, s_dev), ye_c.seen_s, YE_ST_SEEN))
+            return 0;
+        hf |= YE_FL_TRUNCATED;
+    }
     if (!ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
         return 0;
     if (!f)
@@ -1312,12 +1569,11 @@ __noinline int ye_sc_fdattr(__u32 kind, long fd, __u32 a, __u32 b, __u32 hf)
         return 0;
     __u64 off = sizeof(struct ye_hdr);
 
-    if (kind == YE_K_FILE_CHOWN)
-        off = ye_put_raw(buf, off, YE_F_OWNER, own, sizeof(own));
-    else
+    if (kind == YE_K_FILE_CHMOD)
         off = ye_put_raw(buf, off, YE_F_MODE, &a, sizeof(a));
-    off = ye_put_inode(buf, off, YE_F_PATH_INO, BPF_CORE_READ(f, f_inode));
-    off = ye_put_path(buf, off, YE_F_PATH, BPF_CORE_READ(f, f_path.dentry), BPF_CORE_READ(f, f_path.mnt));
+    else                                                /* two numbers of 32 bits, or one of 64 */
+        off = ye_put_raw(buf, off, kind == YE_K_FILE_CHOWN ? YE_F_OWNER : YE_F_SIZE, own, sizeof(own));
+    off = ye_put_fd(buf, off, f);
     return ye_finish(buf, off, kind);
 }
 
@@ -1328,7 +1584,7 @@ __noinline int ye_sc_chown(long dfd, __u64 upath, __u32 uid, __u32 gid, __u32 hf
     struct task_struct *t = (void *)bpf_get_current_task();
     __u32 own[2] = { uid, gid };
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_CHOWN))
+    if (!YE_ON(YE_K_FILE_CHOWN) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_CHOWN))
         return 0;
     struct ye_buf *b = ye_begin(YE_K_FILE_CHOWN, t, hf);
     if (!b)
@@ -1341,17 +1597,20 @@ __noinline int ye_sc_chown(long dfd, __u64 upath, __u32 uid, __u32 gid, __u32 hf
     return ye_finish(b, off, YE_K_FILE_CHOWN);
 }
 
-/* setxattr, lsetxattr, fsetxattr: only the attribute that gives a file capabilities, which is
- * what setcap(8) writes. at: the descriptor when byfd is set, otherwise the address of the path.
- * The value (struct vfs_cap_data, 20 bytes, 24 with a user namespace) is copied as it is. */
-/* Whether the attribute name at uname is that one. The kernel has just read it there. When it is
- * gone, another thread took it away in between, and no other event would say what happened: the
- * call is counted and the process is named. */
-static __always_inline int ye_is_caps(struct task_struct *t, __u64 uname)
+/* setxattr, lsetxattr, fsetxattr, setxattrat. The attribute that gives a file capabilities, which is
+ * what setcap(8) writes, has an event of its own, with the value (struct vfs_cap_data, 20 bytes, 24
+ * with a user namespace). Of the others (access lists, security labels, the notes of users) the
+ * name, the size and the start of the value are reported.
+ *
+ * Which of the two record kinds the attribute named at uname belongs to; 0 when there is nothing to
+ * write. The kernel has just read the name there. When it is gone, another thread took it away
+ * in between, and no other event would say what happened: the call is counted and the process is named. */
+static __always_inline __u32 ye_attr_kind(struct task_struct *t, __u64 uname)
 {
     static const char want[] = "security.capability";
     char name[24] = {};
     long n = bpf_probe_read_user_str(name, sizeof(name), (void *)uname);
+    __u32 kind = YE_K_FILE_CAPS;
 
     if (n < 0) {
         ye_stat(YE_ST_MISMATCH);
@@ -1360,46 +1619,51 @@ static __always_inline int ye_is_caps(struct task_struct *t, __u64 uname)
         return 0;
     }
     if (n != sizeof(want))
-        return 0;
-    for (int i = 0; i < (int)sizeof(want); i++)
-        if (name[i] != want[i])
-            return 0;
-    return ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_CAPS);
+        kind = YE_K_FILE_ATTR;
+    else
+        for (int i = 0; i < (int)sizeof(want); i++)
+            if (name[i] != want[i])
+                kind = YE_K_FILE_ATTR;
+    if (kind == YE_K_FILE_CAPS)
+        return YE_ON(YE_K_FILE_CAPS) && ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_CAPS) ? kind : 0;
+    return YE_ON(YE_K_FILE_ATTR) && ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_ATTR) ? kind : 0;
 }
 
-/* The start of the record: the value, 24 bytes at most. */
-static __always_inline __u64 ye_put_caps(struct ye_buf *b, __u64 uvalue, __u32 size)
+/* The start of the record: the value, 24 or 64 bytes at most, and for an attribute without an event
+ * of its own its name and the size of the value. */
+static __always_inline __u64 ye_put_attr(struct ye_buf *b, __u32 kind, __u64 uname, __u64 uvalue, __u32 size)
 {
-    __u8 caps[24] = {};
+    __u8 val[64] = {};
+    __u32 what = YE_AT_SET, n = size > 63 ? 63 : size;
+    __u64 off = sizeof(struct ye_hdr), full = size;
 
-    if (size > sizeof(caps))
-        size = sizeof(caps);
-    if (bpf_probe_read_user(caps, size & 31, (void *)uvalue))
+    asm volatile("" : "+r"(n));                         /* or the compiler finds the next limit needless, and the verifier misses it */
+    if (bpf_probe_read_user(val, n & 63, (void *)uvalue))
         ((struct ye_hdr *)b->d)->flags |= YE_FL_UFAULT;
-    return ye_put_raw(b, sizeof(struct ye_hdr), YE_F_CAPS, caps, sizeof(caps));
+    if (kind == YE_K_FILE_CAPS)
+        return ye_put_raw(b, off, YE_F_CAPS, val, 24);
+    off = ye_put_raw(b, off, YE_F_REQUEST, &what, sizeof(what));
+    off = ye_put_raw(b, off, YE_F_SIZE, &full, sizeof(full));
+    off = ye_put_ustr256(b, off, YE_F_NAME, (void *)uname);
+    return ye_put_raw(b, off, YE_F_VALUE, val, sizeof(val));
 }
 
+/* at: the descriptor when byfd is set, otherwise the address of the path. bh: byfd, and the header flags
+ * above it. */
 __noinline int ye_sc_setxattr(__u64 at, __u64 uname, __u64 uvalue, __u32 size, __u32 bh)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
     __u32 hf = bh >> 1, byfd = bh & 1;
+    __u32 kind = ye_attr_kind(t, uname);
 
-    if (!ye_is_caps(t, uname))
+    if (!kind)
         return 0;
-    struct ye_buf *b = ye_begin(YE_K_FILE_CAPS, t, hf);
+    struct ye_buf *b = ye_begin(kind, t, hf);
     if (!b)
         return 0;
-    __u64 off = ye_put_caps(b, uvalue, size);
-    if (byfd) {
-        struct file *f = ye_fd_file(t, (int)at);
-
-        off = ye_put_inode(b, off, YE_F_PATH_INO, BPF_CORE_READ(f, f_inode));
-        off = ye_put_path(b, off, YE_F_PATH, BPF_CORE_READ(f, f_path.dentry), BPF_CORE_READ(f, f_path.mnt));
-    } else {
-        off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, YE_AT_FDCWD, at);
-        off = ye_put_root(b, off, t);
-    }
-    return ye_finish(b, off, YE_K_FILE_CAPS);
+    __u64 off = ye_put_attr(b, kind, uname, uvalue, size);
+    off = ye_put_object(b, off, t, byfd, byfd ? (long)at : YE_AT_FDCWD, at);
+    return ye_finish(b, off, kind);
 }
 
 /* setxattrat: the path is relative to a descriptor, and an empty one means the descriptor itself.
@@ -1408,26 +1672,100 @@ __noinline int ye_sc_setxattrat(long dfd, __u64 upath, __u64 uname, __u64 uargs,
 {
     struct task_struct *t = (void *)bpf_get_current_task();
     struct { __u64 value; __u32 size; __u32 flags; } x = {};
-    char first = 0;
+    __u32 kind = ye_attr_kind(t, uname);
 
-    if (!ye_is_caps(t, uname))
+    if (!kind)
         return 0;
-    struct ye_buf *b = ye_begin(YE_K_FILE_CAPS, t, hf);
+    struct ye_buf *b = ye_begin(kind, t, hf);
     if (!b)
         return 0;
     bpf_probe_read_user(&x, sizeof(x), (void *)uargs);
-    __u64 off = ye_put_caps(b, x.value, x.size);
+    __u64 off = ye_put_attr(b, kind, uname, x.value, x.size);
+    off = ye_put_object(b, off, t, !upath, dfd, upath); /* no string at all is the descriptor too */
+    return ye_finish(b, off, kind);
+}
 
-    if (!upath || (!bpf_probe_read_user(&first, 1, (void *)upath) && !first)) {
-        struct file *f = ye_fd_file(t, (int)dfd);
+/* The other changes to what a file is allowed: an attribute removed (uname: its name), or the inode
+ * flags set (flags: the new ones), of which "immutable" and "append only" are the ones to look for.
+ * wh: YE_AT_*, 0x80 for a descriptor in dfd and no path, and the header flags from bit 8. */
+#define YE_BYFD 0x80
+__noinline int ye_sc_attr(__u32 wh, long dfd, __u64 upath, __u64 uname, __u32 flags)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+    __u32 what = wh & 0x7f;
 
-        off = ye_put_inode(b, off, YE_F_PATH_INO, BPF_CORE_READ(f, f_inode));
-        off = ye_put_path(b, off, YE_F_PATH, BPF_CORE_READ(f, f_path.dentry), BPF_CORE_READ(f, f_path.mnt));
-    } else {
-        off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, dfd, upath);
-        off = ye_put_root(b, off, t);
-    }
-    return ye_finish(b, off, YE_K_FILE_CAPS);
+    if (!YE_ON(YE_K_FILE_ATTR) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_ATTR))
+        return 0;
+    struct ye_buf *b = ye_begin(YE_K_FILE_ATTR, t, wh >> 8);
+    if (!b)
+        return 0;
+    __u64 off = sizeof(struct ye_hdr);
+
+    off = ye_put_raw(b, off, YE_F_REQUEST, &what, sizeof(what));
+    if (what == YE_AT_REMOVE)
+        off = ye_put_ustr256(b, off, YE_F_NAME, (void *)uname);
+    else
+        off = ye_put_raw(b, off, YE_F_FLAGS, &flags, sizeof(flags));
+    off = ye_put_object(b, off, t, wh & YE_BYFD, dfd, upath);
+    return ye_finish(b, off, YE_K_FILE_ATTR);
+}
+
+/* The times of a file set to given values: utimensat and its older forms. A call without times is what
+ * touch(1) makes; it hides nothing and is not reported. One that says "now" in its memory is: the memory
+ * is read after the call, and somebody who wants a file to look old could have changed it by then.
+ * fh: the form of the times (YE_TF_*), 0x80 for a descriptor and no path, and the header flags from
+ * bit 8. utimes: the address of the two times. */
+__noinline int ye_sc_times(__u32 fh, long dfd, __u64 upath, __u64 utimes)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+    __u32 form = fh & 7, n = form & YE_TF_UTIMBUF ? 16 : 32;
+    union { __u64 q[8]; __u32 w[16]; } v = {};
+
+    if (!YE_ON(YE_K_FILE_TIMES) || !utimes)
+        return 0;
+    if (form & 1)
+        n /= 2;
+    asm volatile("" : "+r"(n));
+    if (bpf_probe_read_user(&v, n & 63, (void *)utimes))
+        fh |= YE_FL_UFAULT << 8;
+    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_TIMES))
+        return 0;
+    struct ye_buf *b = ye_begin(YE_K_FILE_TIMES, t, fh >> 8);
+    if (!b)
+        return 0;
+    __u64 off = sizeof(struct ye_hdr);
+
+    off = ye_put_raw(b, off, YE_F_FLAGS, &form, sizeof(form));
+    off = ye_put_raw(b, off, YE_F_TIMES, &v, 32);
+    off = ye_put_object(b, off, t, fh & YE_BYFD, dfd, upath);
+    return ye_finish(b, off, YE_K_FILE_TIMES);
+}
+
+/* A file operation the kernel refused: EACCES, EPERM. The call as it was made, and the names it was
+ * given: there is no object. For a call on a descriptor (YE_BYFD) the file behind it.
+ * ch: the class (0 to 63), YE_BYFD, and the header flags from bit 8. upath2: the second path of a rename
+ * or a link, 0 for a call that has one. */
+__noinline int ye_sc_refused(__u32 ch, long dfd, __u64 upath, long dfd2, __u64 upath2)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+    struct ye_call *c = ye_call_get();
+    struct ye_op op = { .cls = ch & 0x7f };
+
+    if (!c || !YE_ON(YE_K_FILE_DENIED) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_DENIED))
+        return 0;
+    struct ye_buf *b = ye_begin(YE_K_FILE_DENIED, t, ch >> 8);
+    if (!b)
+        return 0;
+    __u64 off = sizeof(struct ye_hdr);
+
+    op.nr = c->nr;
+    op.ret = c->ret;
+    __builtin_memcpy(op.a, c->a, sizeof(op.a));
+    off = ye_put_raw(b, off, YE_F_OP, &op, sizeof(op));
+    if (upath2)
+        off = ye_put_upath(b, off, t, YE_F_UPATH2, YE_F_BASE2, dfd2, upath2);
+    off = ye_put_object(b, off, t, ch & YE_BYFD, dfd, upath);
+    return ye_finish(b, off, YE_K_FILE_DENIED);
 }
 
 /* The source and the type of a mount, from the kernel's own object. With the interface mount(8) uses
@@ -1445,20 +1783,116 @@ static __always_inline __u64 ye_put_mount(struct ye_buf *b, __u64 off, struct vf
     return ye_put_kstr256(b, off, YE_F_FSTYPE, BPF_CORE_READ(mnt, mnt_sb, s_type, name));
 }
 
-/* The rare calls: one record with the class and the first four arguments, plus the names the
- * class has. ch: the class with the header flags above it. Rare on a quiet host does not mean
- * rare everywhere (a container start makes dozens of mounts), so these share the rate limit of
- * the busy classes, with a budget of their own. */
+/* The socket behind descriptor n of task t, or NULL when the descriptor holds something else. */
+static __always_inline struct sock *ye_fd_sock(struct task_struct *t, long n)
+{
+    struct file *f = ye_fd_file(t, n);
+
+    if (!f || BPF_CORE_READ(f, f_inode, i_sb, s_magic) != YE_SOCKFS_MAGIC)
+        return 0;
+    struct socket *sock = BPF_CORE_READ(f, private_data);
+    return BPF_CORE_READ(sock, sk);
+}
+
+/* The number of a process id in the namespace it was made in, which is what the process itself, and
+ * others in there, call it. */
+static __always_inline int ye_ns_nr(struct pid *p)
+{
+    __u32 level = BPF_CORE_READ(p, level);
+    int nr = 0;
+
+    bpf_probe_read_kernel(&nr, sizeof(nr), (void *)p + bpf_core_field_offset(p->numbers) + level * (__u64)bpf_core_type_size(struct upid));
+    return nr;
+}
+
+/* The process id the task has for itself. Its place in the array is asked of the kernel: PIDTYPE_TGID is 1
+ * upstream and 3 in the 4.18 of RHEL 8. */
+static __always_inline int ye_own_pid(struct task_struct *t)
+{
+    if (bpf_core_field_exists(((struct signal_struct *)0)->pids) && bpf_core_enum_value_exists(enum pid_type___ye, PIDTYPE_TGID___ye)) {
+        struct pid *p = 0;
+
+        bpf_probe_read_kernel(&p, sizeof(p), (void *)BPF_CORE_READ(t, signal) + bpf_core_field_offset(((struct signal_struct *)0)->pids) +
+                              sizeof(p) * bpf_core_enum_value(enum pid_type___ye, PIDTYPE_TGID___ye));
+        return ye_ns_nr(p);
+    }
+    return BPF_CORE_READ(t, tgid);
+}
+
+/* The process a pidfd stands for, by the host's number. Until Linux 6.8 a pidfd is an anonymous inode that
+ * holds the struct pid; since then it is a file of a file system of its own, whose inode does. 0: it is
+ * something else (a directory of /proc is accepted by the call too). */
+static __always_inline __u32 ye_pidfd_target(struct task_struct *t, long fd)
+{
+    struct file *f = ye_fd_file(t, fd);
+    unsigned long magic = BPF_CORE_READ(f, f_inode, i_sb, s_magic);
+    struct pid *p = 0;
+    __u64 nm = 0;
+
+    if (magic == YE_PIDFS_MAGIC) {
+        p = BPF_CORE_READ(f, f_inode, i_private);
+    } else if (magic == YE_ANON_INODE_MAGIC) {
+        bpf_probe_read_kernel(&nm, 7, BPF_CORE_READ(f, f_path.dentry, d_name.name));
+        if (nm == YE_NAME_PIDFD)
+            p = BPF_CORE_READ(f, private_data);
+    }
+    return p ? BPF_CORE_READ(p, numbers[0].nr) : 0;
+}
+
+/* The file a unix socket was bound to, from the other end of a connection. */
+static __always_inline struct dentry *ye_unix_peer(struct sock *sk, struct vfsmount **mnt)
+{
+    struct sock *peer = BPF_CORE_READ((struct unix_sock *)sk, peer);
+
+    *mnt = BPF_CORE_READ((struct unix_sock *)peer, path.mnt);
+    return peer ? BPF_CORE_READ((struct unix_sock *)peer, path.dentry) : 0;
+}
+
+/* Which of the classes above YE_SC_OP_FIRST the configuration wants to hear of when they succeed. */
+#define YE_OP_ON(cls) (YE_ON(YE_K_SYSOP) && !(ye_c.op_skip >> (((cls) - YE_SC_OP_FIRST) & 63) & 1))
+
+/* The rare calls, the calls the configuration names, and every call without a file in it that the
+ * kernel refused: one record with the call as it was made, plus the names the class has. ch: the class
+ * with the header flags above it. a0 to a3: the arguments, for a few classes in another order than
+ * the call has them (see the classes in ye_abi.h).
+ * Rare on a quiet host does not mean rare everywhere (a container start makes dozens of mounts), so
+ * these share the rate limit of the busy classes. The budgets are apart: a process that sends signals
+ * without end, or is refused without end, still has its mounts reported. */
 #define YE_CH(cls, hf) ((cls) | ((hf) << 8))
 __noinline int ye_sc_op(__u32 ch, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
+    struct ye_call *c = ye_call_get();
     __u32 cls = ch & 0xff, hf = ch >> 8;
     struct ye_op op = { .cls = cls, .a = { a0, a1, a2, a3 } };
+    int sig = cls >= YE_SC_KILL && cls <= YE_SC_PIDFDKILL;
+    __u8 kind = YE_K_SYSOP;
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_SYSOP))
+    if (!c)
         return 0;
-    struct ye_buf *b = ye_begin(YE_K_SYSOP, t, hf);
+    op.nr = c->nr;
+    op.ret = c->ret;
+    op.a[4] = c->a[4];
+    op.a[5] = c->a[5];
+    if (cls != YE_SC_OTHER && op.ret < 0) {
+        kind = YE_K_OP_DENIED;
+        if (!YE_ON(YE_K_OP_DENIED) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_OP_DENIED))
+            return 0;
+    } else {
+        if (!YE_ON(YE_K_SYSOP) || (cls >= YE_SC_OP_FIRST && !YE_OP_ON(cls)))
+            return 0;
+        /* The same signal to the same process or thread is a repeat; the number of a descriptor says nothing
+         * about who is behind it. */
+        if (sig && ye_seen_before(t, YE_K_SYSOP | cls << 8, cls == YE_SC_PIDFDKILL ? ye_pidfd_target(t, (int)a0) : (__u32)a0,
+                                  cls == YE_SC_TGKILL ? a1 << 32 | (__u32)a2 : (__u32)a1, ye_c.seen_s, YE_ST_SEEN))
+            return 0;
+        /* A terminal's worth of characters is one event, also where repeats are not left out. */
+        if (cls == YE_SC_TIOCSTI && ye_seen_before(t, YE_K_SYSOP | cls << 8, BPF_CORE_READ(ye_fd_file(t, (int)a0), f_inode, i_rdev), 0, ye_c.seen_s ? ye_c.seen_s : 60, YE_ST_SEEN))
+            return 0;
+        if (!ye_rate_from(BPF_CORE_READ(t, tgid), YE_K_SYSOP, sig ? 11 : cls == YE_SC_OTHER ? 12 : ye_budget(YE_K_SYSOP)))
+            return 0;
+    }
+    struct ye_buf *b = ye_begin(kind, t, hf);
     if (!b)
         return 0;
     __u64 off = sizeof(struct ye_hdr);
@@ -1480,6 +1914,11 @@ __noinline int ye_sc_op(__u32 ch, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, a2, a3);
         break;
     }
+    case YE_SC_CHROOT:                                  /* the new root, from the kernel's own object, or the one it did not get */
+        if (op.ret >= 0) {
+            off = ye_put_path(b, off, YE_F_PATH, BPF_CORE_READ(t, fs, root.dentry), BPF_CORE_READ(t, fs, root.mnt));
+            break;
+        }
     case YE_SC_UMOUNT:
         off = ye_put_upath(b, off, t, YE_F_UPATH, YE_F_BASE, YE_AT_FDCWD, a0);
         break;
@@ -1487,7 +1926,8 @@ __noinline int ye_sc_op(__u32 ch, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
     case YE_SC_PIVOT:
         off = ye_put_ustr256(b, off, YE_F_NAME, (void *)a0);
         break;
-    case YE_SC_SETHOSTNAME: {                           /* not terminated: the length is argument 1 */
+    case YE_SC_SETHOSTNAME:
+    case YE_SC_SETDOMAIN: {                             /* not terminated: the length is argument 1 */
         char name[64] = {};
         __u32 n = a1 > 63 ? 63 : a1;
 
@@ -1496,11 +1936,44 @@ __noinline int ye_sc_op(__u32 ch, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
         off = ye_put_raw(b, off, YE_F_NAME, name, sizeof(name));
         break;
     }
-    case YE_SC_CHROOT:                                  /* the new root, from the kernel's own object */
-        off = ye_put_path(b, off, YE_F_PATH, BPF_CORE_READ(t, fs, root.dentry), BPF_CORE_READ(t, fs, root.mnt));
+    case YE_SC_PIDFDKILL: {                             /* who that is */
+        __u32 pid = ye_pidfd_target(t, (int)a0);
+
+        off = ye_put_raw(b, off, YE_F_TARGET, &pid, sizeof(pid));
         break;
     }
-    return ye_finish(b, off, YE_K_SYSOP);
+    case YE_SC_UNIXCONN: {                              /* the file of the socket at the other end */
+        struct vfsmount *mnt;
+        struct dentry *d = ye_unix_peer(ye_fd_sock(t, (int)a0), &mnt);
+
+        off = ye_put_path(b, off, YE_F_PATH, d, mnt);
+        break;
+    }
+    case YE_SC_MODLOAD:                                 /* finit_module: the file; init_module has an address there, and no file is found */
+    case YE_SC_TIOCSTI:                                 /* the terminal */
+    case YE_SC_HANDLE:                                  /* the file that was opened */
+        off = ye_put_fd(b, off, ye_fd_file(t, cls == YE_SC_HANDLE ? (int)op.ret : (int)a0));
+        break;
+    case YE_SC_BIND:
+    case YE_SC_CONNECT: {                               /* the address the process asked for */
+        struct { __u16 family; __be16 port; __u8 rest[28]; } a = {};
+        struct ye_sock k = {};
+        __u32 n = a2 > 28 ? 28 : a2;
+
+        asm volatile("" : "+r"(n));
+        if (bpf_probe_read_user(&a, n & 31, (void *)a1) || (a.family != YE_AF_INET && a.family != YE_AF_INET6))
+            break;
+        k.family = a.family;
+        *(cls == YE_SC_BIND ? &k.lport : &k.rport) = bpf_ntohs(a.port);
+        if (a.family == YE_AF_INET)
+            __builtin_memcpy(cls == YE_SC_BIND ? k.laddr : k.raddr, a.rest, 4);
+        else
+            __builtin_memcpy(cls == YE_SC_BIND ? k.laddr : k.raddr, a.rest + 4, 16);
+        off = ye_put_raw(b, off, YE_F_SOCK, &k, sizeof(k));
+        break;
+    }
+    }
+    return ye_finish(b, off, kind);
 }
 
 /* memfd_create: the returned fd should hold a memfd. An fd number is a name too: another
@@ -1511,7 +1984,7 @@ __noinline int ye_sc_memfd(long fd, __u32 flags, __u32 hf)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
     struct file *f = ye_fd_file(t, fd);
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_MEMFD))
+    if (!YE_ON(YE_K_MEMFD) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_MEMFD))
         return 0;
     struct ye_buf *b = ye_begin(YE_K_MEMFD, t, hf);
     if (!b)
@@ -1550,7 +2023,7 @@ __noinline int ye_sc_ptrace(__u32 req, __u32 target, __u32 hf)
     struct task_struct *t = (void *)bpf_get_current_task();
     struct ye_rec_ptrace r = {};
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_PTRACE))
+    if (!YE_ON(YE_K_PTRACE) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_PTRACE))
         return 0;
     ye_fill_hdr(&r.h, YE_K_PTRACE, t);
     r.h.flags |= hf;
@@ -1592,7 +2065,7 @@ __noinline int ye_sc_cred(__u32 hf)
     struct task_struct *t = (void *)bpf_get_current_task();
     struct ye_rec_cred r = {};
 
-    if (!ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_CRED))
+    if (!YE_ON(YE_K_CRED) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_CRED))
         return 0;
     ye_fill_hdr(&r.h, YE_K_CRED, t);
     r.h.flags |= hf;
@@ -1603,7 +2076,9 @@ __noinline int ye_sc_cred(__u32 hf)
     return ye_submit(&r, sizeof(r), YE_K_CRED);
 }
 
-/* bpf(BPF_PROG_LOAD): the returned fd's private data is the loaded program. */
+/* bpf(BPF_PROG_LOAD): the returned fd's private data is the loaded program. A real load has no rate
+ * limit, because it takes privilege. A result that is not one takes none: a process can make its own
+ * seccomp filter say that the call succeeded, as often as it likes, and those have a budget. */
 __noinline int ye_sc_bpf(long ret, __u32 hf)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
@@ -1618,7 +2093,12 @@ __noinline int ye_sc_bpf(long ret, __u32 hf)
     ye_fill_hdr(&r.h, YE_K_BPF_LOAD, t);
     r.h.flags |= hf;
     r.h.len = sizeof(r);
+    if (!YE_ON(YE_K_BPF_LOAD))
+        return 0;
     if (!f || magic != YE_ANON_INODE_MAGIC || nm != YE_NAME_BPFPROG) {
+        ye_stat(YE_ST_MISMATCH);
+        if (!ye_rate_ok(r.h.tgid, YE_K_BPF_LOAD))
+            return 0;
         r.h.flags |= YE_FL_OBJ_MISMATCH;                /* private_data is not a bpf_prog: do not read it as one */
         return ye_submit(&r, sizeof(r), YE_K_BPF_LOAD);
     }
@@ -1653,17 +2133,6 @@ static __always_inline void ye_tuple(struct sock *sk, struct ye_sock *s, __u16 f
     }
 }
 
-/* The socket behind descriptor n of task t, or NULL when the descriptor holds something else. */
-static __always_inline struct sock *ye_fd_sock(struct task_struct *t, long n)
-{
-    struct file *f = ye_fd_file(t, n);
-
-    if (!f || BPF_CORE_READ(f, f_inode, i_sb, s_magic) != YE_SOCKFS_MAGIC)
-        return 0;
-    struct socket *sock = BPF_CORE_READ(f, private_data);
-    return BPF_CORE_READ(sock, sk);
-}
-
 /* accept, accept4: the returned fd is the connected socket; the caller is the acceptor. */
 __noinline int ye_sc_accept(long ret, __u32 hf)
 {
@@ -1671,6 +2140,8 @@ __noinline int ye_sc_accept(long ret, __u32 hf)
     struct sock *sk = ye_fd_sock(t, ret);
     struct ye_rec_tcp r = {};
 
+    if (!YE_ON(YE_K_TCP_ACCEPT))
+        return 0;
     if (!sk)
         ye_stat(YE_ST_MISMATCH);                        /* closed or replaced by another thread already */
     else {
@@ -1712,6 +2183,8 @@ __noinline int ye_sc_bind(long fd, __u32 hf)
     struct ye_rec_tcp r = {};
     __u16 fam = BPF_CORE_READ(sk, __sk_common.skc_family);
 
+    if (!YE_ON(YE_K_UDP_BIND))
+        return 0;
     if (!sk) {
         /* The call succeeded, so there was a socket: another thread closed or replaced it. */
         ye_stat(YE_ST_MISMATCH);
@@ -1731,6 +2204,39 @@ __noinline int ye_sc_bind(long fd, __u32 hf)
     r.t2.id = YE_F_ERR;
     r.t2.len = sizeof(r.err);
     return ye_submit(&r, sizeof(r), YE_K_UDP_BIND);
+}
+
+/* listen on a TCP socket that was never bound. The kernel chooses the port inside the call, after the
+ * change of state that is reported everywhere else (ye_tcp_change), so that one leaves a note and the
+ * report is made here, when the socket can say which port it is. */
+__noinline int ye_sc_listen(long fd, long ret, __u32 hf)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+    __u64 key = bpf_get_current_pid_tgid();
+    struct ye_owner *o = bpf_map_lookup_elem(&ye_sock, &key);
+    struct ye_rec_tcp r = {};
+
+    if (!o)
+        return 0;                                       /* it had a port, and is reported already */
+    bpf_map_delete_elem(&ye_sock, &key);
+    if (ret || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_TCP_LISTEN))
+        return 0;
+    struct sock *sk = ye_fd_sock(t, fd);
+    __u16 fam = BPF_CORE_READ(sk, __sk_common.skc_family);
+
+    if (!sk || (fam != YE_AF_INET && fam != YE_AF_INET6)) {
+        ye_stat(YE_ST_MISMATCH);
+        return ye_notice(YE_N_MISMATCH, YE_K_TCP_LISTEN);
+    }
+    ye_fill_hdr(&r.h, YE_K_TCP_LISTEN, t);
+    r.h.flags |= hf;
+    r.h.len = sizeof(r);
+    r.t1.id = YE_F_SOCK;
+    r.t1.len = sizeof(r.s);
+    ye_tuple(sk, &r.s, fam);
+    r.t2.id = YE_F_ERR;
+    r.t2.len = sizeof(r.err);
+    return ye_submit(&r, sizeof(r), YE_K_TCP_LISTEN);
 }
 
 /* ---- the syscall-exit program ---- */
@@ -1779,14 +2285,27 @@ static __always_inline __u32 ye_class(struct task_struct *cur, int trusted, __u3
 }
 
 /* Classes whose event rests on the return value alone: there is no kernel object to check. */
-/* These are unlink, rename, chmod, chown, link, symlink and setxattr (each with its "at" forms),
- * ptrace, and the rare calls. The other classes leave something that can be looked at: a
+/* These are unlink, rename, chmod, chown, link, symlink, setxattr and the other calls that change a file
+ * without opening it (each with its "at" forms), ptrace, open_by_handle_at (that a file was opened by its number
+ * is not to be seen on it) and the rare calls. The other classes leave something that can be looked at: a
  * descriptor whose object is checked (open, memfd_create, accept, bind, bpf) or the credentials
  * themselves (the set*id calls). */
 static __always_inline int ye_result_only(__u32 cls)
 {
-    return (cls >= YE_SC_UNLINK && cls <= YE_SC_FCHMODAT) || cls == YE_SC_PTRACE || (cls >= YE_SC_LINK && cls <= YE_SC_FSETXATTR) ||
-           cls == YE_SC_SETXATTRAT || cls == YE_SC_SOCKETCALL || cls >= YE_SC_OP_FIRST;
+    return (cls >= YE_SC_UNLINK && cls <= YE_SC_FCHMODAT) || cls == YE_SC_PTRACE || (cls >= YE_SC_LINK && cls <= YE_SC_SOCKETCALL) ||
+           (cls >= YE_SC_SETXATTRAT && cls <= YE_SC_FCHOWN16) || cls == YE_SC_IOCTL || cls >= YE_SC_OPENHANDLE;
+}
+
+/* The second argument of the current call, for the one class that has to look at it before anything
+ * else: ioctl is called all the time, and three of its hundreds of requests are of interest. */
+static __always_inline int ye_ioctl_of(YE_REGS *regs, __u32 compat)
+{
+#if defined(__TARGET_ARCH_arm64)
+    __u32 req = regs->regs[1];
+#else
+    __u32 req = compat ? regs->cx : regs->si;
+#endif
+    return req == YE_FS_IOC_SETFLAGS || req == YE_FS_IOC32_SETFLAGS || req == YE_FS_IOC_FSSETXATTR || req == YE_TIOCSTI;
 }
 
 /* Optional (--verify-entry). seccomp can make a syscall return 0 without running it
@@ -1801,7 +2320,7 @@ static __always_inline int ye_enter_do(YE_REGS *regs, long id)
     __u32 nr = id & ~0x40000000UL, compat;
     __u32 cls = ye_class(cur, 1, nr, &compat);
 
-    if (!ye_result_only(cls))
+    if (!ye_result_only(cls) || (cls == YE_SC_IOCTL && !ye_ioctl_of(regs, compat)))
         return 0;
     __u32 *m = bpf_task_storage_get(&ye_entered, cur, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
     if (m)
@@ -1820,7 +2339,7 @@ int BPF_PROG(ye_sys_enter_c, YE_REGS *regs, long id)
     __u32 nr = id & ~0x40000000UL, compat, mark = nr + 1;
     __u32 cls = ye_class(cur, 0, nr, &compat);
 
-    if (!ye_result_only(cls))
+    if (!ye_result_only(cls) || (cls == YE_SC_IOCTL && !ye_ioctl_of(regs, compat)))
         return 0;
     __u32 tid = (__u32)bpf_get_current_pid_tgid();
     bpf_map_update_elem(&ye_entered_c, &tid, &mark, BPF_ANY);
@@ -1844,6 +2363,28 @@ static __always_inline __u32 ye_take_mark(struct task_struct *cur, int trusted)
     return seen;
 }
 
+/* Whether a socket of this family and type can read or make packets of its own: any packet socket, a raw IP
+ * socket, and the form of the 1990s, which asks for an IP socket of type 10 and gets a packet socket. */
+static __always_inline int ye_is_raw(__u32 family, __u32 type)
+{
+    type &= 0xf;                                        /* SOCK_NONBLOCK and SOCK_CLOEXEC sit above */
+    return family == YE_AF_PACKET || ((family == YE_AF_INET || family == YE_AF_INET6) && type == YE_SOCK_RAW) ||
+           (family == YE_AF_INET && type == YE_SOCK_PACKET);
+}
+
+/* Whether descriptor fd is a unix socket that is now connected to one whose file name is on the watch
+ * list. The name is the one of the file the other end was bound to, not the one the caller used. */
+__noinline int ye_unix_watched(long fd)
+{
+    struct sock *sk = ye_fd_sock((void *)bpf_get_current_task(), fd);
+    struct vfsmount *mnt;
+
+    if (!YE_OP_ON(YE_SC_UNIXCONN) || !sk || BPF_CORE_READ(sk, __sk_common.skc_family) != YE_AF_UNIX)
+        return 0;
+    struct dentry *d = ye_unix_peer(sk, &mnt);
+    return d ? !!(ye_watched(d) & YE_W_SOCKET) : 0;
+}
+
 #if !defined(__TARGET_ARCH_arm64)
 /* socketcall(2): the one entry through which older 32-bit x86 code reaches every socket call.
  * call: which one it is. uargs: its arguments, 32 bits each, in the memory of the process. Read
@@ -1855,20 +2396,107 @@ static __always_inline int ye_socketcall(__u32 call, __u64 uargs, long ret, __u3
 
     /* One entry for calls of two modules, so what is switched off has to be sorted out here. */
     if ((call == 5 || call == 18) && ret >= 0)          /* SYS_ACCEPT, SYS_ACCEPT4 */
-        return YE_ON(YE_K_TCP_ACCEPT) ? ye_sc_accept(ret, hf) : 0;
-    if (call != 1 && call != 2)                         /* SYS_SOCKET, SYS_BIND */
+        return ye_sc_accept(ret, hf);
+    if (call < 1 || call > 4)                           /* SYS_SOCKET, SYS_BIND, SYS_CONNECT, SYS_LISTEN */
         return 0;
-    if (ret < 0 || bpf_probe_read_user(a, sizeof(a), (void *)uargs))
+    if (bpf_probe_read_user(a, sizeof(a), (void *)uargs))
         return 0;
+    if (call == 4)
+        return ye_sc_listen((int)a[0], ret, hf);
+    if (ret < 0) {
+        if (ret != -YE_EPERM && ret != -YE_EACCES)
+            return 0;
+        return ye_sc_op(YE_CH(call == 1 ? YE_SC_RAWSOCK : call == 2 ? YE_SC_BIND : YE_SC_CONNECT, hf), a[0], a[1], a[2], 0);
+    }
     if (call == 2)
-        return YE_ON(YE_K_UDP_BIND) ? ye_sc_bind((int)a[0], hf) : 0;
-    if (!YE_ON(YE_K_SYSOP))
-        return 0;
-    if (a[0] == YE_AF_PACKET || ((a[0] == YE_AF_INET || a[0] == YE_AF_INET6) && (a[1] & 0xf) == YE_SOCK_RAW))
+        return ye_sc_bind((int)a[0], hf);
+    if (call == 3)
+        return ye_unix_watched((int)a[0]) ? ye_sc_op(YE_CH(YE_SC_UNIXCONN, hf), a[0], a[1], a[2], 0) : 0;
+    /* What was made is asked of the socket: the arguments may have been changed since. */
+    struct sock *sk = ye_fd_sock((void *)bpf_get_current_task(), ret);
+
+    if (sk) {
+        a[0] = BPF_CORE_READ(sk, __sk_common.skc_family);
+        a[1] = BPF_CORE_READ(sk, sk_socket, type);
+    }
+    if (ye_is_raw(a[0], a[1]))
         return ye_sc_op(YE_CH(YE_SC_RAWSOCK, hf), a[0], a[1], a[2], 0);
     return 0;
 }
 #endif
+
+/* Whether a struct timex asks for a step of the clock. */
+static __always_inline int ye_is_step(__u64 utimex)
+{
+    __u32 modes = 0;
+
+    bpf_probe_read_user(&modes, sizeof(modes), (void *)utimex);
+    return !!(modes & YE_ADJ_SETOFFSET);
+}
+
+/* Whether a call of the kill family sends a signal to another process. Signal 0 only asks whether the
+ * process is there. A process that signals itself or one of its threads tells nobody anything: abort(),
+ * raise() and the scheduler of every Go program do that all the time. */
+static __always_inline int ye_is_signal(struct task_struct *cur, __u32 cls, __u64 to, __u64 sig)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+
+    if (!(__u32)sig)
+        return 0;
+    if (cls == YE_SC_KILL || cls == YE_SC_TGKILL)
+        return (int)to != ye_own_pid(t);
+    if (cls == YE_SC_TKILL && bpf_core_field_exists(t->thread_pid))
+        return (int)to != ye_ns_nr(BPF_CORE_READ(t, thread_pid));
+    return 1;
+}
+
+/* A call the kernel refused, with EPERM or EACCES. What is asked for here is where the names are in the
+ * arguments of the class; the rest of the call goes along as it is. */
+static __always_inline int ye_refused(__u32 cls, __u32 hf, __u64 a0, __u64 a1, __u64 a2, __u64 a3)
+{
+    __u32 ch = YE_CH(cls, hf);
+
+    switch (cls) {
+    case YE_SC_OPEN: case YE_SC_CREAT: case YE_SC_UNLINK: case YE_SC_CHMOD: case YE_SC_CHOWN: case YE_SC_CHOWN16: case YE_SC_SETXATTR:
+    case YE_SC_MKDIR: case YE_SC_RMDIR: case YE_SC_MKNOD: case YE_SC_TRUNCATE: case YE_SC_TRUNCATE64: case YE_SC_UTIMES: case YE_SC_UTIME:
+    case YE_SC_RMXATTR: case YE_SC_EXEC:
+        return ye_sc_refused(ch, YE_AT_FDCWD, a0, 0, 0);
+    case YE_SC_OPENAT: case YE_SC_OPENAT2: case YE_SC_UNLINKAT: case YE_SC_FCHMODAT: case YE_SC_FCHOWNAT: case YE_SC_MKDIRAT: case YE_SC_MKNODAT:
+    case YE_SC_EXECAT:
+        return ye_sc_refused(ch, a0, a1, 0, 0);
+    case YE_SC_SETXATTRAT: case YE_SC_RMXATTRAT: case YE_SC_UTIMENSAT: case YE_SC_UTIMENSAT64: case YE_SC_FUTIMESAT: case YE_SC_SETATTR:
+        return ye_sc_refused(a1 ? ch : ch | YE_BYFD, a0, a1, 0, 0);
+    case YE_SC_FCHMOD: case YE_SC_FCHOWN: case YE_SC_FCHOWN16: case YE_SC_FSETXATTR: case YE_SC_FRMXATTR: case YE_SC_FTRUNCATE: case YE_SC_FTRUNCATE64:
+    case YE_SC_IOCTL:
+        return ye_sc_refused(ch | YE_BYFD, a0, 0, 0, 0);
+    case YE_SC_RENAME: case YE_SC_LINK:
+        return ye_sc_refused(ch, YE_AT_FDCWD, a0, YE_AT_FDCWD, a1);
+    case YE_SC_RENAMEAT: case YE_SC_RENAMEAT2: case YE_SC_LINKAT:
+        return ye_sc_refused(ch, a0, a1, a2, a3);
+    case YE_SC_SYMLINK:                                 /* the target is free text; the name that was refused is the link's */
+        return ye_sc_refused(ch, YE_AT_FDCWD, a1, 0, 0);
+    case YE_SC_SYMLINKAT:
+        return ye_sc_refused(ch, a1, a2, 0, 0);
+    case YE_SC_CONNECT: {                               /* a unix socket is a file, and its name stands behind the family */
+        __u16 family = 0;
+        char first = 0;
+
+        bpf_probe_read_user(&family, sizeof(family), (void *)a1);
+        if (family == YE_AF_UNIX && !bpf_probe_read_user(&first, 1, (void *)(a1 + 2)) && first)
+            return ye_sc_refused(ch, YE_AT_FDCWD, a1 + 2, 0, 0);
+        break;
+    }
+    case YE_SC_KILL: case YE_SC_TKILL: case YE_SC_PIDFDKILL:
+        if (!(__u32)a1)
+            return 0;                                   /* signal 0: only a question */
+        break;
+    case YE_SC_TGKILL:
+        if (!(__u32)a2)
+            return 0;
+        break;
+    }
+    return ye_sc_op(ch, a0, a1, a2, a3);
+}
 
 /* ye_exit_work: the syscall-exit program from the point where the call is known to be of a class
  * that is looked at. regs: the saved user registers of the call. ret: its return value.
@@ -1879,15 +2507,21 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
 {
     /* hf collects the header flags for the record the handler will write. */
     __u32 hf = compat ? YE_FL_COMPAT : 0;
-    if (ye_result_only(cls)) {
-        if (ye_c.flags & YE_CFG_VERIFY_ENTRY) {
+    int refused = ret == -YE_EPERM || ret == -YE_EACCES;
+
+    if (ye_result_only(cls) || refused) {
+        if ((ye_c.flags & YE_CFG_VERIFY_ENTRY) && ye_result_only(cls)) {
             /* Always consume the mark, also on failure: a leftover mark from a failed call
              * would vouch for a later forged one. */
             __u32 seen = ye_take_mark(cur, trusted);
 
-            if (ret >= 0 && seen != nr + 1) {
-                ye_stat(YE_ST_SKIPPED);
-                return ye_notice(YE_N_SKIPPED, cls);
+            if (seen != nr + 1) {
+                if (ret >= 0) {
+                    ye_stat(YE_ST_SKIPPED);
+                    /* A filter can say this as often as it is asked. */
+                    return ye_rate_from(YE_CUR(cur, trusted, tgid), YE_K_NOTICE, 10) ? ye_notice(YE_N_SKIPPED, cls) : 0;
+                }
+                hf |= YE_FL_FILTERED;                   /* a filter refused it, not the kernel */
             }
         } else {
             /* Not checking entries: at least say when the caller is in a position to invent
@@ -1903,20 +2537,30 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
      * bits wide, and the kernel uses as many as its argument has: 32 of a 32-bit call and of an int
      * argument of any call. The rest is whatever the process left there, so it has to be cut off
      * before a comparison: otherwise one stray bit is enough to hide a call. */
-    __u64 a0, a1, a2, a3, a4;
+    __u64 a0, a1, a2, a3, a4, a5;
 #if defined(__TARGET_ARCH_arm64)
-    a0 = regs->orig_x0; a1 = regs->regs[1]; a2 = regs->regs[2]; a3 = regs->regs[3]; a4 = regs->regs[4];
+    a0 = regs->orig_x0; a1 = regs->regs[1]; a2 = regs->regs[2]; a3 = regs->regs[3]; a4 = regs->regs[4]; a5 = regs->regs[5];
 #else
-    /* The 32-bit entry passes arguments in bx, cx, dx, si, di; the native one in di, si, dx, r10, r8. */
+    /* The 32-bit entry passes arguments in bx, cx, dx, si, di, bp; the native one in di, si, dx, r10, r8, r9. */
     if (compat) {
-        a0 = regs->bx; a1 = regs->cx; a2 = regs->dx; a3 = regs->si; a4 = regs->di;
+        a0 = regs->bx; a1 = regs->cx; a2 = regs->dx; a3 = regs->si; a4 = regs->di; a5 = regs->bp;
     } else {
-        a0 = regs->di; a1 = regs->si; a2 = regs->dx; a3 = regs->r10; a4 = regs->r8;
+        a0 = regs->di; a1 = regs->si; a2 = regs->dx; a3 = regs->r10; a4 = regs->r8; a5 = regs->r9;
     }
 #endif
     if (compat) {
-        a0 = (__u32)a0; a1 = (__u32)a1; a2 = (__u32)a2; a3 = (__u32)a3; a4 = (__u32)a4;
+        a0 = (__u32)a0; a1 = (__u32)a1; a2 = (__u32)a2; a3 = (__u32)a3; a4 = (__u32)a4; a5 = (__u32)a5;
     }
+    if (cls >= YE_SC_MKDIR || cls == YE_SC_SOCKETCALL || refused) {    /* every class that ends in ye_sc_op or ye_sc_refused */
+        struct ye_call *c = ye_call_get();
+
+        if (!c)
+            return 0;
+        c->nr = nr; c->compat = compat; c->ret = ret;
+        c->a[0] = a0; c->a[1] = a1; c->a[2] = a2; c->a[3] = a3; c->a[4] = a4; c->a[5] = a5;
+    }
+    if (refused && cls != YE_SC_OTHER && cls != YE_SC_SETFSID && cls != YE_SC_SOCKETCALL && cls != YE_SC_LISTEN)
+        return ye_refused(cls, hf, a0, a1, a2, a3);
     /* One case per class. The condition in front of a handler is the kernel's definition of success
      * for that call (0, or a descriptor that is not negative). For open and openat it is also a
      * filter: whether the flags can lead to an event that is wanted at all. */
@@ -1930,24 +2574,108 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
     opened:
         if (ret < 0)
             return 0;
-        if ((ofl & (YE_O_CREAT | YE_O_TMPFILE)) || ((ofl & YE_O_ACCMODE) && YE_ON(YE_K_FILE_WRITE)) ||
-            (!(ofl & YE_O_ACCMODE) && (ye_c.flags & YE_CFG_WATCH)))
+        /* A mere handle, and a directory: neither can be an event. (O_TMPFILE has the bit of O_DIRECTORY too.) */
+        /* With O_CREAT it can be a new file all the same: before Linux 5.7 that made one. */
+        if ((ofl & YE_O_PATH) || (ofl & (YE_O_DIRECTORY | YE_O_TMPFILE | YE_O_CREAT)) == YE_O_DIRECTORY)
+            return 0;
+        if ((ofl & (YE_O_CREAT | YE_O_TMPFILE)) || ((ofl & (YE_O_ACCMODE | YE_O_TRUNC)) && YE_ON(YE_K_FILE_WRITE)) ||
+            ((ofl & YE_O_ACCMODE) != 1 && ((ye_c.flags & YE_CFG_WATCH) || YE_ON(YE_K_FILE_READ))) || YE_ON(YE_K_RAWDEV))
             return ye_sc_open(ret, hf, ((ofl & (YE_O_CREAT | YE_O_EXCL)) == (YE_O_CREAT | YE_O_EXCL) ? YE_HOW_SURE : 0) |
                                        (ofl & YE_O_TRUNC ? YE_HOW_TRUNC : 0));
         return 0;
     case YE_SC_CREAT:
         return ret >= 0 ? ye_sc_open(ret, hf, YE_HOW_TRUNC) : 0;
-    case YE_SC_OPENAT2:                                  /* flags live in user memory: no pre-filter, no certainty */
-        return ret >= 0 ? ye_sc_open(ret, hf, 0) : 0;
+    case YE_SC_OPENAT2:                                  /* flags live in user memory: no filter in front, no certainty */
+        if (ret < 0)
+            return 0;
+        bpf_probe_read_user(&ofl, sizeof(ofl), (void *)a2);
+        return ye_sc_open(ret, hf, YE_HOW_EMPTY | (ofl & YE_O_TRUNC ? YE_HOW_TRUNC : 0));
+    case YE_SC_OPENHANDLE:                               /* the flags are in the same place as those of openat */
+        if (ret < 0)
+            return 0;
+        ye_sc_op(YE_CH(YE_SC_HANDLE, hf), a0, a1, a2, 0);
+        return ye_sc_open(ret, hf, a2 & YE_O_TRUNC ? YE_HOW_TRUNC : 0);
     case YE_SC_UNLINK:
-        return ret == 0 ? ye_sc_path1(YE_K_FILE_DELETE, YE_AT_FDCWD, a0, 0, hf) : 0;
-    case YE_SC_UNLINKAT:
-        /* With AT_REMOVEDIR the call removes a directory. Directories are not reported. */
-        return ret == 0 && !(a2 & YE_AT_REMOVEDIR) ? ye_sc_path1(YE_K_FILE_DELETE, a0, a1, 0, hf) : 0;
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_FILE_DELETE, hf), YE_AT_FDCWD, a0, 0, 0) : 0;
+    case YE_SC_RMDIR:
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_RMDIR, hf), YE_AT_FDCWD, a0, 0, 0) : 0;
+    case YE_SC_UNLINKAT:                                 /* with AT_REMOVEDIR the call removes a directory */
+        return ret == 0 ? ye_sc_path1(YE_KH(a2 & YE_AT_REMOVEDIR ? YE_K_RMDIR : YE_K_FILE_DELETE, hf), a0, a1, 0, 0) : 0;
+    case YE_SC_MKDIR:
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_DIR, hf), YE_AT_FDCWD, a0, a1, 0) : 0;
+    case YE_SC_MKDIRAT:
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_DIR, hf), a0, a1, a2, 0) : 0;
+    case YE_SC_MKNOD:
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_FILE_NODE, hf), YE_AT_FDCWD, a0, a1, a2) : 0;
+    case YE_SC_MKNODAT:
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_FILE_NODE, hf), a0, a1, a2, a3) : 0;
+#if defined(__TARGET_ARCH_arm64)                         /* 32-bit ARM starts a pair of arguments at an even register */
+    case YE_SC_TRUNCATE64:
+        a1 = a2 | a3 << 32;
+        goto cut;
+    case YE_SC_FTRUNCATE64:
+        a1 = a2 | a3 << 32;
+        goto fcut;
+#else
+    case YE_SC_TRUNCATE64:
+        a1 |= a2 << 32;
+        goto cut;
+    case YE_SC_FTRUNCATE64:
+        a1 |= a2 << 32;
+        goto fcut;
+#endif
+    case YE_SC_TRUNCATE:
+    cut:
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_FILE_WRITE, hf | YE_FL_TRUNCATED), YE_AT_FDCWD, a0, 0, a1) : 0;
+    case YE_SC_FTRUNCATE:
+    fcut:
+        return ret == 0 ? ye_sc_fdattr(YE_K_FILE_WRITE, (int)a0, a1, a1 >> 32, hf) : 0;
+    case YE_SC_UTIMENSAT:                                /* without a path: the descriptor itself */
+        return ret == 0 ? ye_sc_times(YE_TF_TIMESPEC | !!compat | (a1 ? 0 : YE_BYFD) | hf << 8, a0, a1, a2) : 0;
+    case YE_SC_UTIMENSAT64:
+        return ret == 0 ? ye_sc_times(YE_TF_TIMESPEC | (a1 ? 0 : YE_BYFD) | hf << 8, a0, a1, a2) : 0;
+    case YE_SC_UTIMES:
+        return ret == 0 ? ye_sc_times(YE_TF_TIMEVAL | !!compat | hf << 8, YE_AT_FDCWD, a0, a1) : 0;
+    case YE_SC_FUTIMESAT:
+        return ret == 0 ? ye_sc_times(YE_TF_TIMEVAL | !!compat | (a1 ? 0 : YE_BYFD) | hf << 8, a0, a1, a2) : 0;
+    case YE_SC_UTIME:
+        return ret == 0 ? ye_sc_times(YE_TF_UTIMBUF | !!compat | hf << 8, YE_AT_FDCWD, a0, a1) : 0;
+    case YE_SC_RMXATTR:
+        return ret == 0 ? ye_sc_attr(YE_AT_REMOVE | hf << 8, YE_AT_FDCWD, a0, a1, 0) : 0;
+    case YE_SC_FRMXATTR:
+        return ret == 0 ? ye_sc_attr(YE_AT_REMOVE | YE_BYFD | hf << 8, a0, 0, a1, 0) : 0;
+    case YE_SC_RMXATTRAT:
+        return ret == 0 ? ye_sc_attr(YE_AT_REMOVE | (a1 ? 0 : YE_BYFD) | hf << 8, a0, a1, a3, 0) : 0;
+    case YE_SC_SETATTR: {                                /* the flags are the first member of the structure */
+        __u64 x = 0;
+
+        if (ret)
+            return 0;
+        bpf_probe_read_user(&x, sizeof(x), (void *)a2);
+        return ye_sc_attr(YE_AT_XFLAGS | (a1 ? 0 : YE_BYFD) | hf << 8, a0, a1, 0, x);
+    }
+    case YE_SC_IOCTL: {                                  /* ye_exit_sys lets three requests in */
+        __u32 x = 0;
+
+        if (ret)
+            return 0;
+        if ((__u32)a1 == YE_TIOCSTI)
+            return ye_sc_op(YE_CH(YE_SC_TIOCSTI, hf), a0, 0, 0, 0);
+        bpf_probe_read_user(&x, sizeof(x), (void *)a2);
+        return ye_sc_attr(((__u32)a1 == YE_FS_IOC_FSSETXATTR ? YE_AT_XFLAGS : YE_AT_IFLAGS) | YE_BYFD | hf << 8, a0, 0, 0, x);
+    }
+    case YE_SC_EXEC: case YE_SC_EXECAT: case YE_SC_MODLOAD:
+        return 0;                                       /* only refusals are of interest, and are gone by now */
+    case YE_SC_CONNECT:
+        return ret == 0 && ye_unix_watched((int)a0) ? ye_sc_op(YE_CH(YE_SC_UNIXCONN, hf), (int)a0, a1, a2, 0) : 0;
+    case YE_SC_LISTEN:
+        return ye_sc_listen((int)a0, ret, hf);
     case YE_SC_RENAME:
         return ret == 0 ? ye_sc_path2(YE_KH(YE_K_FILE_RENAME, hf), YE_AT_FDCWD, a0, YE_AT_FDCWD, a1) : 0;
     case YE_SC_RENAMEAT:
         return ret == 0 ? ye_sc_path2(YE_KH(YE_K_FILE_RENAME, hf), a0, a1, a2, a3) : 0;
+    case YE_SC_RENAMEAT2:
+        return ret == 0 ? ye_sc_path2(YE_KHF(YE_K_FILE_RENAME, hf, a4), a0, a1, a2, a3) : 0;
     case YE_SC_LINK:
         return ret == 0 ? ye_sc_path2(YE_KH(YE_K_FILE_LINK, hf), YE_AT_FDCWD, a0, YE_AT_FDCWD, a1) : 0;
     case YE_SC_LINKAT:
@@ -1957,11 +2685,19 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
     case YE_SC_SYMLINKAT:
         return ret == 0 ? ye_sc_symlink(a0, a1, a2, hf) : 0;
     case YE_SC_CHMOD:
-        return ret == 0 ? ye_sc_path1(YE_K_FILE_CHMOD, YE_AT_FDCWD, a0, a1, hf) : 0;
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_FILE_CHMOD, hf), YE_AT_FDCWD, a0, a1, 0) : 0;
     case YE_SC_FCHMODAT:
-        return ret == 0 ? ye_sc_path1(YE_K_FILE_CHMOD, a0, a1, a2, hf) : 0;
+        return ret == 0 ? ye_sc_path1(YE_KH(YE_K_FILE_CHMOD, hf), a0, a1, a2, 0) : 0;
     case YE_SC_FCHMOD:
         return ret == 0 ? ye_sc_fdattr(YE_K_FILE_CHMOD, (int)a0, a1, 0, hf) : 0;
+    case YE_SC_CHOWN16:                                  /* 16 bits each, and 65535 for "leave it" */
+        a1 = (__u16)a1 == 0xffff ? 0xffffffff : (__u16)a1;
+        a2 = (__u16)a2 == 0xffff ? 0xffffffff : (__u16)a2;
+        return ret == 0 ? ye_sc_chown(YE_AT_FDCWD, a0, a1, a2, hf) : 0;
+    case YE_SC_FCHOWN16:
+        a1 = (__u16)a1 == 0xffff ? 0xffffffff : (__u16)a1;
+        a2 = (__u16)a2 == 0xffff ? 0xffffffff : (__u16)a2;
+        return ret == 0 ? ye_sc_fdattr(YE_K_FILE_CHOWN, (int)a0, a1, a2, hf) : 0;
     case YE_SC_CHOWN:
         return ret == 0 ? ye_sc_chown(YE_AT_FDCWD, a0, a1, a2, hf) : 0;
     case YE_SC_FCHOWNAT:
@@ -1977,6 +2713,7 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
     case YE_SC_MEMFD:
         return ret >= 0 ? ye_sc_memfd(ret, a1, hf) : 0;
     case YE_SC_PTRACE:
+        a0 = nr == 521 ? (__u32)a0 : a0;                 /* x32: the kernel takes 32 bits of the request */
         if (ret == 0 && (a0 == YE_PTRACE_ATTACH || a0 == YE_PTRACE_SEIZE || a0 == YE_PTRACE_TRACEME))
             return ye_sc_ptrace(a0, a1, hf);
         return 0;
@@ -1998,14 +2735,38 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
         return ye_socketcall(a0, a1, ret, hf);
 #endif
     case YE_SC_RAWSOCK:
-        a0 = (__u32)a0;
-        if (ret >= 0 && (a0 == YE_AF_PACKET || ((a0 == YE_AF_INET || a0 == YE_AF_INET6) && (a1 & 0xf) == YE_SOCK_RAW)))
-            return ye_sc_op(YE_CH(cls, hf), a0, a1, a2, a3);
-        return 0;
+        return ret >= 0 && ye_is_raw(a0, a1) ? ye_sc_op(YE_CH(cls, hf), (__u32)a0, a1, a2, a3) : 0;
+    case YE_SC_ADJTIME: case YE_SC_CLOCKADJ:             /* what time daemons do all day moves no clock */
+        if (ret < 0 || !ye_is_step(cls == YE_SC_ADJTIME ? a0 : a1))
+            return 0;
+        break;
+    case YE_SC_KILL: case YE_SC_TGKILL: case YE_SC_TKILL: case YE_SC_PIDFDKILL:
+        if (!ye_is_signal(cur, cls, a0, cls == YE_SC_TGKILL ? a2 : a1))
+            return 0;
+        break;
     }
-    if (cls >= YE_SC_OP_FIRST && ret >= 0)
+    if (cls >= YE_SC_OP_FIRST && (ret >= 0 || cls == YE_SC_OTHER))
         return ye_sc_op(YE_CH(cls, hf), a0, a1, a2, a3);
     return 0;
+}
+
+/* The result of a call. That of a 32-bit call has 32 bits; an error is negative in those, and on arm64
+ * the kernel hands it over without the sign. */
+static __always_inline long ye_result(long ret, __u32 compat) { return compat ? (int)ret : ret; }
+
+/* What can be told to be no event from the class and the result alone, before anything that costs: a call that
+ * failed for another reason than being forbidden, an exec that was not refused (it has a program of its
+ * own), one of the ioctl requests nobody asked about. */
+static __always_inline int ye_no_event(YE_REGS *regs, long ret, __u32 cls, __u32 compat)
+{
+    if (cls == YE_SC_IOCTL)
+        return !ye_ioctl_of(regs, compat);
+    if (cls == YE_SC_EXEC || cls == YE_SC_EXECAT)
+        return ret >= 0 || (ret != -YE_EPERM && ret != -YE_EACCES);
+    if (ret >= 0 || ret == -YE_EPERM || ret == -YE_EACCES)
+        return 0;
+    /* setfsuid has no errors; a mark has to be taken away also when the call failed (--verify-entry). */
+    return cls != YE_SC_OTHER && cls != YE_SC_SETFSID && cls != YE_SC_LISTEN && cls != YE_SC_SOCKETCALL && !(ye_c.flags & YE_CFG_VERIFY_ENTRY);
 }
 
 /* The syscall-exit program: one for the file module, the kernel module's memfd, ptrace,
@@ -2018,6 +2779,9 @@ static __always_inline int ye_exit_sys(YE_REGS *regs, long ret, int second)
     __u32 cls = ye_class(cur, 1, nr, &compat);
 
     if (!cls)
+        return 0;
+    ret = ye_result(ret, compat);
+    if (ye_no_event(regs, ret, cls, compat))
         return 0;
     if (ye_done_by_first(YE_T_SYS, second, 0))
         return 0;
@@ -2039,6 +2803,9 @@ int BPF_PROG(ye_sys_exit_c, YE_REGS *regs, long ret)
 
     if (!cls)
         return 0;
+    ret = ye_result(ret, compat);
+    if (ye_no_event(regs, ret, cls, compat))
+        return 0;
     ye_enter();
     ye_exit_work(regs, ret, cur, 0, nr, cls, compat);
     ye_leave();
@@ -2051,7 +2818,8 @@ int BPF_PROG(ye_sys_exit_c, YE_REGS *regs, long ret)
  * connector is recorded at SYN_SENT (its own context); the outcome arrives later, often in
  * softirq context where "current" is whoever happened to be running. */
 /* sk: the socket. oldstate, newstate: TCP states.
- *   to LISTEN                        a listening socket: record from the caller of listen()
+ *   to LISTEN                        a listening socket: record from the caller of listen(). One that was
+ *                                    never bound has no port yet: see ye_sc_listen
  *   to SYN_SENT                      a connect was started: remember the caller, no record
  *   SYN_SENT (or SYN_RECV, see below) to ESTABLISHED: the connect succeeded
  *                                    to CLOSE: it failed; sk_err says how (refused, timed out)
@@ -2089,6 +2857,15 @@ static __always_inline int ye_tcp_change(struct sock *sk, int oldstate, int news
     }
     if (newstate == YE_TCP_LISTEN) {
         kind = YE_K_TCP_LISTEN;
+        if (!BPF_CORE_READ(sk, __sk_common.skc_num) && !(bpf_core_field_exists(t->io_uring) && BPF_CORE_READ(t, io_uring))) {
+            /* The note goes to the thread: a thread id is never a kernel address. A process that uses
+             * io_uring may listen through it, without the system call, and is reported here, with port 0. */
+            struct ye_owner o = { .quiet = YE_LISTENS };
+
+            key = bpf_get_current_pid_tgid();
+            bpf_map_update_elem(&ye_sock, &key, &o, BPF_ANY);
+            return 0;
+        }
         if (!ye_rate_ok(BPF_CORE_READ(t, tgid), kind))
             return 0;
         ye_fill_hdr(&r.h, kind, t);
@@ -2169,57 +2946,61 @@ int BPF_PROG(ye_tcp_state_t, struct sock *sk, int oldstate, int newstate) { retu
 #define YE_REPLY_PLACES 8
 #define YE_DNS_MAX 256          /* bytes of a query that are kept: the longest name is 255 */
 struct ye_rec_dns { struct ye_hdr h; struct ye_tlv t1; struct ye_sock s; struct ye_tlv t2; __u8 m[YE_DNS_MAX]; } YE_REC;
-struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 4); __type(key, __u32); __type(value, struct ye_rec_dns); } ye_dnsbuf SEC(".maps");
-
-/* Where the first byte to send is, in the memory of the process. The data is one buffer or a
- * list of them; of a list only the first is looked at, which holds the whole of a DNS query
- * from every resolver library known to this project. */
-static __always_inline void *ye_first_buf(struct msghdr *msg, __u64 *len)
-{
-    struct iov_iter *it = &msg->msg_iter;
-    struct iov_iter___ubuf *u = (void *)it;
-    const struct iovec *v;
-    struct iovec first = {};
-
-    if (bpf_core_field_exists(u->ubuf) && bpf_core_enum_value_exists(enum iter_type___ye, ITER_UBUF___ye) &&
-        BPF_CORE_READ(u, iter_type) == bpf_core_enum_value(enum iter_type___ye, ITER_UBUF___ye)) {
-        *len = BPF_CORE_READ(u, count);
-        return BPF_CORE_READ(u, ubuf);
-    }
-    struct iov_iter___new *n = (void *)it;
-    if (bpf_core_field_exists(n->__iov))
-        v = BPF_CORE_READ(n, __iov);
-    else
-        v = BPF_CORE_READ((struct iov_iter___old *)it, iov);
-    bpf_probe_read_kernel(&first, sizeof(first), v);
-    *len = first.iov_len;
-    return first.iov_base;
-}
+/* The record under construction, and room behind it that a read may run into but never does: the verifier
+ * knows the place and the length of a piece only one by one, not that they add up to what fits. */
+struct ye_dnsbuf_v { struct ye_rec_dns r; __u8 spill[YE_DNS_MAX]; };
+struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 4); __type(key, __u32); __type(value, struct ye_dnsbuf_v); } ye_dnsbuf SEC(".maps");
 
 /* The report of a DNS query, for which the caller has put the addresses into this CPU's
- * ye_dnsbuf. buf, n: the data and its length. which: the buffer, one for each program and each
+ * ye_dnsbuf. base, n: the data, either one buffer and its length or (YE_DNS_LIST in which) an array
+ * of struct iovec and how many. which: the buffer for the record, one for each program and each
  * copy of it, because one can be preempted by another. When it was a query the record's kind says
  * so afterwards (YE_K_DNS); it is 0 when the data is something else that merely goes to port 53. The
  * answer does not travel as the return value because kernels of the 5.9 generation (RHEL 8.4)
- * insist that a global function in such a program returns 0. */
-__noinline int ye_dns(__u64 buf, __u64 n, __u32 which)
+ * insist that a global function in such a program returns 0.
+ * The data is one buffer or a list of them. Resolver libraries use one, or two (the message behind
+ * two bytes of length, over TCP); the first YE_DNS_PARTS are put together here, so that a query cut in
+ * two is still one. */
+#define YE_DNS_PARTS 4
+#define YE_DNS_LIST 4
+__noinline int ye_dns(__u64 base, __u64 n64, __u32 which)
 {
-    __u32 z = which & 3;
+    __u32 z = which & 3, off = 0, cut = 0, parts = !(which & YE_DNS_LIST) ? 1 : n64 > YE_DNS_PARTS ? YE_DNS_PARTS : n64;
     struct ye_rec_dns *r = bpf_map_lookup_elem(&ye_dnsbuf, &z);
 
-    if (!r || n < 17)                                   /* a header (12) and the shortest question (5) */
+    if (!r)
         return 0;
-    __u32 len = n > YE_DNS_MAX - 1 ? YE_DNS_MAX - 1 : n;
     __builtin_memset(r->m, 0, sizeof(r->m));
-    if (bpf_probe_read_user(r->m, len & (YE_DNS_MAX - 1), (void *)buf))
-        return 0;
-    /* A query (the top bit of the flags is 0) with one question, which is what resolvers send. */
-    if ((r->m[2] & 0x80) || r->m[4] || r->m[5] != 1)
+    for (int i = 0; i < YE_DNS_PARTS; i++) {
+        struct iovec part = { (void *)base, n64 };
+        __u32 n;
+
+        if (i >= parts || off >= YE_DNS_MAX - 1)
+            break;
+        if ((which & YE_DNS_LIST) && bpf_probe_read_kernel(&part, sizeof(part), (struct iovec *)base + i))
+            return 0;
+        n = part.iov_len > YE_DNS_MAX - 1 - off ? YE_DNS_MAX - 1 - off : part.iov_len;
+        asm volatile("" : "+r"(n), "+r"(off));          /* or the compiler drops the two limits as needless, and the verifier misses them */
+        n &= YE_DNS_MAX - 1;
+        if (n && bpf_probe_read_user(r->m + (off & (YE_DNS_MAX - 1)), n, part.iov_base)) {
+            cut = 1;                                    /* not in memory at the moment; the send will bring it there */
+            break;
+        }
+        off += n;
+    }
+    /* A header (12) and the shortest question (5). What is cut into crumbs is no resolver's work. */
+    if (off < 17 && (which & YE_DNS_LIST) && n64 > YE_DNS_PARTS)
+        cut = 1;
+    /* A query (the top bit of the flags is 0) with one question, which is what resolvers send. One that cannot
+     * be read is reported without its name. */
+    if (!cut && (off < 17 || (r->m[2] & 0x80) || r->m[4] || r->m[5] != 1))
         return 0;
     struct task_struct *t = (void *)bpf_get_current_task();
     ye_fill_hdr(&r->h, YE_K_DNS, t);
     if (!ye_rate_ok(r->h.tgid, YE_K_DNS))
         return 0;
+    if (cut)
+        r->h.flags |= YE_FL_UFAULT;
     r->h.len = sizeof(*r);
     r->t1.id = YE_F_SOCK;
     r->t1.len = sizeof(r->s);
@@ -2228,11 +3009,33 @@ __noinline int ye_dns(__u64 buf, __u64 n, __u32 which)
     return ye_submit(r, sizeof(*r), YE_K_DNS);
 }
 
+/* Where the data of a message is: see ye_dns. The branches for the kernels of other times are gone before
+ * the verifier looks (the results of the two questions are known when the program is loaded). */
+static __always_inline void ye_dns_of(struct msghdr *msg, __u32 which)
+{
+    struct iov_iter *it = &msg->msg_iter;
+    struct iov_iter___ubuf *u = (void *)it;
+    struct iov_iter___new *in = (void *)it;
+    __u64 v;
+
+    if (bpf_core_field_exists(u->ubuf) && bpf_core_enum_value_exists(enum iter_type___ye, ITER_UBUF___ye) &&
+        BPF_CORE_READ(u, iter_type) == bpf_core_enum_value(enum iter_type___ye, ITER_UBUF___ye)) {
+        ye_dns((__u64)BPF_CORE_READ(u, ubuf), BPF_CORE_READ(u, count), which);
+        return;
+    }
+    if (bpf_core_field_exists(in->__iov))
+        v = (__u64)BPF_CORE_READ(in, __iov);
+    else
+        v = (__u64)BPF_CORE_READ((struct iov_iter___old *)it, iov);
+    ye_dns(v, BPF_CORE_READ(it, nr_segs), which | YE_DNS_LIST);
+}
+
 static __always_inline int ye_udp_send(struct sock *sk, struct msghdr *msg, int v6, int second)
 {
     struct task_struct *t = (void *)bpf_get_current_task();
     struct ye_rec_tcp r = {};
     void *to = BPF_CORE_READ(msg, msg_name);
+    __u32 tolen = BPF_CORE_READ(msg, msg_namelen);
     __u16 fam = v6 ? YE_AF_INET6 : YE_AF_INET;
 
     /* The local end from the socket. The remote end is what the caller named, or on a connected
@@ -2242,10 +3045,16 @@ static __always_inline int ye_udp_send(struct sock *sk, struct msghdr *msg, int 
         struct { __u16 family; __be16 port; __u8 rest[24]; } a = {};   /* sockaddr_in or sockaddr_in6 */
 
         /* Shorter than an address: the send will fail, and what lies there is not the caller's. */
-        if (BPF_CORE_READ(msg, msg_namelen) < (v6 ? 24 : 16) || bpf_probe_read_kernel(&a, v6 ? sizeof(a) : 16, to))
+        if (tolen < 2 || bpf_probe_read_kernel(&a.family, 2, to))
             return 0;
-        if (v6 && a.family != YE_AF_INET6)
-            return 0;                                   /* an IPv4 address: udp_sendmsg is called for it */
+        /* An IPv6 socket takes "no family" for "no address": the datagram goes to the peer it is
+         * connected to. An IPv4 socket takes it for IPv4. */
+        if (v6 && a.family == YE_AF_UNSPEC)
+            goto peer;
+        if (v6 ? a.family != YE_AF_INET6 : a.family != YE_AF_INET && a.family != YE_AF_UNSPEC)
+            return 0;                                   /* an IPv4 address on an IPv6 socket: udp_sendmsg is called for it */
+        if (tolen < (v6 ? 24 : 16) || bpf_probe_read_kernel(&a, v6 ? sizeof(a) : 16, to))
+            return 0;
         r.s.rport = bpf_ntohs(a.port);
         __builtin_memset(r.s.raddr, 0, sizeof(r.s.raddr));
         if (v6)
@@ -2254,6 +3063,7 @@ static __always_inline int ye_udp_send(struct sock *sk, struct msghdr *msg, int 
             __builtin_memcpy(r.s.raddr, a.rest, 4);
     }
     __u64 hi, lo;
+peer:
     __builtin_memcpy(&hi, r.s.raddr, 8);
     __builtin_memcpy(&lo, r.s.raddr + 8, 8);
     if (v6 && !hi && (lo & 0xffffffffULL) == 0xffff0000ULL)
@@ -2263,13 +3073,11 @@ static __always_inline int ye_udp_send(struct sock *sk, struct msghdr *msg, int 
     if (r.s.rport == 53 && YE_ON(YE_K_DNS)) {
         __u32 z = v6 | second << 1;
         struct ye_rec_dns *d = bpf_map_lookup_elem(&ye_dnsbuf, &z);
-        __u64 n = 0;
-        void *buf = ye_first_buf(msg, &n);
 
         if (d) {
             d->s = r.s;
             d->h.kind = 0;
-            ye_dns((__u64)buf, n, z);
+            ye_dns_of(msg, z);
             if (d->h.kind == YE_K_DNS)
                 return 0;
         }
@@ -2368,10 +3176,10 @@ static __always_inline int ye_may_audit(const struct cred *c)
     return ((caps >> YE_CAP_AUDIT_WRITE) & 1) && BPF_CORE_READ(c, user_ns) && BPF_CORE_READ(c, user_ns, level) == 0;
 }
 
-/* The types that say something about users: the same list as wanted_type() in kern/audit.c. */
+/* The types that say something about users or services: the same list as wanted_type() in kern/audit.c. */
 static __always_inline int ye_audit_type(__u32 t)
 {
-    return (t >= 1100 && t <= 1102) || t == 1105 || t == 1106 || t == 1108 || t == 1109 || (t >= 1112 && t <= 1117) || t == 1123 || t == 1132 || t == 1133;
+    return (t >= 1100 && t <= 1102) || t == 1105 || t == 1106 || (t >= 1107 && t <= 1109) || (t >= 1112 && t <= 1117) || t == 1123 || (t >= 1130 && t <= 1133);
 }
 
 /* Read the message into the ring and submit it. room is a constant and a power of two: what is asked of the ring has to

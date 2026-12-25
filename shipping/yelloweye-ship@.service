@@ -36,6 +36,10 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+# What runs here has the secret in its memory: no core dump, which would put it on the disk. It sees no
+# processes of other accounts. The secrets of other destinations: setup.sh, 20-secrets-of-others.conf.
+LimitCORE=0
+ProtectProc=invisible
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes

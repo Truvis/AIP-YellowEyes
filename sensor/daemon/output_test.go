@@ -319,7 +319,7 @@ func readLines(t *testing.T, path string) []int64 {
 }
 
 // One file per UTC hour, named after the hour of the event. An event stamped just before
-// the hour that arrives just after it goes to the file of its own hour.
+// the hour that arrives just after it goes to the file that is being written: a reader may be done with the old one.
 func TestFileSinkRotatesByHour(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "out")
 	if err := prepareDir(dir, -1); err != nil {
@@ -337,7 +337,7 @@ func TestFileSinkRotatesByHour(t *testing.T) {
 		}
 	}
 	s.Close()
-	for name, want := range map[string][]int64{"events-2026010110.json": {1, 3}, "events-2026010111.json": {2}, "events-2026010112.json": {4}} {
+	for name, want := range map[string][]int64{"events-2026010110.json": {1}, "events-2026010111.json": {2, 3}, "events-2026010112.json": {4}} {
 		got := readLines(t, filepath.Join(dir, name))
 		if len(got) != len(want) || got[0] != want[0] || got[len(got)-1] != want[len(want)-1] {
 			t.Errorf("%s holds events %v, want %v", name, got, want)
