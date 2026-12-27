@@ -14,7 +14,7 @@
 import argparse, glob, json, os, re, shlex, subprocess, sys, tempfile
 import yaml
 KIT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DOCS = ["README.md", "INSTALL.md", "shipping/README.md", "sensor/README.md", "sensor/TROUBLESHOOTING.md", "DEPLOY-AND-TEST.md", "exec-corpus/README.md", "SECURITY-AND-PERFORMANCE.md"]
+DOCS = ["README.md", "INSTALL.md", "shipping/README.md", "shipping/RECEIVERS.md", "sensor/README.md", "sensor/TROUBLESHOOTING.md", "DEPLOY-AND-TEST.md", "exec-corpus/README.md", "SECURITY-AND-PERFORMANCE.md"]
 bad, count = [], {}
 
 
@@ -108,7 +108,7 @@ def main():
             given = {x.split("=")[0] for i, x in enumerate(argv) if i and argv[i - 1] == "--set"}
             made = (("_URL", "https://x.example.com"), ("_ENDPOINT", "https://x.example.com"), ("_STRING", "BlobEndpoint=https://x.blob.core.windows.net;SharedAccessSignature=sv=1"), ("_ID", "dcr-1"),
                     ("_ADDRESS", "x.example.com:6514"), ("_BROKERS", "x.example.com:9092"), ("_REGION", "eu-central-1"), ("_FILE", f"{d}/file"), ("_DIR", d))
-            open(f"{d}/file", "w").write("x\n"); extra = {"elastic": ["ELASTIC_API_KEY"], "kafka": ["KAFKA_PASSWORD"] * ("KAFKA_USER" in given)}.get(dest, [])
+            open(f"{d}/file", "w").write("x\n"); extra = {"elastic": ["ELASTIC_API_KEY"], "kafka": ["KAFKA_PASSWORD"] * ("KAFKA_USER" in given), "http": ["HTTP_AUTH_VALUE"] * ("HTTP_AUTH_HEADER" in given)}.get(dest, [])
             with open(secret, "w") as fh:
                 for k in [k for kind, k, more in head if not more and k not in given] + extra:
                     fh.write(f"{k}={next((v for e, v in made if k.endswith(e)), 'made-up')}\n")

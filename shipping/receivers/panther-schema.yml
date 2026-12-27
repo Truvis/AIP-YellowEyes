@@ -1,0 +1,162 @@
+# Panther's schema for Yelloweye's events in the Defender format, one field for each column of sentinel/table.json
+# that the sensor fills. In the console: Schemas, Create New; or with the Panther Analysis Tool:
+#
+#   panther_analysis_tool update-custom-schemas --path DIRECTORY
+#
+# Tested with pantherlog 1.132: exec-corpus/shipping/receivers.py.
+schema: Custom.Yelloweye
+description: Process, file, network, kernel and logon events of Linux hosts, from the Yelloweye sensor
+referenceURL: https://github.com/Truvis/AIP-YellowEyes#output
+fields:
+  - name: TimeGenerated
+    required: true
+    description: "Event time (UTC) from the sensor"
+    type: timestamp
+    timeFormats: [rfc3339]
+    isEventTime: true
+  - name: DeviceName
+    required: true
+    description: "Hostname"
+    type: string
+    indicators: [hostname]
+  - name: DeviceId
+    required: true
+    description: "/etc/machine-id"
+    type: string
+  - name: SensorBootId
+    required: true
+    description: "/proc/sys/kernel/random/boot_id; scopes ReportId"
+    type: string
+  - name: SensorVersion
+    required: true
+    description: "Sensor build; synthetic-* for generated test data"
+    type: string
+  - name: ActionType
+    required: true
+    description: "ProcessCreated, FileCreated, ConnectionRequest, SensorHeartbeat, ..."
+    type: string
+  - name: ReportId
+    required: true
+    description: "Per-boot sequence number; gaps mean loss or tampering"
+    type: bigint
+  - name: FileName
+    description: "Image (process events) or target (file events), base name"
+    type: string
+  - name: FolderPath
+    description: "Full path including the file name"
+    type: string
+  - name: SHA256
+    description: "SHA256 of FolderPath"
+    type: string
+    indicators: [sha256]
+  - name: FileSize
+    description: "Bytes"
+    type: bigint
+  - name: FileMode
+    description: "Octal mode, e.g. 4755: of the program for ProcessCreated, after the change for FileModeChanged"
+    type: string
+  - name: PreviousFileName
+    description: "Rename source name"
+    type: string
+  - name: PreviousFolderPath
+    description: "Rename source path"
+    type: string
+  - name: ProcessId
+    description: "PID (tgid) of the process the event is about"
+    type: bigint
+  - name: ProcessCommandLine
+    description: "argv joined with spaces"
+    type: string
+  - name: ProcessCreationTime
+    description: "Exec time"
+    type: timestamp
+    timeFormats: [rfc3339]
+  - name: ProcessUniqueId
+    description: "Stable process identity: boot id, pid, start time"
+    type: string
+  - name: ProcessComm
+    description: "Kernel comm (memfd:<name> for fileless execs on newer kernels)"
+    type: string
+  - name: ExecPath
+    description: "Path exactly as passed to exec, e.g. /dev/fd/4"
+    type: string
+  - name: ProcessCurrentDirectory
+    description: "cwd at exec"
+    type: string
+  - name: ProcessTty
+    description: "Controlling tty, empty if none"
+    type: string
+  - name: IsMemfdExec
+    description: "Image is a memfd (fileless execution)"
+    type: boolean
+  - name: IsLoaderExec
+    description: "Image is the dynamic loader; the real program is in argv"
+    type: boolean
+  - name: AccountName
+    description: "User name for the uid"
+    type: string
+    indicators: [username]
+  - name: AccountUid
+    description: "uid"
+    type: bigint
+  - name: LoginUid
+    description: "Kernel loginuid (auditd auid); survives sudo"
+    type: bigint
+  - name: LoginSessionId
+    description: "Kernel audit session id (auditd ses)"
+    type: bigint
+  - name: LogonType
+    description: "Logon events: Interactive, RemoteInteractive, Batch, Service or Other"
+    type: string
+  - name: ContainerId
+    description: "From the cgroup path, empty on the host"
+    type: string
+  - name: UnitName
+    description: "systemd unit (service or scope) of the acting process, from its cgroup"
+    type: string
+  - name: InitiatingProcessFileName
+    description: "Parent (process events) or actor (other events)"
+    type: string
+  - name: InitiatingProcessFolderPath
+    type: string
+  - name: InitiatingProcessSHA256
+    description: "SHA256 of InitiatingProcessFolderPath, when it was hashed at exec"
+    type: string
+    indicators: [sha256]
+  - name: InitiatingProcessId
+    type: bigint
+  - name: InitiatingProcessCommandLine
+    type: string
+  - name: InitiatingProcessCreationTime
+    type: timestamp
+    timeFormats: [rfc3339]
+  - name: InitiatingProcessUniqueId
+    type: string
+  - name: InitiatingProcessAccountName
+    type: string
+    indicators: [username]
+  - name: InitiatingProcessParentId
+    type: bigint
+  - name: InitiatingProcessParentFileName
+    type: string
+  - name: RemoteIP
+    type: string
+    indicators: [ip]
+  - name: RemotePort
+    type: int
+  - name: RemoteUrl
+    description: "DnsQuery: the name that was asked for"
+    type: string
+    indicators: [domain]
+  - name: LocalIP
+    type: string
+    indicators: [ip]
+  - name: LocalPort
+    type: int
+  - name: Protocol
+    description: "Tcp or Udp"
+    type: string
+  - name: AdditionalFields
+    description: "JSON text for anything structured (AMA JSON collection does not accept nesting)"
+    type: json
+    isEmbeddedJSON: true

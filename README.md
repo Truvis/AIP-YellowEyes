@@ -917,6 +917,8 @@ sudo ./setup.sh --status
 | A SIEM | [Splunk](shipping/README.md#splunk), [Elastic](shipping/README.md#elastic), [OpenSearch](shipping/README.md#opensearch), [CrowdStrike Falcon LogScale and Next-Gen SIEM](shipping/README.md#crowdstrike-falcon-logscale-and-next-gen-siem), [Google Security Operations](shipping/README.md#google-security-operations-chronicle), [Loki](shipping/README.md#grafana-loki), [Datadog](shipping/README.md#datadog), [Sentinel through its API](shipping/README.md#microsoft-sentinel-without-ama), [QRadar, ArcSight and Graylog by syslog](shipping/README.md#syslog-qradar-arcsight-graylog), [Cribl, Sumo Logic, Panther, Logstash by HTTP](shipping/README.md#any-http-collector) |
 | Out of a bucket again | [Athena, DuckDB, and the SIEMs that read buckets](shipping/README.md#from-a-bucket-into-a-siem) |
 
+**The other end.** What to set up in the SIEM or on the log server before the first host sends is in [`shipping/RECEIVERS.md`](shipping/RECEIVERS.md): steps for Splunk, LogScale, Google SecOps, QRadar, ArcSight, Graylog, OpenSearch, Logstash, Cribl, Panther and Sumo Logic, and [ready configurations](shipping/receivers/) for a central rsyslog or syslog-ng, Logstash, Graylog, Panther and Google SecOps.
+
 In a bucket the events are gzipped JSON lines, in directories by the hour in which they happened, which is what Athena, Spark, Splunk's and Elastic's S3 inputs and Sentinel's storage connector expect:
 
 ```text
@@ -1259,9 +1261,10 @@ Every measurement in this README comes from a test in this repository, and the r
 | Every combination of settings | `exec-corpus/config-matrix/matrix.py` | 11,628 configurations checked, 125 mistakes tried, 67 live runs that cover every pair of 29 settings, here and on Ubuntu 24.04: 0 wrong |
 | Every destination of the shipper: an outage, a kill, refused credentials | `exec-corpus/shipping/lab.py` | 60 of 60: 15 destinations in 20 set-ups, in both formats, with two versions of Vector; every event arrived ([table](exec-corpus/results/v12/shipping.md)) |
 | What the shipper does with everything a refusal can look like | `exec-corpus/shipping/lab.py --poison`, `guard.py` | 14 of 14: held up for the time that is set, then passed over with what shared a request with it, and the rest arrives. `guard.py`: 24 of 24, and 36 of 36 planted bugs caught |
+| The configurations for the receiving end, each run by the program it is for | `exec-corpus/shipping/receivers.py` | 5 of 5, every event as it was sent: rsyslog, syslog-ng, Logstash into Elasticsearch, Graylog, and Panther's schema in Panther's own tool. The sixth, the parser for Google SecOps, only by a reading of Google's documentation ([table](exec-corpus/results/v12/siem-receivers.md)) |
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | 59 of 59 |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
-| What the documentation shows | `exec-corpus/dev/docs_check.py` | 692 checks (381 links, 165 options, 77 shell blocks, 36 shipper settings, 15 configurations, 18 documents for leftovers): 0 wrong |
+| What the documentation shows | `exec-corpus/dev/docs_check.py` | 839 checks (472 links, 190 options, 93 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
 | Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,335 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |
@@ -1392,6 +1395,7 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 |---|---|
 | [`INSTALL.md`](INSTALL.md) | Installing, by distribution, by hand, without the internet, on many hosts. **Start here for a host** |
 | [`shipping/README.md`](shipping/README.md) | Sending the events to a SIEM, a bucket or a queue, with and without the kit's shipper |
+| [`shipping/RECEIVERS.md`](shipping/RECEIVERS.md) | The other end: setting up the SIEM or a central syslog server to receive them |
 | [`DEPLOY-AND-TEST.md`](DEPLOY-AND-TEST.md) | The runbook for Microsoft Sentinel: offline checks, lab hosts, deployment, canary, rollout. **Start here for Sentinel** |
 | [`sensor/README.md`](sensor/README.md) | The reference sensor in depth: modules, kernels, systemd versions, containers, syslog, tests |
 | [`sensor/TROUBLESHOOTING.md`](sensor/TROUBLESHOOTING.md) | Symptom, cause and fix for every fault provoked on the test VM |
@@ -1411,7 +1415,7 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 | `sentinel/functions/`, `sentinel/queries/` | KQL functions, health queries, hunting queries |
 | `get.sh` | The one-line installer |
 | `shipping/setup.sh`, `shipping/run.sh` | Sets up the shipper for a destination; keeps it from losing what a destination refuses |
-| `shipping/vector/`, `shipping/agents/`, `shipping/consumers/` | The 15 destinations; configurations for other agents; index templates, a bucket policy, SQL for Athena and DuckDB |
+| `shipping/vector/`, `shipping/agents/`, `shipping/receivers/`, `shipping/consumers/` | The 15 destinations; configurations for other agents; configurations and parsers for the receiving end; index templates, a bucket policy, SQL for Athena and DuckDB |
 | `exec-corpus/kernel-lab/` | Fetches the kernels of distributions and runs the sensor on each in QEMU |
 | `exec-corpus/distro-lab/` | Boots the publishers' cloud images and installs the kit with the one line |
 | `exec-corpus/config-matrix/` | Every combination of the settings through `--check-config`, and every pair of them live |

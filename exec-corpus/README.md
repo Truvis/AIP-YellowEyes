@@ -103,7 +103,7 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `kernel-lab/fetch.py`, `run.py`, `init.sh`, `table.py` | The telemetry acceptance test on the kernels of real distributions, in QEMU, without root (below) |
 | `distro-lab/fetch.py`, `run.py`, `images.py`, `acts.sh`, `syslog.sh`, `state.sh`, `audit-on.py`, `auditd.sh`, `table.py` | The one line on the publishers' own cloud images, in QEMU, without root (below) |
 | `config-matrix/matrix.py` | Every combination of the settings, checked and live (below) |
-| `shipping/lab.py`, `guard.py`, `agents.py`, `consumers.py` | Every destination of the shipper, the configurations for other agents, and the SQL files (below) |
+| `shipping/lab.py`, `guard.py`, `agents.py`, `receivers.py`, `consumers.py` | Every destination of the shipper, the configurations for other agents and for the receiving end, and the SQL files (below) |
 | `auditd/compare.py` | Does the sensor see what auditd sees? Both record the same 70 acts at the same time, auditd with a set of rules and the sensor with the configuration made from them; a key that only auditd has is a failure unless the test knows the reason (below) |
 | `auditd/as-verbose.rules` | Rules that ask auditd for about what the sensor reports as installed, for comparing the cost of the two |
 | `bench/` | Exec-storm cost of each observer; open-storm event loss by delivery shape; `sensorbench.py`, `syscall-tax.py` and `exit-cost.py` for the reference sensor, the first with `--audit-rules` for auditd too; `volume.py`, what each profile writes about the same work |
@@ -187,6 +187,7 @@ python3 -I lab.py --vector /path/to/vector --bare --only splunk  # Vector withou
 python3 -I lab.py --vector /path/to/vector --backlog 220 --only gcs  # three days of event files are waiting: memory, objects; two minutes, no docker for gcs
 python3 -I guard.py                                              # run.sh and a Vector that says what the test wants; a minute, no docker
 python3 -I agents.py                                             # Fluent Bit, Filebeat, the OpenTelemetry Collector, rsyslog
+python3 -I receivers.py --vector /path/to/vector --pantherlog /path/to/pantherlog   # rsyslog, syslog-ng, Logstash, Graylog, Panther's schema, the SecOps parser
 python3 -I consumers.py --vector /path/to/vector --events DIR    # needs duckdb and sqlglot
 ```
 
