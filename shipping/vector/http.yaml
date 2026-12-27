@@ -3,6 +3,7 @@
 #: setting  HTTP_AUTH_HEADER=Authorization   name of the header with the secret
 #: secret   HTTP_AUTH_VALUE?           its value, for example: Bearer 1234
 #: setting  HTTP_COMPRESSION=gzip      gzip or none
+#: setting  HTTP_BATCH_BYTES?          no request larger than this many bytes before compression, for a collector with a limit: 1000000
 #: file     TLS_CA_FILE?               certificate authority, for a server with a certificate of its own
 #: first    within a second
   # Vector reads a % in an address or a header as the beginning of a date. This is how to write one:
@@ -24,6 +25,10 @@ sinks:
     encoding: {codec: text}
     framing: {method: newline_delimited}
     healthcheck: {enabled: false}
+    # Vector counts what an event takes in its memory, which is about twice the line that is sent, so a
+    # request stays below this number, unless one event alone is larger. "max_bytes" stands first on purpose: by the other order run.sh
+    # knows the destinations that fill objects, and it would give this one other requests.
+    batch: {max_bytes: @HTTP_BATCH_BYTES@, timeout_secs: 1}
     # Try again whatever may pass, a token that ran out included. 400, 413 and 422 are about the events.
     retry_strategy: {type: custom, status_codes: [401, 403, 404, 405, 407, 408, 409, 410, 425, 429, 500, 501, 502, 503, 504, 507, 508, 509, 520, 521, 522, 523, 524, 525, 526, 529, 530]}
     acknowledgements: {enabled: true}

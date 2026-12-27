@@ -1,0 +1,13 @@
+rule "Yelloweye: the event as fields"
+// Graylog's pipeline rule for Yelloweye's events: System, Pipelines, Manage rules, Create Rule, Use Source
+// Code Editor. Connect the pipeline to the stream the events are in. Written for a "Syslog TCP" input.
+// Tested with 7.0: exec-corpus/shipping/receivers.py.
+when
+  to_string($message.application_name) == "yelloweye" && starts_with(to_string($message.message), "{")
+then
+  let event = parse_json(to_string($message.message));
+  // Every member becomes a field, under its own name: ActionType, DeviceName, ProcessCommandLine ...
+  // clean_fields: Graylog takes only letters, digits, _, -, . and @ in the name of a field.
+  set_fields(fields: to_map(event), clean_fields: true);
+  // The syslog header has the event's own time and host already: they are "timestamp" and "source".
+end

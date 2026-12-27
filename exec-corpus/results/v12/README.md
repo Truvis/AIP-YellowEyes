@@ -14,11 +14,12 @@ Sandbox: x86_64, 4 vCPUs, Ubuntu 24.04, kernel `6.18.44-fc-v5705`. That kernel i
 | `kernel-lab.md` | `kernel-lab/run.py`, `kernel-lab/table.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback |
 | `shipping.md` | `shipping/lab.py`, also with `--poison`, `--backlog` and `--bare`; `shipping/guard.py`, also with `--faults` | 60 of 60: 15 destinations in 20 set-ups, in both formats, with two versions of Vector; every event arrived. 14 of 14: held up for the time that is set, then passed over with what shared a request with it, and the rest arrives. `guard.py`: 24 of 24, and 36 of 36 planted bugs caught |
 | `agents.md` | `shipping/agents.py` | 4 of 4 agents in both formats: every event arrived |
+| `siem-receivers.md` | `shipping/receivers.py`, two days later than the rest | 5 of 5 configurations for the receiving end, run by the program they are for: every event arrived as it was sent. The parser for Google SecOps only by a reading of Google's documentation |
 | `consumers.md` | `shipping/consumers.py` | 11 of 11 |
 | `config-matrix.md` | `config-matrix/matrix.py --check --mistakes --live` | 11,628 configurations checked, 125 mistakes tried, 67 live runs that cover every pair of 29 settings, here and on Ubuntu 24.04: 0 wrong |
 | `oneline.md` | `sensor-security/oneline.sh` | 59 of 59 |
 | `docker.md` | `telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
-| `docs-check.txt` | `dev/docs_check.py` | 692 checks (381 links, 165 options, 77 shell blocks, 36 shipper settings, 15 configurations, 18 documents for leftovers): 0 wrong |
+| `docs-check.txt` | `dev/docs_check.py` | 839 checks (472 links, 192 options, 91 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
 | `exec-corpus.md` | `harness.sh` with `SENSOR_GLOB` | 30 of 30, against strace and an eBPF observer at the same time |
 | `telemetry-default.md` | `telemetry/run.sh` | 4,335 expectations, 0 fail |
 | `telemetry-verify-entry.md` | `SENSOR_ARGS=--verify-entry telemetry/run.sh` | 4,335 expectations, 0 fail |

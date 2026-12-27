@@ -15,6 +15,7 @@ yelloweyed ──► /var/log/yelloweye/events-YYYYMMDDHH.json ──┬─► A
 - [What you can count on](#what-you-can-count-on)
 - [Running it](#running-it)
 - [An agent you already have](#an-agent-you-already-have)
+- The other end: [setting up the SIEM or the log server](RECEIVERS.md)
 - [One host that sends for others](#one-host-that-sends-for-others)
 - [Without systemd, in a container, with your own Vector](#without-systemd-in-a-container-with-your-own-vector)
 - [What was tested, and against what](#what-was-tested-and-against-what)
@@ -77,6 +78,8 @@ When the destination confirms nothing within 45 seconds, `setup.sh` shows what i
 "Delivered" is the destination's answer, not a guess: the shipper's position in the files moves only when it has confirmed them. The program that does the work is [Vector](https://vector.dev) (MPL-2.0), one static file. `setup.sh` takes the one of the host if it is 0.60 or newer, and otherwise fetches 0.60.0 and compares it with the checksum written in the script. It runs under an account of its own, `yelloweye-ship`, that can read the event files and write its own directory, and nothing else.
 
 ## Destinations
+
+What has to be there **before** is said in short for each destination; [`RECEIVERS.md`](RECEIVERS.md) has the steps in the SIEM itself for Splunk, LogScale, Google SecOps, QRadar, ArcSight, Graylog, OpenSearch, Logstash, Cribl, Panther and Sumo Logic, and the configuration of a central rsyslog or syslog-ng.
 
 Below, `D` stands for `sudo /opt/yelloweye/shipping/setup.sh`. Every destination reached over HTTP also takes `HTTPS_PROXY=http://proxy.example.com:3128`. What signs in there goes through it as well, except for the address inside the machine at which a cloud gives it its role.
 
@@ -193,7 +196,7 @@ D logscale --set LOGSCALE_URL=https://cloud.community.humio.com --env-file /root
 
 ### Google Security Operations (Chronicle)
 
-**Before:** the customer ID, the key file of the ingestion service account, and a log type. There is no ready one for Yelloweye: request a custom log type in the console and give it a parser for JSON.
+**Before:** the customer ID, the key file of the ingestion service account, and a log type. There is no ready one for Yelloweye: make a custom log type in the console and give it the parser in [`receivers/secops-parser.conf`](receivers/secops-parser.conf) ([the steps](RECEIVERS.md#google-secops)).
 
 ```bash
 D secops --set SECOPS_CUSTOMER_ID=01234567-89ab-cdef-0123-456789abcdef --set SECOPS_LOG_TYPE=YELLOWEYE_CUSTOM --set GCP_CREDENTIALS_FILE=/root/ingestion.json
@@ -223,7 +226,7 @@ D datadog --set DATADOG_SITE=datadoghq.eu --env-file /root/datadog.env      # DA
 
 ### Syslog: QRadar, ArcSight, Graylog
 
-RFC 5424 with the JSON object as the message, one in a line, over TLS:
+RFC 5424 with the JSON object as the message, one in a line, over TLS. What to set up there: [QRadar](RECEIVERS.md#ibm-qradar), [ArcSight](RECEIVERS.md#arcsight), [Graylog](RECEIVERS.md#graylog), [a central rsyslog or syslog-ng](RECEIVERS.md#a-central-syslog-server).
 
 ```bash
 D syslog --set SYSLOG_ADDRESS=siem.example.com:6514 --set TLS_CA_FILE=/root/siem-ca.pem
@@ -233,11 +236,13 @@ Without TLS the sensor can do it alone, with less to install (`"options": {"sysl
 
 ### Any HTTP collector
 
-A POST with JSON lines, gzipped, and one header for the secret. That is what Cribl Stream (an HTTP source), Sumo Logic (an HTTP source), Panther (an HTTP log source), Logstash (the `http` input), Fluentd and another Vector take.
+A POST with JSON lines, gzipped, and one header for the secret. That is what [Cribl Stream](RECEIVERS.md#cribl-stream), [Sumo Logic](RECEIVERS.md#sumo-logic), [Panther](RECEIVERS.md#panther), [Logstash](RECEIVERS.md#logstash), Fluentd and another Vector take.
 
 ```bash
 D http --set HTTP_URL=https://collector.example.com/yelloweye --env-file /root/http.env      # HTTP_AUTH_VALUE=Bearer 1234
 ```
+
+Where a collector takes requests up to a certain size only, `--set HTTP_BATCH_BYTES=1000000` keeps all of them below it, counted before compression. Panther and Sumo Logic have such a limit, 1 MB. Without the setting a request can have some 5 MB when a lot is waiting.
 
 ## From a bucket into a SIEM
 
