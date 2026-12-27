@@ -241,34 +241,28 @@ The event is in `_raw`. A Parser function of the type JSON in the pipeline makes
 2. **The source.** *Log Sources, Create New, HTTP*, with this schema, authentication *Bearer*, and the token without the word `Bearer` ([Panther](https://docs.panther.com/data-onboarding/data-transports/http)). It takes some minutes until the address answers.
 
 ```bash
-D http --set HTTP_URL=https://logs.example.runpanther.net/http/0123 --env-file /root/http.env      # HTTP_AUTH_VALUE=Bearer 1234
+D http --set HTTP_URL=https://logs.example.runpanther.net/http/0123 --set HTTP_BATCH_BYTES=1000000 --env-file /root/http.env      # HTTP_AUTH_VALUE=Bearer 1234
 ```
 
-Panther takes 1 MB per request at most. See [below](#requests-of-1-mb).
+Panther takes 1 MB per request at most, which is what `HTTP_BATCH_BYTES` is for ([more](#requests-of-1-mb)).
 
 ## Sumo Logic
 
 On a hosted collector, *Add Source, HTTP Logs & Metrics* ([Sumo Logic](https://help.sumologic.com/docs/send-data/hosted-collectors/http-source/logs-metrics/)). Leave *Timestamp Parsing* on, and switch *Multiline Processing* off, because every line is an event; *One Message Per Request* stays off too. At the end choose *Auth Header* and not *Presigned URL*: then the secret is not in the address.
 
 ```bash
-D http --set HTTP_URL=https://collectors.example.sumologic.com/receiver/v1/http --set HTTP_AUTH_HEADER=x-sumo-token --env-file /root/http.env      # HTTP_AUTH_VALUE=the token
+D http --set HTTP_URL=https://collectors.example.sumologic.com/receiver/v1/http --set HTTP_AUTH_HEADER=x-sumo-token --set HTTP_BATCH_BYTES=1000000 --env-file /root/http.env      # HTTP_AUTH_VALUE=the token
 ```
 
 Look: `_sourceCategory=yelloweye | json "ActionType", "DeviceName" | count by ActionType, DeviceName`, with the category you have given the source.
 
 ### Requests of 1 MB
 
-Panther and Sumo Logic want no more than 1 MB in a request, Sumo Logic counted before compression. The shipper usually sends once a second and stays far below. After an outage or on the first day it sends what is waiting in requests of up to 5 MB before compression. A receiver that answers 413 loses nothing by that: the shipper then goes on in small requests. We do not know that every receiver does answer so. To keep to the limit from the beginning, add one line to `/etc/yelloweye/ship/http.yaml`, as deep as `acknowledgements:` at its end, and restart:
+Panther and Sumo Logic want no more than 1 MB in a request, Sumo Logic counted before compression. `HTTP_BATCH_BYTES=1000000`, as in the commands above, keeps every request below that, before compression. Take it for any other collector that has a limit, too.
 
-```yaml
-    batch: {max_events: 500, timeout_secs: 1}
-```
+Without it the shipper usually sends once a second and stays far below 1 MB as well. But after an outage, or on the first day, it sends what is waiting in requests of up to 5 MB. A receiver that answers 413 loses nothing by that: the shipper then goes on in small requests. We do not know that every receiver does answer so.
 
-```bash
-sudo systemctl restart yelloweye-ship@http
-```
-
-That made 0.5 MB of the largest request in a test with 6 MB waiting. A new run of `setup.sh http` writes the file anew, without the line.
+A shipper that is there already gets the setting by running `setup.sh http` again with all of its settings. It goes on at the same place.
 
 ## Is everything arriving
 

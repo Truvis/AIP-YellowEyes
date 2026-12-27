@@ -1264,7 +1264,7 @@ Every measurement in this README comes from a test in this repository, and the r
 | The configurations for the receiving end, each run by the program it is for | `exec-corpus/shipping/receivers.py` | 5 of 5, every event as it was sent: rsyslog, syslog-ng, Logstash into Elasticsearch, Graylog, and Panther's schema in Panther's own tool. The sixth, the parser for Google SecOps, only by a reading of Google's documentation ([table](exec-corpus/results/v12/siem-receivers.md)) |
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | 59 of 59 |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
-| What the documentation shows | `exec-corpus/dev/docs_check.py` | 839 checks (472 links, 190 options, 93 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
+| What the documentation shows | `exec-corpus/dev/docs_check.py` | 839 checks (472 links, 192 options, 91 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
 | Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,335 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |

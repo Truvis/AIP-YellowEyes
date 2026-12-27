@@ -19,7 +19,7 @@ Sandbox: x86_64, 4 vCPUs, Ubuntu 24.04, kernel `6.18.44-fc-v5705`. That kernel i
 | `config-matrix.md` | `config-matrix/matrix.py --check --mistakes --live` | 11,628 configurations checked, 125 mistakes tried, 67 live runs that cover every pair of 29 settings, here and on Ubuntu 24.04: 0 wrong |
 | `oneline.md` | `sensor-security/oneline.sh` | 59 of 59 |
 | `docker.md` | `telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
-| `docs-check.txt` | `dev/docs_check.py` | 839 checks (472 links, 190 options, 93 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
+| `docs-check.txt` | `dev/docs_check.py` | 839 checks (472 links, 192 options, 91 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
 | `exec-corpus.md` | `harness.sh` with `SENSOR_GLOB` | 30 of 30, against strace and an eBPF observer at the same time |
 | `telemetry-default.md` | `telemetry/run.sh` | 4,335 expectations, 0 fail |
 | `telemetry-verify-entry.md` | `SENSOR_ARGS=--verify-entry telemetry/run.sh` | 4,335 expectations, 0 fail |

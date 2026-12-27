@@ -242,6 +242,8 @@ A POST with JSON lines, gzipped, and one header for the secret. That is what [Cr
 D http --set HTTP_URL=https://collector.example.com/yelloweye --env-file /root/http.env      # HTTP_AUTH_VALUE=Bearer 1234
 ```
 
+Where a collector takes requests up to a certain size only, `--set HTTP_BATCH_BYTES=1000000` keeps all of them below it, counted before compression. Panther and Sumo Logic have such a limit, 1 MB. Without the setting a request can have some 5 MB when a lot is waiting.
+
 ## From a bucket into a SIEM
 
 What the shipper writes to S3, Blob Storage or Cloud Storage is gzipped JSON lines under `dt=/hour=` directories, which every one of these can read:

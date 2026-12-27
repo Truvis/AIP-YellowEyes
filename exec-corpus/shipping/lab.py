@@ -500,6 +500,23 @@ class HttpProxy(Http):
         return super().take(method, path.removeprefix("http://collector.invalid"), headers, body) if path.startswith("http://collector.invalid/") else 400
 
 
+class HttpLimit(Http):
+    """A collector with a limit for a request, as Panther and Sumo Logic have one. HTTP_BATCH_BYTES has to keep every
+    request below it from the beginning, also when much is waiting: one that is larger fails the test, although
+    run.sh would get over a 413."""
+    limit = 100000
+
+    def settings(self):
+        super().settings()
+        self.set |= {"HTTP_BATCH_BYTES": str(self.limit)}
+
+    def take(self, method, path, headers, body):
+        if len(body) > self.limit:
+            self.got.append(json.dumps({"larger than the limit": len(body)}))
+            return 413
+        return super().take(method, path, headers, body)
+
+
 class Syslog(Base):
     """A TLS listener with a certificate of a private authority. RFC 5424, one message in a line."""
     lossy = True            # TCP has no answer per message
@@ -675,7 +692,7 @@ class S3RoleProxy(S3Role):
 
 
 TESTS = {"s3": S3, "s3 (role)": S3Role, "s3 (role behind a proxy)": S3RoleProxy, "azure-blob": AzureBlob, "gcs": GCS, "kafka": Kafka, "splunk": Hec, "logscale": LogScale, "elastic": Elastic, "elastic (may only write)": ElasticWriter, "elastic (trial licence)": ElasticTrial, "opensearch": OpenSearch, "loki": Loki, "datadog": Datadog,
-         "sentinel": Sentinel, "secops": SecOps, "http": Http, "http (proxy)": HttpProxy, "syslog": Syslog, "file": File}
+         "sentinel": Sentinel, "secops": SecOps, "http": Http, "http (proxy)": HttpProxy, "http (limit)": HttpLimit, "syslog": Syslog, "file": File}
 WHAT = {"s3": "Versity S3 gateway", "s3 (role)": "stand-in for S3 and the metadata service", "s3 (role behind a proxy)": "the same behind a web proxy", "azure-blob": "Azurite", "kafka": "Apache Kafka", "elastic": "Elasticsearch", "elastic (trial licence)": "Elasticsearch with the paid features", "opensearch": "OpenSearch", "loki": "Grafana Loki", "file": "a directory", "syslog": "stand-in (TLS)"}
 
 

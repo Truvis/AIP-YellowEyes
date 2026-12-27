@@ -39,10 +39,14 @@ The events are the sensor's own (`ref-0.8.0`), recorded on the machine described
 
 ## The size of a request
 
-The shipper's `http` destination with 6,776 events (6.2 MB) waiting, against a stand-in that notes the size of each request before compression:
+The shipper's `http` destination with event files waiting, against a stand-in that notes the size of each request before compression. With `HTTP_BATCH_BYTES` the stand-in answered 413 to everything above 1 MB, and never had to.
 
-| The stand-in | The configuration | Largest request taken | Requests | Refused | Events missing |
+| Waiting | `HTTP_BATCH_BYTES` | Largest request | Requests | Refused | Events missing |
 |---|---|---|---|---|---|
-| Takes everything | as `setup.sh` writes it | 5,383,785 bytes | 2 | 0 | 0 |
-| 413 above 1 MB | as `setup.sh` writes it | 23,778 bytes | 339 | 1 | 0 |
-| 413 above 1 MB | with `batch: {max_events: 500, timeout_secs: 1}` | 466,268 bytes | 14 | 0 | 0 |
+| 6,776 events, 6.2 MB | not set | 5,383,785 bytes | 2 | 0 | 0 |
+| the same, and the stand-in refuses above 1 MB | not set | 5,383,785 bytes, then 23,778 | 339 | 1 | 0 |
+| 20,328 events, 18.7 MB | 1000000 | 541,401 bytes | 35 | 0 | 0 |
+| 2,541 events with long command lines, 30.8 MB | 1000000 | 936,768 bytes | 33 | 0 | 0 |
+| 847 events with longer ones than the sensor writes, 71.9 MB | 1000000 | 936,575 bytes | 77 | 0 | 0 |
+
+`lab.py --only 'http (limit)'` is the lasting form of it: an outage, a kill and refused credentials, with a limit of 100,000 bytes, and one request above that fails the test. 847 of 847 events arrived. Without the line in the template the same test fails, with a request of 235,285 bytes.
