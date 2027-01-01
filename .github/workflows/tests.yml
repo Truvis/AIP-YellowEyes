@@ -95,7 +95,7 @@ jobs:
       - {name: The doctor with the service running, run: .github/step.sh doctor sudo /usr/local/libexec/yelloweye/yelloweyed --doctor}
       - {name: Uninstall, run: .github/step.sh uninstall sudo /opt/yelloweye/sensor/install.sh --uninstall}
       - {name: Every event type, run: .github/step.sh telemetry sudo /opt/yelloweye/exec-corpus/telemetry/run.sh, if: always()}
-      - {name: Loss is counted to the event, run: .github/step.sh stress sudo /opt/yelloweye/exec-corpus/telemetry/stress.sh, if: always()}
+      - {name: Loss is counted to the event, run: .github/step.sh stress sudo XC_BUSY_HOST=1 /opt/yelloweye/exec-corpus/telemetry/stress.sh, if: always()}
       - {name: Syslog outages, run: .github/step.sh outage sudo /opt/yelloweye/exec-corpus/telemetry/outage.sh, if: always()}
       - {name: Hardening, run: .github/step.sh hardening sudo /opt/yelloweye/exec-corpus/sensor-security/sensor-hardening.sh, if: always()}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9     # v7.0.2

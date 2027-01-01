@@ -126,7 +126,7 @@ row "$([[ -n $took && $took -gt 0 && $un == "$took" ]] && echo PASS || echo FAIL
 # ---- 1b privilege, unprivileged account ----------------------------------------------------
 # The start the unit makes: an account that is not root, with CAP_BPF, CAP_PERFMON and CAP_AUDIT_READ as its
 # only capabilities. Without the account or without setpriv this is one INFO row.
-if id "$TU" >/dev/null 2>&1 && command -v setpriv >/dev/null; then
+if id "$TU" >/dev/null 2>&1 && setpriv --list-caps 2>/dev/null | grep -qx bpf; then
   # PUB can be entered by everybody and listed by root only (0711); the events directory in it
   # belongs to the account. The base directory of the tests is closed to the account, so the
   # sensor could not write there.
@@ -225,7 +225,7 @@ PY
     row $alone "CAP_${one^^} alone does not load the programs" ""
   done
 else
-  row INFO "unprivileged start" "skipped: user $TU or setpriv not available (useradd --system --shell /usr/sbin/nologin $TU)"
+  row INFO "unprivileged start" "skipped: no user $TU (useradd --system --shell /usr/sbin/nologin $TU), or no setpriv that knows CAP_BPF (util-linux of Ubuntu 22.04 does not)"
 fi
 
 # ---- 4 crash paths -------------------------------------------------------------------------
@@ -249,7 +249,9 @@ kill -KILL "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
 # gone: ye-kern has exited within 6 s. left: the number of ye_ maps maptamper still finds in
 # the kernel; without a process id it goes through every map there is.
 gone=FAIL; for _ in $(seq 1 30); do kill -0 "$KPID" 2>/dev/null || { gone=PASS; break; }; sleep 0.2; done
-left=$("$T/maptamper" write 2>&1 | grep -c '^ye_')
+# A map is given back a moment after its last user has gone, when no program can be looking at it any more:
+# on a preemptible kernel that takes some tenths of a second.
+for _ in $(seq 1 50); do left=$("$T/maptamper" write 2>&1 | grep -c '^ye_'); [[ $left -eq 0 ]] && break; sleep 0.2; done
 row "$([[ $gone == PASS && $left -eq 0 ]] && echo PASS || echo FAIL)" "daemon killed: ye-kern exits and nothing stays loaded" "ye-kern gone: $gone; ye_ maps still in the kernel: $left"
 
 # ---- 5 output ------------------------------------------------------------------------------
@@ -367,7 +369,8 @@ PY
     "$nused distinct syscalls used; filter '$filter'; outside the filter: $outside"
   # systemd's own exposure score for the unit: the word OK, or a number below 3 of 10.
   score=$(systemd-analyze security --offline=yes --no-pager "$UNIT" 2>/dev/null | tail -n1 | sed 's/^→ //')
-  row "$([[ $score == *OK* || $score == *" 0."* || $score == *" 1."* || $score == *" 2."* ]] && echo PASS || echo FAIL)" "systemd-analyze security rates the unit" "${score:-no score}"
+  if ! systemd-analyze --help 2>/dev/null | grep -q -- --offline; then row INFO "systemd-analyze security rates the unit" "skipped: systemd before 250 cannot rate a file"
+  else row "$([[ $score == *OK* || $score == *" 0."* || $score == *" 1."* || $score == *" 2."* ]] && echo PASS || echo FAIL)" "systemd-analyze security rates the unit" "${score:-no score}"; fi
 else
   row INFO "unit checks" "skipped: needs strace, systemd-analyze and sensor/yelloweyed.service"
 fi

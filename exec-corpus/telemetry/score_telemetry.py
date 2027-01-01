@@ -396,6 +396,10 @@ def main():
     for x in expect:
         if no_audit and x["act"] == "logon_session" and x["ActionType"] == "LogonSuccess":
             x["ActionType"] = "LoginUidSet"     # and a number does not tell that it was root who opened the session
+    if "ye_uring" in missing_progs or "ye_uring" in skipped_progs or proc_rung or not hello:
+        for x in expect:        # what goes through a ring passes the hook on system calls by
+            if x["act"].startswith("file_uring") and x["kind"] == "expect" and "ViaIoUring" in (x.get("af") or {}):
+                x["kind"], x["why"] = "gap", "io_uring: the programs about it do not run on this kernel"
     rows, explained = score_expectations(expect, events, off, proc_rung, no_audit, hello.get("audit") == "program")
     tally = collections.Counter(r["result"] for r in rows)
     checks = []   # (name, status, detail)
@@ -467,7 +471,12 @@ def main():
         # Every SensorDropped event that is not one of the three notices counts as loss, a reason this
         # scorer does not know included.
         loss = [e for e in drops if e["_af"].get("Reason") in LOSS or e["_af"].get("Reason") not in NOTICE]
-        check("no loss anywhere (kernel, decode, output)", all(v == 0 for v in zero.values()) and not loss,
+        # Who they were: an event of theirs has a number for the process and no name.
+        who = [f"{e['ActionType']} by {e.get('InitiatingProcessId') or e.get('ProcessId')} at {e['TimeGenerated'][11:23]} {json.dumps(e.get('AdditionalFields', ''))[:160]}"
+               for e in all_events if e["ActionType"] not in ("SensorHeartbeat", "SensorDropped") and not e.get("FileName" if e["ActionType"] == "ProcessExited" else "InitiatingProcessFileName")]
+        if zero.get("UnknownActors"):
+            zero["who"] = f"{len(who)} events, started {all_events[0]['TimeGenerated'][11:23]}: " + "; ".join(who[:4])
+        check("no loss anywhere (kernel, decode, output)", all(v == 0 for k, v in zero.items() if k != "who") and not zero.get("who") and not loss,
               f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
         # Notices are expected in this run, but only the ones an act provoked on purpose. Any other
         # would mean the sensor accused a process of faking a syscall or swapping an object that did
