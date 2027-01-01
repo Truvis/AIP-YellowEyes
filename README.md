@@ -1270,7 +1270,7 @@ Every measurement in this README comes from a test in this repository, and the r
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | 59 of 59 |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
 | Kubernetes, as its guide sets it up | `sudo exec-corpus/telemetry/kubernetes.py` | 26 of 26 on a node of k3s ([output](exec-corpus/results/v13/kubernetes.md)) |
-| What the documentation shows | `exec-corpus/dev/docs_check.py` | 887 checks (501 links, 200 options, 99 shell blocks, 50 shipper settings, 15 configurations, 22 documents for leftovers): 0 wrong |
+| What the documentation shows | `exec-corpus/dev/docs_check.py` | 889 checks (503 links, 200 options, 99 shell blocks, 50 shipper settings, 15 configurations, 22 documents for leftovers): 0 wrong |
 | Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,368 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |
@@ -1367,11 +1367,12 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 
 ## Upgrading
 
-**From kit v12.** Run the one-line installer, or `sudo ./install.sh --enable`. The configuration, the table and the queries stay as they are; no event type and no column was added or renamed. Three things are different afterwards:
+**From kit v12.** Run the one-line installer, or `sudo ./install.sh --enable`. The configuration, the table and the queries stay as they are; no event type and no column was added or renamed. Four things are different afterwards:
 
 - From Linux 6.0 on, files opened, created, changed, deleted, renamed and linked [through io_uring](#known-gaps) are reported, with `ViaIoUring` in `AdditionalFields`. Few programs work that way, so expect few more events.
 - `SensorDropped` can have the reason `io_uring`. [`sensor-loss.kql`](sentinel/queries/sensor-loss.kql) knows it now; a copy of your own that lists the reasons needs the word.
 - On a kernel without these functions the heartbeat has `ye_uring` under `Kern.skipped`. That is no fault of the host and sets no health flag.
+- **If you ship to Grafana Loki, run [`setup.sh`](shipping/README.md#grafana-loki) once more** with your settings: its configuration has changed, and an update leaves that alone. After an outage of more than an hour Loki could refuse part of what had been waiting, and the shipper got stuck on it.
 
 **From kit v11.** Run the one-line installer, or `sudo ./install.sh --enable`. A configuration of your own stays as it is; the table has no new column, and no event type was renamed. What is different afterwards:
 
