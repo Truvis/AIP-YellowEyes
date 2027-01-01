@@ -3,6 +3,7 @@
 
 Part 1: every start-and-end round must leave nothing behind and only sound output.
 Part 2: descriptors and memory of a sensor under load must not grow.
+Part 3: with --verify-entry a stop must not make calls look faked.
 Writes <dir>/lifecycle-results.md; exit 1 on any failure.
 """
 import collections
@@ -11,6 +12,7 @@ import json
 import pathlib
 import statistics
 import sys
+from datetime import datetime
 
 # The three arguments. ORDERLY: the ways of ending in which the daemon gets a signal it
 # handles and has the time to write its stop heartbeat.
@@ -133,6 +135,24 @@ clean = all(last.get(k) == 0 for k in ("KernelDropped", "Unaccounted", "DecodeEr
 check("soak", "nothing lost, every self-check passed", clean and bad == 0 and ids == list(range(1, len(ids) + 1)) and last.get("Reason") == "stop",
       f"{len(events)} events; KernelDropped {last.get('KernelDropped')}, Unaccounted {last.get('Unaccounted')}, DecodeErrors {last.get('DecodeErrors')}, "
       f"OutputErrors {last.get('OutputErrors')}, self-checks passed {last.get('SelfChecksPassed')}, failed {last.get('SelfChecksFailed')}, rate limited {last.get('RateLimited')}")
+
+# Part 3: calls that end while the sensor stops are not reported as faked. At the start one can be: it was under
+# way when the programs were attached, and nobody can say how it began. So the first tenth of a second is shown
+# and not judged.
+when = lambda e: datetime.fromisoformat(e["TimeGenerated"].replace("Z", "+00:00"))
+at_start = at_stop = seen = 0
+for d in sorted(base.glob("verify/*")):
+    ev = [json.loads(x) for f in sorted(glob.glob(f"{d}/events/*.json")) for x in open(f, errors="replace") if x.rstrip().endswith("}")]
+    first = min((when(e) for e in ev), default=None)
+    seen += sum(e["ActionType"] in ("FileCreated", "FileDeleted") for e in ev) > 100
+    for e in ev:
+        if e["ActionType"] == "SensorDropped" and json.loads(e["AdditionalFields"]).get("Reason") == "syscall_skipped":
+            if (when(e) - first).total_seconds() > 0.1:
+                at_stop += 1
+            else:
+                at_start += 1
+check("verify-entry", "ten stops under a steady flow of calls: none is taken for faked", seen == 10 and not at_stop,
+      f"{seen} of 10 rounds with events; false reports at the stop: {at_stop}; at the start, about calls already under way: {at_start}")
 
 # The report, with the rounds that had problems listed below the table, and the same on stdout.
 count = {s: sum(1 for r in rows if r[2] == s) for s in ("PASS", "FAIL")}

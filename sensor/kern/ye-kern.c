@@ -1097,12 +1097,14 @@ static int attach_round(const char *name, unsigned bit)
         return 0;
     return bit & P_URING ? 3 : bit & P_SYS_EXIT ? 2 : 1;
 }
-/* And when it is taken off again at the end: 0, 1 or 2. Taking one off a function of the kernel takes as long as
+/* And when it is taken off again at the end: 0 to 3. Taking one off a function of the kernel takes as long as
  * putting it there, because the kernel waits until nobody can be inside any more. So those about
- * io_uring go first and the others at functions after them, while the rest goes on working. */
+ * io_uring go first and the others at functions after them, while the rest goes on working. The one at the
+ * entry of system calls (--verify-entry) goes last: a call that ended between it and the one at the exit would
+ * pass for one that was never entered, and be reported as faked. */
 static int detach_round(unsigned bit)
 {
-    return bit & P_URING ? 0 : bit & (P_UDP4 | P_UDP6 | P_AUDIT) ? 1 : 2;
+    return bit & P_URING ? 0 : bit & (P_UDP4 | P_UDP6 | P_AUDIT) ? 1 : bit & P_SYS_ENTER ? 3 : 2;
 }
 
 /* The bit for a program name, 0 for a name that is not in PROGS. */
@@ -2535,6 +2537,8 @@ static int self_test(void)
     EXPECT(obj_bit("ye_ur_unlink_t") == P_URING && obj_bit("ye_ur_unlink_in_t") == P_URING && obj_bit("ye_ur_ftruncate_in_t") == P_URING, "io_uring: second copies on one that is");
     EXPECT(attach_round("ye_ur_unlink", P_URING) > attach_round("ye_sys_exit", P_SYS_EXIT) && attach_round("ye_ur_unlink_t", P_URING) < 4, "io_uring: attached after all others, which do not wait for it");
     EXPECT(detach_round(P_URING) < detach_round(P_UDP4) && detach_round(P_UDP4) < detach_round(P_SYS_EXIT) && detach_round(P_EXEC) == 2, "and taken off before them, while they go on");
+    EXPECT(attach_round("ye_sys_enter", P_SYS_ENTER) < attach_round("ye_sys_exit", P_SYS_EXIT) && detach_round(P_SYS_ENTER) > detach_round(P_SYS_EXIT),
+           "--verify-entry: the entry of calls is watched for longer than their exit, at both ends");
     ur_have = f.uring_have & ~(3U << (NUR - 2));
     EXPECT(!obj_bit("ye_ur_ftruncate_t") && obj_bit("ye_ur_symlink_t") == P_URING, "io_uring: no second copy of a program that has no first");
     cfg.flags = keep;
@@ -3171,7 +3175,7 @@ int main(int argc, char **argv)
      * until they are gone the others go on, and so do the ring and the statistics, so that nothing piles up
      * here and the daemon does not wait in silence. The last stats frame is made after that, so that the final
      * numbers cover what was handed over. */
-    for (int round = 0; round < 3; round++)
+    for (int round = 0; round < 4; round++)
         for (int i = 0; i < nlinks; i++) {
             if (detach_round(pr.a[i].bit) != round)
                 continue;

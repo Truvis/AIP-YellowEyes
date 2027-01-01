@@ -51,7 +51,7 @@ log() { printf 'lifecycle: %s\n' "$*" >&2; }
 cleanup() {
   [[ -n $LPID ]] && { kill -TERM "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; }
   [[ -n $SPID ]] && { kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; }
-  [[ -z ${KEEP:-} ]] && rm -rf "$T/work" "$T"/r*/events
+  [[ -z ${KEEP:-} ]] && rm -rf "$T/work" "$T"/r*/events "$T"/verify/*/events
   return 0
 }
 trap cleanup EXIT
@@ -134,6 +134,20 @@ while [[ $(date +%s) -lt $end ]]; do sample load; sleep 3; done
 kill -TERM "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; LPID=""
 for _ in 1 2 3 4 5 6 7; do sleep 5; sample idle; done        # past the cache's grace period for exited processes
 kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
+
+log "part 3: ten stops under --verify-entry, with calls that are checked all the time"
+# One process makes and removes a file without a pause. A call that the sensor sees the end of and not the
+# beginning is reported as faked, so the program at the beginning has to outlive the other at the stop.
+mkdir -p "$T/work/calls"
+python3 -I -c 'import os, sys
+while True:
+    os.close(os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY)); os.unlink(sys.argv[1])' "$T/work/calls/x" & LPID=$!
+for i in $(seq 1 10); do
+  D=$T/verify/$i; mkdir -p "$D"
+  "$SENSOR_BIN" ${HOST[@]+"${HOST[@]}"} --verify-entry --rate 0 --no-snapshot --out-dir "$D/events" 2>"$D/sensor.err" & SPID=$!
+  sleep 1.3; kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
+done
+kill -TERM "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; LPID=""
 
 # The scorer reads rounds.tsv, the events of every round and the samples, and decides the exit
 # code.

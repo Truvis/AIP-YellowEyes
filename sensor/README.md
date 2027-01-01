@@ -183,20 +183,20 @@ Files are the output that must not lose events. Syslog is the convenient one, an
 | Unit tests | `cd daemon && go test .` | 147 tests pass, also with `-race` |
 | Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 283 of 283 caught |
 | Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzAuditRules`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 6.5 million executions, 40 s for each target and two minutes for the largest two |
-| Loader decisions | `./bin/ye-kern --self-test` | 10,796 of 10,796: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
-| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 27 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
+| Loader decisions | `./bin/ye-kern --self-test` | 10,799 of 10,799: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
+| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 61 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
 | System call numbers | `python3 -I ../exec-corpus/dev/syscall_tables.py KERNEL_SOURCE` | 308 rows in three tables, no difference from the kernel's own files |
 | Tracepoint arguments, three statements compared | `python3 -I ../exec-corpus/dev/btf_tracepoints.py --sources .` | the programs, the loader and the tool agree on all seven |
 | Distribution kernels | `python3 -I ../exec-corpus/kernel-lab/run.py` | 35 kernels, no failure (`../exec-corpus/results/v13/kernel-lab.md`) |
 | Diagnostics and fallbacks | `sudo ../exec-corpus/sensor-security/sensor-diagnostics.sh` | 68 of 68: every start failure, every forced fallback, a closed and a stalled log, every signal, the doctor in each situation, a kit unpacked by another account, a PID namespace of its own, system-call filters that answer for the kernel |
 | Planted bugs, loader and diagnostics | `sudo python3 -I ../exec-corpus/dev/diagnostics_mutations.py` | 63 of 63 caught |
 | Installer logic | `sudo ../exec-corpus/dev/install_selftest.sh` | 50 of 50, against a stand-in `systemctl` and stand-ins for older systemd; `replace-auditd.sh` against stand-ins for auditd |
-| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,335 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
+| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,368 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo ../exec-corpus/telemetry/stress.sh` | 27 of 27 |
 | Syslog outages | `sudo ../exec-corpus/telemetry/outage.sh` | 53 of 53: the files stay complete whatever the receiver does |
 | Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 63 checks: 60 pass, 0 fail, 2 blind by design, 1 informational |
 | Hardening | `sudo ../exec-corpus/sensor-security/sensor-hardening.sh` | 18 of 18 |
-| Lifecycle | `sudo ../exec-corpus/sensor-security/sensor-lifecycle.sh` | 5 of 5: 40 random starts and stops, then a soak |
+| Lifecycle | `sudo ../exec-corpus/sensor-security/sensor-lifecycle.sh` | 6 of 6: 40 random starts and stops, a soak, and stops under `--verify-entry` |
 | Unit and installer under a real systemd | `sudo ../exec-corpus/sensor-security/sensor-systemd.sh` | 46 of 46 under systemd 255 started for the test |
 | Syslog through real receivers | `sudo ../exec-corpus/telemetry/receivers.sh` | 97 of 97 with rsyslog 8.2312 and syslog-ng 4.3 |
 
@@ -211,7 +211,7 @@ The file, kernel and accept paths hook the syscall, not the kernel object. That 
 - A file opened, created or deleted through io_uring is seen from Linux 6.0 on (arm64: 6.4) and on the current kernel of RHEL 9, by programs on the kernel's own functions for it (`ye_uring`, marker `ViaIoUring`). On older kernels it is not, and nowhere are extended attributes set that way. `IoUringCreated` says who has a ring.
 - Delete, rename and mode events carry the path as the caller passed it. A symlinked directory, a symlink to the file or `link/../name` gives the wrong path, and a second thread can rewrite the string between the kernel's read and the sensor's.
 - A second thread can replace a just-returned descriptor before the sensor looks at it. Creates confirmed by `O_CREAT|O_EXCL` are then reported as `object_mismatch`; other opens are missed without a trace. A program made for nothing else hid about a quarter of the files it created that way.
-- A process under seccomp or a tracer can make a syscall return success without running it. By default such events are written and marked `SyscallFiltered`; with `--verify-entry` they are replaced by an attributed `syscall_skipped`.
+- A process under seccomp or a tracer can make a syscall return success without running it. By default such events are written and marked `SyscallFiltered`; with `--verify-entry` they are replaced by an attributed `syscall_skipped`. A call that was already under way in the millisecond the sensor started can be reported that way as well, because nobody saw how it began.
 - UDP flows are reported when a datagram is sent, not when it arrives. Of the peers a server answers, eight for each port and window are reported, the rest counted (`UdpReplies`). DNS is read from UDP port 53 only.
 - `FileModified` means that a file was opened for writing.
 - Of the calls that fail, those the kernel refused (`EACCES`, `EPERM`) are reported, and every result of the calls named under `syscalls`. A file that is not there is no event.
