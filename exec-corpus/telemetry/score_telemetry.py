@@ -479,9 +479,17 @@ def main():
         # Who they were: an event of theirs has a number for the process and no name.
         who = [f"{e['ActionType']} by {e.get('InitiatingProcessId') or e.get('ProcessId')} at {e['TimeGenerated'][11:23]} {json.dumps(e.get('AdditionalFields', ''))[:160]}"
                for e in all_events if e["ActionType"] not in ("SensorHeartbeat", "SensorDropped") and not e.get("FileName" if e["ActionType"] == "ProcessExited" else "InitiatingProcessFileName")]
+        # A process that was there before the sensor and ended while it started is one nobody could have known: it
+        # was gone before the startup snapshot came to it. So they count from the first heartbeat on, which is
+        # written when the snapshot is complete. The record of such an end can be waiting right behind it.
+        first = next((e for e in all_events if e["ActionType"] == "SensorHeartbeat" and e["_af"].get("Reason") == "start"), None)
+        if zero.get("UnknownActors") and first:
+            began = to_utc(first["TimeGenerated"])
+            late = sum(1 for e in all_events[all_events.index(first) + 1:] if e["ActionType"] == "ProcessExited" and not e.get("FileName") and to_utc(e["TimeGenerated"]) <= began)
+            zero["UnknownActors"] -= min(zero["UnknownActors"], first["_af"].get("UnknownActors", 0) + late)
         if zero.get("UnknownActors"):
             zero["who"] = f"{len(who)} events, started {all_events[0]['TimeGenerated'][11:23]}: " + "; ".join(who[:4])
-        check("no loss anywhere (kernel, decode, output)", all(v == 0 for k, v in zero.items() if k != "who") and not zero.get("who") and not loss,
+        check("no loss anywhere (kernel, decode, output)", all(v == 0 for k, v in zero.items() if k != "who") and not loss,
               f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + (f", IoUringMissesAtMost {last['IoUringMissesAtMost']}" if last.get("IoUringMissesAtMost") else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
         # Notices are expected in this run, but only the ones an act provoked on purpose. Any other
         # would mean the sensor accused a process of faking a syscall or swapping an object that did

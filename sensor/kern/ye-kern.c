@@ -933,7 +933,18 @@ static void name_seen(const char *name)
     cfg.names[bit >> 6] |= 1ULL << (bit & 63);
 }
 
-/* Freeze one map. main() has the list of maps and the reason. Not being able to freeze is not
+/* The maps that are frozen once the programs are loaded and the tables filled. Freezing makes it a
+ * property of the maps that nothing in user space writes to them: bpf(2) updates and writable mappings are
+ * refused for everyone. The ring buffer is the exception (its reader has to move the read position).
+ * Without this, a process able to open the maps (root can, by id) could empty the syscall
+ * tables or lift the rate limit, and the sensor would go quiet without stopping. The programs
+ * still write the maps that hold their own state. ye_stats is frozen a little later, when its mapping is
+ * there. The self-test knows all maps of the object, so that a new one is not forgotten here. */
+static const char *const FROZEN[] = { "ye_sys", "ye_sys32", "ye_watch", "ye_sock", "ye_rate", "ye_seen", "ye_scratch", "ye_dnsbuf", "ye_callbuf", "ye_snapbuf",
+                                      "ye_entered", "ye_entered_c", "ye_made", "ye_did", "ye_ur_ops", "ye_ur_zero", "ye_ur_lock" };
+#define NFROZEN (sizeof(FROZEN) / sizeof(FROZEN[0]))
+
+/* Freeze one map. Not being able to freeze is not
  * fatal: the sensor works the same with one protection less, and says so with -v. */
 static void freeze(struct bpf_object *obj, const char *map)
 {
@@ -1824,8 +1835,9 @@ static unsigned wanted(int mods, int verify_entry)
 /* Whether this kernel attaches programs to the entry of its functions (fentry). It can load such a
  * program and still not attach it: arm64 learned that in Linux 6.4, and what a distribution carried
  * back does not show in the version. So a program that does nothing is attached to the function in
- * question and taken off again. Only the two answers that mean "not on this kernel" count; a
- * refusal for another reason (privilege, a security module) is the same for a kprobe. */
+ * question and taken off again. 1: it does. 0: one of the two answers that mean "not on this kernel".
+ * -1: the kernel does not even load it. For those that have a kprobe to fall back on that is no reason to do so:
+ * a refusal (privilege, a security module) is the same for a kprobe. */
 static int fentry_attaches(int btf_id)
 {
     const struct bpf_insn nop[] = { { .code = BPF_ALU64 | BPF_MOV | BPF_K }, { .code = BPF_JMP | BPF_EXIT } }; /* r0 = 0; exit */
@@ -1833,7 +1845,7 @@ static int fentry_attaches(int btf_id)
     int prog = bpf_prog_load(BPF_PROG_TYPE_TRACING, "ye_probe", "GPL", nop, 2, &o);
 
     if (prog < 0)
-        return 1;
+        return -1;
     int link = bpf_raw_tracepoint_open(NULL, prog), e = link < 0 ? -link : 0;
     if (link >= 0)
         close(link);
@@ -1847,7 +1859,7 @@ static void pick_hooks(struct feat *f, int mods)
 {
     ur_have = f->uring_id ? f->uring_have : 0;
     if (f->uring_id && (mods & M_FILE))
-        f->uring_hook = fentry_attaches(f->uring_id);
+        f->uring_hook = fentry_attaches(f->uring_id) > 0;   /* refused is as good as not there: no setting would bring them */
     if (force_kprobe >= 0)
         return;
     udp_kprobe = f->udp4 && (mods & M_NETWORK) && !fentry_attaches(f->udp4);
@@ -2456,6 +2468,25 @@ static int self_test(void)
     EXPECT(missing_progs(&pl, pl.want & ~(unsigned)P_UDP6) == 0, "a kernel without IPv6 is not a gap");
     EXPECT(missing_progs(&pl, pl.want & ~(unsigned)P_UDP4) == P_UDP4, "the IPv4 program not running is");
 
+    /* Every map of the object is frozen, or is one of the two that main() treats by themselves. */
+    struct bpf_object *o = bpf_object__open_mem(ye_bpf_obj, ye_bpf_obj_len, NULL);
+    struct bpf_map *m;
+    int nmaps = 0;
+    if (!libbpf_get_error(o)) {
+        bpf_object__for_each_map(m, o) {
+            const char *name = bpf_map__name(m);
+            int found = bpf_map__is_internal(m) || !strcmp(name, "ye_events") || !strcmp(name, "ye_stats");
+            for (size_t i = 0; i < NFROZEN; i++)
+                found |= !strcmp(name, FROZEN[i]);
+            if (!found)
+                printf("      %s\n", name);
+            EXPECT(found, "a map that anybody with the rights could write to while the sensor runs");
+            nmaps++;
+        }
+        bpf_object__close(o);
+    }
+    EXPECT(nmaps > (int)NFROZEN, "the maps of the object were looked at");
+
     /* The programs about io_uring: one bit for all of them, and only those whose function is there. */
     f = cur;
     ur_have = f.uring_have;
@@ -2842,16 +2873,9 @@ int main(int argc, char **argv)
         if (bpf_map_update_elem(wfd, watch[i].name, &bits, BPF_ANY))
             die("cannot fill ye_watch: %s", strerror(errno));
     }
-    /* Nothing in user space writes to any map after this point. Freezing makes that a
-     * property of the maps: bpf(2) updates and writable mappings are refused for everyone.
-     * The ring buffer is the exception (its reader has to move the read position).
-     * Without this, a process able to open the maps (root can, by id) could empty the syscall
-     * tables or lift the rate limit, and the sensor would go quiet without stopping. The programs
-     * still write the maps that hold their own state. ye_stats follows a few lines down. */
-    static const char *const frozen[] = { "ye_sys", "ye_sys32", "ye_watch", "ye_sock", "ye_rate", "ye_seen", "ye_scratch", "ye_dnsbuf", "ye_callbuf", "ye_snapbuf",
-                                          "ye_entered", "ye_entered_c", "ye_made", "ye_did" };
-    for (size_t i = 0; i < sizeof(frozen) / sizeof(frozen[0]); i++)
-        freeze(obj, frozen[i]);
+    /* Nothing in user space writes to any map after this point (see FROZEN). */
+    for (size_t i = 0; i < NFROZEN; i++)
+        freeze(obj, FROZEN[i]);
 
     /* The counters are read through a read-only mapping of ye_stats, which is created mmap-able
      * for this purpose; the length is rounded up to whole pages. Reading memory needs no system
