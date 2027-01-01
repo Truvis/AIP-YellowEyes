@@ -126,7 +126,7 @@ Choose modules with `--modules` or `"modules"` in the configuration (default `pr
 | Module | What it reports | Where it looks |
 |---|---|---|
 | `process` | Programs started and processes ended | `sched_process_exec`, `sched_process_fork`, `sched_process_exit` (tp_btf). Processes already running at start are read once with a BPF task iterator |
-| `file` | Files and directories created (also hard links, symlinks, devices, pipes, `O_TMPFILE`), modified, truncated, deleted, renamed; changes of mode, owner, times, attributes, ACLs and file capabilities; reads of files that hold secrets, or of every file if asked; disks and `/dev/mem` opened directly; every one of these that was refused | `sys_exit` (tp_btf) |
+| `file` | Files and directories created (also hard links, symlinks, devices, pipes, `O_TMPFILE`), modified, truncated, deleted, renamed; changes of mode, owner, times, attributes, ACLs and file capabilities; reads of files that hold secrets, or of every file if asked; disks and `/dev/mem` opened directly; every one of these that was refused; and the same done through io_uring (Linux 6.0 and later) | `sys_exit` (tp_btf); for io_uring the beginning and the end of the kernel's own functions (fentry, fexit) |
 | `network` | TCP connections out and in, failed ones, listening sockets; UDP flows and bound UDP ports; DNS queries with the name | `inet_sock_set_state` (tp_btf), `accept` and `bind` at `sys_exit`, the entries of `udp_sendmsg` and `udpv6_sendmsg` |
 | `kernel` | memfd, ptrace, reads and writes of another process's memory, signals, changed credentials, BPF programs, kernel modules loaded and unloaded, kexec, mounts, namespaces, chroot, raw sockets, sockets of container engines, io_uring, the clock, the host name, any system call you name, and what was refused | `sys_exit`, `module_load` |
 | `logon` | Logons, failed logons, changes of accounts and groups, services started and stopped; what SELinux, AppArmor and seccomp denied, and changes of their policy, of the firewall's rules and of the audit settings | The audit messages PAM, sshd, sudo, useradd, systemd and the like send to the kernel, read at the entry of `audit_receive`, whether auditing is on or not. What the kernel itself reports comes from its multicast group: denials always, the rest while auditing is on. auditd is neither needed nor disturbed |
@@ -149,7 +149,7 @@ These rules came from attacking earlier designs in the lab ([`SECURITY-AND-PERFO
 | Mechanism | What it gives you |
 |---|---|
 | `ReportId` + `SensorBootId` | A gap-free sequence per sensor start. A hole means an event was written and never reached the table: lost on the way, or deleted from the file. [`reportid-gaps.kql`](sentinel/queries/reportid-gaps.kql) finds holes, and [`reportid-gaps-locate.kql`](sentinel/queries/reportid-gaps-locate.kql) shows where they are |
-| `SensorDropped` | One event per loss, with a count and a reason. Capacity: `ring_full`, `rate_limit`, `output`, `decode`, `recursion`, `no_owner`, `audit`, `logon_table_full`. Integrity: `unaccounted` (another process read the ring buffer), `selfcheck_failed`, `syscall_skipped`, `object_mismatch`, `proc_read_blocked`. Notice: `rate_limit_started`, which names the process |
+| `SensorDropped` | One event per loss, with a count and a reason. Capacity: `ring_full`, `rate_limit`, `output`, `decode`, `recursion`, `no_owner`, `io_uring`, `audit`, `logon_table_full`. Integrity: `unaccounted` (another process read the ring buffer), `selfcheck_failed`, `syscall_skipped`, `object_mismatch`, `proc_read_blocked`. Notice: `rate_limit_started`, which names the process |
 | `SensorHeartbeat` (every 60 s) | Modules running, programs and event types missing, counters for everything written and dropped, ring high-water mark, PID namespace, self-check result ([all of them](#what-the-heartbeat-counts)). [`sensor-silence.kql`](sentinel/queries/sensor-silence.kql) flags a host whose heartbeats stop |
 | Self-check | After every heartbeat, the daemon creates and deletes one file and expects its own two events back through the kernel, ring and pipe. A sensor that has gone blind says so within one interval (`SelfCheck` = `file:FAILED`) instead of looking healthy |
 | Ring reserve | File events may not use the last 25% of the ring, so a file flood cannot push out process events. Before this reserve, 0 of 100 process events survived a flood; with it, 100 of 100 did |
@@ -164,6 +164,7 @@ x86_64 and aarch64. The loader looks at what the running kernel offers, not at i
 | Kernel | What runs |
 |---|---|
 | With BTF (`/sys/kernel/btf/vmlinux`) and the BPF ring buffer: Linux 5.8 or later as a rule, and RHEL 8.4 or later, whose 4.18 has both | Every event type |
+| The same, before 6.0 (but not RHEL 9), and arm64 before 6.4 | Every event type. Files opened, created, deleted and so on [through io_uring](#known-gaps) are not seen |
 | The same, before 5.18 | Every event type. Processes already running at start get their command lines from `/proc` (`Snapshot` = `lite`) |
 | Without them, down to 3.10 (with `--fallback`, which `install.sh` sets up by itself) | Process starts and ends, changed credentials and logons, and from Linux 3.16 on failed logons and accounts, from the kernel's proc connector and audit messages. Short-lived processes can be gone before their command line is read. No file, network or kernel events |
 
@@ -234,13 +235,13 @@ sudo ./bin/yelloweyed --doctor
 The doctor checks the kernel, BTF, lockdown, privileges, both binaries, the output directory and file-descriptor limits. It loads every kernel program once without attaching it, then runs one harmless, marked action for each of the process, file, network and kernel modules and confirms each event arrives. On a host where everything works it prints this (captured on Ubuntu 24.04, before the installation):
 
 ```text
-yelloweyed ref-0.8.0 doctor
+yelloweyed ref-0.9.0 doctor
   ok    kernel                 Linux 6.8.0-155-generic
   ok    kernel BTF             /sys/kernel/btf/vmlinux
   ok    lockdown               none
   ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
   ok    pid namespace          the host's
-  ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.6.0
+  ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.7.0
   ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
   info  auditing               switched off on this host: changes of audit rules, of the firewall and of the mode of a network card are not reported (AuditConfigChanged, FirewallRulesChanged, PromiscuousModeChanged). Everything else is reported
                                -> 'auditctl -e 1' switches it on until the next boot, the kernel parameter audit=1 for good. No audit rule is needed
@@ -501,6 +502,8 @@ The same settings can stand under `"options"` in the file, by name without the d
 | `--strict` | off | Do not start unless every requested program and the startup snapshot can run |
 | `--procfs` | | Where the host's `/proc` is mounted, for a sensor in a container without the host's PID namespace |
 | `--log-level` | `info` | `error`, `warn`, `info` or `debug` to stderr (the journal). `--debug` adds libbpf's own output while loading |
+| `--alive-file` | | For a watchdog other than systemd's: note the time in this file once a second while both halves of the sensor work. Give it one in memory (tmpfs) |
+| `--is-alive` | | The other end of it, for a probe: exit 0 if the sensor with this `--alive-file` worked in the last 30 seconds, 1 if it did not |
 | `--doctor` | | Check this host, say what is in the way and how to fix it, and exit. Use with `--json` or `--no-live` |
 | `--version` | | Print the version |
 | `--kern`, `--kern-args`, `--frames`, `--record`, `--selftest-redact` | | Loader path, and testing aids |
@@ -768,7 +771,7 @@ Members that are not in the example above, or do not explain themselves. All cou
 | `KernelRepeats` | The same process with the same file or peer again within `--seen` seconds, held back in the kernel |
 | `RateLimited` | Held back by the limit for each process |
 | `Unaccounted`, `RecursionMisses`, `DecodeErrors` | Handed over and never received; programs the kernel skipped; records that made no sense |
-| `NoOwner`, `SyscallsSkipped`, `ObjectMismatches` | TCP connections whose process was not recorded when they began; calls that returned success without having run; descriptors that held something else than the call had opened |
+| `NoOwner`, `IoUringLost`, `IoUringMissesAtMost`, `SyscallsSkipped`, `ObjectMismatches` | TCP connections whose process was not recorded when they began; file operations of an io_uring that could not be reported; how often the kernel skipped the programs about them, the most that can be missing besides; calls that returned success without having run; descriptors that held something else than the call had opened |
 | `Filtered`* and `FilteredByRule`* | Events a rule of the configuration or the profile dropped, in all and by rule |
 | `RepeatsCounted` | Events that became one more on the count of an earlier one |
 | `OpensNotWatched`* | Files opened whose name is on the watch list and whose path is not (another `shadow` than `/etc/shadow`) |
@@ -807,7 +810,7 @@ The profile column says from which profile on a type is on: **m**inimal, **b**al
 | `FileCapabilitiesChanged` | m | `setcap` and what does the same | `Permitted`, `Inheritable`, `Effective` |
 | `FileAttributesChanged` | b | Extended attributes (labels of SELinux among them), ACLs, and the flags of `chattr` | `Operation` (`set`, `remove`, `set_flags`), `Attribute`, `Value`, `ValueSize`, `ValueTruncated`, `Acl`, `InodeFlags`, `Immutable`, `AppendOnly` |
 | `FileTimesChanged` | v | The times of a file were set by hand: by `tar`, `cp -p` and package managers, and by who wants a file to look old | `ModificationTime`, `AccessTime` (`now` for one that is set to the time of the call); `ModificationTimeSeconds`, `AccessTimeSeconds` for years no date can be written for |
-| `FileAccessDenied` | b | What the kernel refused (`EACCES`, `EPERM`) of all of the above, and of programs to start | `Operation` (the system call), `Error`, `RequestedAccess` (`read`, `write`, `read_write`, `execute`), `OpenFlags`, and what was to be set: `RequestedMode`, `NewOwnerUid`, `NewSize` |
+| `FileAccessDenied` | b | What the kernel refused (`EACCES`, `EPERM`) of all of the above, and of programs to start | `Operation` (the system call), `Error`, `RequestedAccess` (`read`, `write`, `read,write`, `execute`), `OpenFlags`, and what was to be set: `RequestedMode`, `NewOwnerUid`, `NewSize` |
 | `SensitiveFileRead` | m | A file on the watch list was opened for reading. Counted per process image and session, see `repeats` | `FileOwnerUid`, `LinkCount`, `WatchedNameOnly` |
 | `RawDeviceOpened` | b | A disk (also as `/dev/sg*`, `/dev/mtd*`, `/dev/nvme0` or below `/dev/bsg`), the memory of the machine (`/dev/mem`, `kmem`, `port`) or a keyboard or mouse (`/dev/input`, `/dev/hidraw*`) was opened, by whatever name. What is read or written that way passes every file system and its rights | `Device` (its number, `8:0`), `FileType`, `OpenFlags` |
 | `FileRead` | none | Every file any process opens for reading. Only when it is switched on by name | `OpenFlags` |
@@ -836,7 +839,7 @@ The profile column says from which profile on a type is on: **m**inimal, **b**al
 | `NamespaceChanged` | b | `unshare`, `setns` (`nsenter`, container runtimes), and `clone` into new ones | `Operation`, `Namespaces`, `TargetPid` (the new process) |
 | `RootDirectoryChanged` | b | `chroot`, `pivot_root` | `Operation`, `NewRoot` |
 | `RawSocketCreated` | m | Raw and packet sockets: scanners, sniffers, `ping` | `Family` (or `FamilyId`), `Type`, `SocketProtocol` |
-| `IoUringCreated` | b | A process that can do file work the syscall hooks do not see | `Entries` |
+| `IoUringCreated` | b | A process that can do work without a system call for each piece of it. From Linux 6.0 on its [work on files is reported](#known-gaps) as well, with the marker `ViaIoUring` | `Entries` |
 | `SystemTimeChanged`, `HostnameChanged` | m | Steps of the clock, not its fine adjustment by NTP | `Clock`, `StepMilliseconds`, `NewHostname`, `NewDomainName` |
 | **logon** | | | |
 | `LogonSuccess` | m | A session was opened. `LogonType`: `RemoteInteractive`, `Interactive`, `Batch`, `Service`, `Network`, `Elevation` (sudo, su) or `Other`. The profiles `balanced` and `minimal` leave out `Batch` and `Service`. Where `RemoteDeviceName` is set, `RemoteIP` is what that name resolves to ([known gaps](#known-gaps)) | `Source` (`audit`, `audit_login` or `session_id`), `Terminal`, `RemoteDeviceName`, `PamModules`, `ClaimedExe` |
@@ -872,7 +875,7 @@ Each of them can be left out by itself: `"output": { "all": { "drop": ["Addition
 
 `Tags` has the words of the `tag` rules that fit.
 
-Markers any event can have: `UserNamespace` (the process is in a user namespace of its own), `PathSource` = `syscall_arg` (the path is what the process passed, not what the kernel resolved), `PathUnresolved`, `PathTruncated`, `PathUnreadable`, `NonUtf8` (the same three about the old name of a rename: `OtherPathUnresolved`, `OtherNonUtf8`), `OtherMountNamespace` (the path is that of another mount namespace), `ActorNameUnverified` (the process is older than the sensor, and its name is what it calls itself), `Compat32` (a 32-bit system call), `SyscallFiltered` (under seccomp or a tracer, which can fake a result), `ObjectMismatch`, and `RepeatCount` with `RepeatOfReportId` and `RepeatFirstSeen` on an event that stands for repeats.
+Markers any event can have: `ViaIoUring` (done through an io_uring and not by a system call, so whatever watches system calls has not seen it), `UserNamespace` (the process is in a user namespace of its own), `PathSource` = `syscall_arg` (the path is what the process passed, not what the kernel resolved), `PathUnresolved`, `PathTruncated`, `PathUnreadable`, `NonUtf8` (the same three about the old name of a rename: `OtherPathUnresolved`, `OtherNonUtf8`), `OtherMountNamespace` (the path is that of another mount namespace), `ActorNameUnverified` (the process is older than the sensor, and its name is what it calls itself), `Compat32` (a 32-bit system call), `SyscallFiltered` (under seccomp or a tracer, which can fake a result), `ObjectMismatch`, and `RepeatCount` with `RepeatOfReportId` and `RepeatFirstSeen` on an event that stands for repeats.
 
 ### Exit codes
 
@@ -1163,7 +1166,7 @@ auditd is the Linux Audit subsystem's user-space daemon. It is mature, ships eve
 | **When it cannot keep up** | When the backlog (default 64) fills, the auditing process **waits**, up to `backlog_wait_time` (default 60 s), and then the failure flag decides: silent, printk or panic. Losses show in the `lost` counter of `auditctl -s` [5] | Never slows the workload. A full ring drops the record and counts it, and every loss arrives in Sentinel as a `SensorDropped` event with a count and a reason, while `ReportId` gaps catch anything lost after the sensor |
 | **Sharing the host** | The kernel accepts one registered audit daemon and refuses to replace a live one. go-audit and osquery's audit mode compete with auditd for that socket. Since Linux 3.16 there is a best-effort, read-only multicast group, which needs `CAP_AUDIT_READ` and works only in the initial network namespace [6] | Reads with BPF where the messages enter, and joins that multicast group besides, so it displaces neither auditd nor an audit plugin |
 | **Containers** | Audit control is refused outside the initial user namespace. The "audit container identifier" patch series (last posted as v10 in December 2020) was never merged, so records carry no container ID [7] | `ContainerId` and `UnitName` from the cgroup path. The heartbeat reports `PidNamespace`, and `--procfs` supports running without the host's PID namespace |
-| **io_uring** | Syscall rules (`-S openat` and the like) do not see io_uring operations. Linux 5.16 added `AUDIT_URINGOP` records and a `uring` filter, but many operations opt out (READ, WRITE, SEND, RECV among them), so coverage is partial [8] | File operations through io_uring are **not seen** (a known gap); that a process set up a ring is (`IoUringCreated`). TCP connections and UDP datagrams sent through io_uring are seen, because they are taken below the system call |
+| **io_uring** | Syscall rules (`-S openat` and the like) do not see io_uring operations. Linux 5.16 added `AUDIT_URINGOP` records and a `uring` filter, but many operations opt out (READ, WRITE, SEND, RECV among them), so coverage is partial [8] | File operations through io_uring are reported like the system calls, marked `ViaIoUring`, from Linux 6.0 on (on RHEL 9 as well, whose 5.14 has a newer io_uring); extended attributes set that way and reads and writes are not. That a process set up a ring is reported on every kernel (`IoUringCreated`). TCP connections and UDP datagrams sent through io_uring are seen, because they are taken below the system call |
 | **Health in the SIEM** | `auditctl -s` on the host reports the backlog and the `lost` counter [5]. Liveness and end-to-end checks in the SIEM have to be built around it | A heartbeat every 60 s with every counter, a self-check that proves the pipeline end to end, and silence, integrity and gap queries in Sentinel |
 | **Kernel support** | Any kernel with audit | Everything on Linux 5.8+ and RHEL 8.4+ with BTF, x86_64 and arm64; processes and logons down to 3.10 |
 | **Choosing what is logged** | Rules on system calls, paths and fields, given to the kernel with `auditctl` or a rules file [5]. Nothing is recorded until somebody has written them | Everything first; then a profile, event types and filters on any column, in one file. Event types that are off are not loaded |
@@ -1293,7 +1296,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 
 **What a process can do without the sensor seeing it**
 
-- **File work through io_uring.** A file opened, created, changed or deleted through io_uring never passes the system call hooks. `IoUringCreated` says which processes have a ring. Few server programs use one, so a rule on it is practical.
+- **File work through io_uring before Linux 6.0.** It never passes the system call hooks. From 6.0 on the sensor sits on the kernel's own functions for it: files opened, created, changed, cut, deleted, renamed and linked that way, and directories, are reported with the marker `ViaIoUring`, in whatever way the kernel carries them out and also when it was told to keep quiet about the result. RHEL 9 has that too. Not covered: 5.8 to 5.19 (Ubuntu 22.04 with 5.15, Debian 11, Amazon Linux 2), arm64 before 6.4, and extended attributes set through a ring. There `IoUringCreated` says which processes have a ring, and the heartbeat has `ye_uring` under `Kern.skipped`. Few server programs use one, so a rule on it is practical.
 - **The address of an ssh logon where sshd looks names up.** With `UseDNS yes` in `sshd_config` (Amazon Linux 2 ships it so), sshd hands on the name of the client, and the audit record then has the address this name resolves to. Whoever runs the DNS of that name can add addresses to it. `RemoteDeviceName` is set on such events; `InboundConnectionAccepted` from sshd has the address of the connection itself. `UseDNS no` puts it into the logon as well.
 - **DNS other than UDP port 53.** DNS over TCP, TLS and HTTPS shows up as a connection, without the name.
 - **Calls through io_uring that are not file work either.** `accept`, `listen` and `bind` have operations there as well, and `InboundConnectionAccepted` and `ListeningConnectionCreated` do not see them; nor does `UnixSocketConnected` see a connection to a unix socket, or `RawSocketCreated` a socket, made that way. TCP and UDP going out are seen.
@@ -1334,6 +1337,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 - **An account tool that reports to nobody** is not seen as one. `chpasswd` on RHEL 7 to 9, their relatives and Amazon Linux 2 is built without PAM and sends no message; that `/etc/shadow` was changed shows as a file event.
 - **Kernels that cannot run BPF programs** (RHEL 7, Debian 10, Ubuntu 20.04 before 5.11, SLES 15 SP3 and older) give process, credential and logon events only, read from `/proc` a moment after the fact: a program that ends at once can have no command line, and one that is replaced by another at once (`timeout`, `env`) shows the second one twice.
 - **Fully preemptible kernels from 7.0 on** (Arch's default, for one) can skip a program while it is preempted. The programs that run often have a second copy that covers for it. The two rare ones have none (`ye_kmod` for module loads, `ye_audit` for the messages about logons): there it takes two of the same within microseconds on one CPU. `RecursionMissesAtMost` in the heartbeat is the most that can have been missed.
+- **Many file operations through io_uring at a time, on a fully preemptible kernel before 7.0** (Fedora's, or any with `preempt=full`). Each of them has a thread of its own, and while one is preempted in the middle of a report, another on the same processor cannot make one. With 60 threads on four emulated processors that was 63 of 1,200 on Debian 12 with `preempt=full`, 1 on Fedora 43, and none on RHEL 9 and from 7.0 on. What is lost is counted: `SensorDropped` with the reason `io_uring`, `IoUringLost` in the heartbeat.
 
 The fix for the first item and the path problems is to hook the operation rather than the system call (fentry or BPF LSM). Which kernels allow that differs a great deal more, so it is not in this version.
 

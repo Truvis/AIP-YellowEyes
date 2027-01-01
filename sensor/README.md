@@ -47,7 +47,7 @@ The tracepoint programs are BTF tracepoints (`tp_btf`): they read the kernel's o
 
 Every event carries a per-start sequence number (`ReportId`) and the start identifier (`SensorBootId`), and all but heartbeats, ends of processes and some of the lost ones the acting process as `InitiatingProcess*` columns. Columns and types are in `../sentinel/table.json`; required fields per ActionType in `../sentinel/contract.json`.
 
-`SensorDropped` reasons. Capacity: `ring_full`, `rate_limit`, `output`, `decode`, `recursion`, `no_owner`, `audit`, `logon_table_full`. Integrity: `unaccounted` (another process read the ring buffer), `selfcheck_failed`, `syscall_skipped`, `object_mismatch`, `proc_read_blocked`. Notice: `rate_limit_started` (names the process). Queries for all of them are in `../sentinel/queries`.
+`SensorDropped` reasons. Capacity: `ring_full`, `rate_limit`, `output`, `decode`, `recursion`, `no_owner`, `io_uring`, `audit`, `logon_table_full`. Integrity: `unaccounted` (another process read the ring buffer), `selfcheck_failed`, `syscall_skipped`, `object_mismatch`, `proc_read_blocked`. Notice: `rate_limit_started` (names the process). Queries for all of them are in `../sentinel/queries`.
 
 ### What keeps the volume down
 
@@ -208,7 +208,7 @@ Lab VMs only: the tests run as root and load BPF programs. The diagnostics, hard
 
 The file, kernel and accept paths hook the syscall, not the kernel object. That is the most portable level and it has limits, all measured in the acceptance test:
 
-- A file opened, created or deleted through io_uring is not seen. `IoUringCreated` says who has a ring.
+- A file opened, created or deleted through io_uring is seen from Linux 6.0 on (arm64: 6.4) and on RHEL 9, by programs on the kernel's own functions for it (`ye_uring`, marker `ViaIoUring`). On older kernels it is not, and nowhere are extended attributes set that way. `IoUringCreated` says who has a ring.
 - Delete, rename and mode events carry the path as the caller passed it. A symlinked directory, a symlink to the file or `link/../name` gives the wrong path, and a second thread can rewrite the string between the kernel's read and the sensor's.
 - A second thread can replace a just-returned descriptor before the sensor looks at it. Creates confirmed by `O_CREAT|O_EXCL` are then reported as `object_mismatch`; other opens are missed without a trace. A program made for nothing else hid about a quarter of the files it created that way.
 - A process under seccomp or a tracer can make a syscall return success without running it. By default such events are written and marked `SyscallFiltered`; with `--verify-entry` they are replaced by an attributed `syscall_skipped`.

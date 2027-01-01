@@ -78,14 +78,14 @@ On Debian 12, with `--ship http`, it says (some lines left out):
 
 ```text
 yelloweye: host: x86_64, Linux 6.1.0-59-cloud-amd64, Debian GNU/Linux 12 (bookworm), systemd 252
-yelloweye: kit: yelloweyed ref-0.8.0, ye-kern 0.6.0, checksums match
+yelloweye: kit: yelloweyed ref-0.9.0, ye-kern 0.7.0, checksums match
 ship: http: the settings are complete
 install: binaries match bin/SHA256SUMS (the build the kit was tested with)
 install: checking this host (bin/yelloweyed --doctor):
-install:   yelloweyed ref-0.8.0 doctor
+install:   yelloweyed ref-0.9.0 doctor
 install:     ok    kernel                 Linux 6.1.0-59-cloud-amd64
 install:     ok    privileges             uid 0 with CAP_BPF and CAP_PERFMON
-install:     ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.6.0
+install:     ok    loader                 /opt/yelloweye/sensor/bin/ye-kern, version 0.7.0
 install:     ok    kernel programs        every program loads on this kernel (nothing was attached); startup snapshot: full
 install:     info  auditing               switched off on this host: changes of audit rules, of the firewall and of the mode of a network card are not reported (AuditConfigChanged, FirewallRulesChanged, PromiscuousModeChanged). Everything else is reported
 install:                                  -> 'auditctl -e 1' switches it on until the next boot, the kernel parameter audit=1 for good. No audit rule is needed
@@ -94,7 +94,7 @@ install:     ok    live test: file        created and deleted a file: the event 
 install:     ok    live test: network     opened a TCP connection on loopback: the event arrived
 install:     ok    live test: kernel      created a memfd: the event arrived
 install:   result: ready (0 failed, 0 warnings)
-install:   yelloweyed: started: yelloweyed ref-0.8.0, ye-kern 0.6.0, Linux 6.1.0-59-cloud-amd64, modules process,file,network,kernel,logon, snapshot full, output to files in /var/log/yelloweye
+install:   yelloweyed: started: yelloweyed ref-0.9.0, ye-kern 0.7.0, Linux 6.1.0-59-cloud-amd64, modules process,file,network,kernel,logon, snapshot full, output to files in /var/log/yelloweye
 install: yelloweyed is running. Events are written to /var/log/yelloweye/events-YYYYMMDDHH.json; '/usr/local/libexec/yelloweye/yelloweyed --doctor' as root tests it end to end.
 ship: vector: 0.60.0 installed in /usr/local/libexec/yelloweye-ship, checksum matches
 ship: yelloweye-ship@http runs: from /var/log/yelloweye to Any collector that takes JSON lines over HTTP: Cribl, Sumo Logic, Panther, Logstash, Fluentd, Vector

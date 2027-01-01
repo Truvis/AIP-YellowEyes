@@ -450,35 +450,235 @@ static void file_toctou(void)       /* the name changes between the process's ca
     fprintf(stderr, "ye-acts file_toctou: kernel created A %d times, B %d times\n", made_a, made_b);
 }
 
-/* file_uring: a file created and removed through io_uring. Both are a known blind spot of this
- * sensor (kind "gap"): the operations never pass the hook on syscall exit. */
+/* ---- file operations through io_uring: no system call of their own, so nothing that looks at system calls sees them.
+ * The programs of the sensor sit on the kernel's own functions for them (Linux 6.0 and later). Where they cannot run
+ * (the sensor's hello says so: ye_uring), the scorer takes what is expected here for the known gap it then is. */
+#ifndef NO_URING
+#ifndef IORING_OP_FTRUNCATE                     /* an enum in the header: this only says that it may be too old for it */
+#define YE_OP_FTRUNCATE 55
+#else
+#define YE_OP_FTRUNCATE IORING_OP_FTRUNCATE
+#endif
+static struct io_uring ur;
+/* ur_go submits what was prepared, waits for n results and returns the last one. */
+static int ur_go(int n)
+{
+    struct io_uring_cqe *cqe;
+    int res = 0;
+
+    if (io_uring_submit(&ur) < 0) die("io_uring_submit");
+    while (n--) {
+        if (io_uring_wait_cqe(&ur, &cqe)) die("io_uring_wait_cqe");
+        res = cqe->res;
+        io_uring_cqe_seen(&ur, cqe);
+    }
+    return res;
+}
+#define SQE() io_uring_get_sqe(&ur)
+/* An expectation about something done through the ring: the marker has to be there. */
+#define URX(action, path) (ex("expect", action, getpid()), ms("FolderPath", path), af(), mb("ViaIoUring", 1))
+#endif
+
+/* file_uring: every operation on files the sensor reports, done through a ring. */
 static void file_uring(void)
 {
 #ifndef NO_URING
     pid_t me = getpid();
-    struct io_uring ring;
-    struct io_uring_cqe *cqe;
-    char *p = P("uring-%d.txt", me);
+    char *a = P("ur-%d-a", me), *b = P("ur-%d-b", me), *c = P("ur-%d-c", me), *d = P("ur-%d-dir", me), *e = P("ur-%d-sym", me), *g = P("ur-%d-rel", me), *h = P("ur-%d-h", me);
+    struct open_how how = { .flags = O_CREAT | O_WRONLY, .mode = 0600 };
 
-    if (io_uring_queue_init(4, &ring, 0)) { skip("FileCreated", "io_uring not available"); return; }
-    io_uring_prep_openat(io_uring_get_sqe(&ring), AT_FDCWD, p, O_CREAT | O_EXCL | O_WRONLY, 0644);
-    io_uring_submit_and_wait(&ring, 1);
-    io_uring_wait_cqe(&ring, &cqe);
-    int res = cqe->res;
-    io_uring_cqe_seen(&ring, cqe);
-    if (res < 0) { skip("FileCreated", "io_uring openat refused"); return; }
-    close(res);
-    ex("gap", "FileCreated", me); ms("FolderPath", p); end_n(1, "io_uring OPENAT never passes syscall exit; needs the LSM or fentry rung");
-    io_uring_prep_unlinkat(io_uring_get_sqe(&ring), AT_FDCWD, p, 0);
-    io_uring_submit_and_wait(&ring, 1);
-    io_uring_wait_cqe(&ring, &cqe);
-    res = cqe->res;
-    io_uring_cqe_seen(&ring, cqe);
-    if (res == 0) { ex("gap", "FileDeleted", me); ms("FolderPath", p); end_n(1, "io_uring UNLINKAT: same blind spot"); }
-    else unlink(p);
-    io_uring_queue_exit(&ring);
+    if (io_uring_queue_init(8, &ur, 0)) { skip("FileCreated", "io_uring is not available"); return; }
+    io_uring_prep_openat(SQE(), AT_FDCWD, a, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    int fd = ur_go(1);
+    if (fd < 0) { skip("FileCreated", "io_uring: openat refused"); io_uring_queue_exit(&ur); return; }
+    close(fd);
+    URX("FileCreated", a); mnull("PathSource"); end_n(1, "openat: the path from the file itself");
+    io_uring_prep_openat2(SQE(), AT_FDCWD, h, &how);
+    if ((fd = ur_go(1)) >= 0) { close(fd); URX("FileCreated", h); end_n(1, "openat2"); }
+
+    touch(b, 0644); expect_created(b, me);
+    io_uring_prep_openat(SQE(), AT_FDCWD, b, O_WRONLY | O_TRUNC, 0);
+    if ((fd = ur_go(1)) < 0) die("open b through the ring");
+    close(fd);
+    URX("FileModified", b); mb("Truncated", 1); mnull("NewSize"); end_n(1, "an existing file, emptied");
+    io_uring_prep_openat(SQE(), AT_FDCWD, b, O_RDONLY, 0);
+    if ((fd = ur_go(1)) >= 0) close(fd);
+    ex("forbid", "FileCreated", me); ms("FolderPath", b); af(); mb("ViaIoUring", 1); end_n(0, "it was there");
+
+    io_uring_prep_renameat(SQE(), AT_FDCWD, a, AT_FDCWD, c, 0);
+    if (ur_go(1)) { skip("FileRenamed", "io_uring: no renameat (Linux 5.11)"); io_uring_queue_exit(&ur); return; }
+    ex("expect", "FileRenamed", me); ms("FolderPath", c); ms("PreviousFolderPath", a); af(); mb("ViaIoUring", 1); ms("PathSource", "syscall_arg"); end();
+    io_uring_prep_mkdirat(SQE(), AT_FDCWD, d, 0750);
+    if (!ur_go(1)) { URX("DirectoryCreated", d); ms("RequestedMode", "0750"); end(); }
+    io_uring_prep_symlinkat(SQE(), "../some where/else", AT_FDCWD, e);
+    if (!ur_go(1)) { URX("FileCreated", e); ms("SymlinkTarget", "../some where/else"); end(); }
+    int dfd = open(W, O_DIRECTORY | O_RDONLY);
+    io_uring_prep_linkat(SQE(), dfd, base(c), dfd, base(g), 0);
+    if (!ur_go(1)) { URX("FileCreated", g); ms("HardLinkOf", c); end_n(1, "both names relative to a directory"); }
+    io_uring_prep_unlinkat(SQE(), dfd, base(g), 0);
+    if (!ur_go(1)) { URX("FileDeleted", g); end_n(1, "relative to a directory"); }
+    close(dfd);
+    io_uring_prep_unlinkat(SQE(), AT_FDCWD, d, AT_REMOVEDIR);
+    if (!ur_go(1)) { URX("DirectoryDeleted", d); end(); }
+    ex("forbid", "FileDeleted", me); ms("FolderPath", d); end_n(0, "a directory, not a file");
+    io_uring_prep_unlinkat(SQE(), AT_FDCWD, c, 0);
+    if (!ur_go(1)) { URX("FileDeleted", c); end(); }
+    io_uring_prep_unlinkat(SQE(), AT_FDCWD, c, 0);
+    if (ur_go(1) != -ENOENT) die("ENOENT expected");    /* so there is still one event above, not two */
+
+    fd = open(b, O_WRONLY);
+    io_uring_prep_rw(YE_OP_FTRUNCATE, SQE(), fd, NULL, 0, 4096);
+    int r = ur_go(1);
+    close(fd);
+    if (r == -EINVAL) skip("FileModified", "io_uring: no ftruncate (Linux 6.9)");
+    else if (!r) { URX("FileModified", b); mb("Truncated", 1); mi("NewSize", 4096); end_n(1, "ftruncate"); }
+    io_uring_queue_exit(&ur);
+    unlink(b); unlink(e); unlink(h);
 #else
     skip("FileCreated", "built without liburing");
+#endif
+}
+
+/* file_uring_ways: the same in every way the kernel can carry it out, and as somebody would do it who does not want to
+ * be seen: without being told the result, in a thread of the kernel's, as a link in a chain that runs on the way out of
+ * another call, without a descriptor, by a thread that polls, and with the name gone from memory at once. */
+static void file_uring_ways(void)
+{
+#ifndef NO_URING
+    pid_t me = getpid();
+    char *a = P("uw-%d-quiet", me), *b = P("uw-%d-worker", me), *d = P("uw-%d-chain", me), *e = P("uw-%d-chain/in", me), *g = P("uw-%d-nofd", me), *h = P("uw-%d-poll", me), *k = P("uw-%d-true", me), *l = P("uw-%d-gone", me), *nothing = P("uw-%d-nothing", me), *lie = P("uw-%d-lie_", me);
+    struct io_uring_sqe *s;
+    struct __kernel_timespec ts = { 0, 20000000 };
+    int fd;
+
+    if (io_uring_queue_init(8, &ur, 0)) { skip("FileCreated", "io_uring is not available"); return; }
+    touch(a, 0644); expect_created(a, me); touch(l, 0644); expect_created(l, me);
+    if (ur.features & IORING_FEAT_CQE_SKIP) {
+        s = SQE(); io_uring_prep_unlinkat(s, AT_FDCWD, a, 0); s->flags |= IOSQE_CQE_SKIP_SUCCESS;
+        ur_go(0);
+        for (int i = 0; i < 200 && !access(a, F_OK); i++) usleep(10000);
+        if (access(a, F_OK)) { URX("FileDeleted", a); end_n(1, "without a completion: the kernel was told not to say that it worked"); }
+    }
+    s = SQE(); io_uring_prep_openat(s, AT_FDCWD, b, O_CREAT | O_EXCL | O_WRONLY, 0644); s->flags |= IOSQE_ASYNC;
+    if ((fd = ur_go(1)) >= 0) { close(fd); URX("FileCreated", b); end_n(1, "in a worker thread of the ring"); }
+
+    /* A timeout, then a directory, then a file in it. The links run when the timeout is over, on the way out of whatever
+     * the process is doing then: here nothing but unlink(2), to the name of a file that is not there. */
+    s = SQE(); io_uring_prep_timeout(s, &ts, 0, IORING_TIMEOUT_ETIME_SUCCESS); s->flags |= IOSQE_IO_LINK;
+    s = SQE(); io_uring_prep_mkdirat(s, AT_FDCWD, d, 0700); s->flags |= IOSQE_IO_LINK;
+    s = SQE(); io_uring_prep_openat(s, AT_FDCWD, e, O_CREAT | O_WRONLY, 0600);
+    io_uring_submit(&ur);
+    for (int i = 0; i < 2000 && io_uring_cq_ready(&ur) < 3; i++) { unlink(nothing); usleep(1000); }
+    struct io_uring_cqe *cqe;
+    for (int i = 0; i < 3; i++) {
+        if (io_uring_wait_cqe(&ur, &cqe)) die("io_uring_wait_cqe");
+        fd = cqe->res; io_uring_cqe_seen(&ur, cqe);
+    }
+    if (fd >= 0) {
+        close(fd);
+        URX("DirectoryCreated", d); end_n(1, "a link behind a timeout"); URX("FileCreated", e); end_n(1, "the next link");
+    }
+
+    /* Into the table of the ring: there never is a descriptor. */
+    if (!io_uring_register_files_sparse(&ur, 4)) {
+        io_uring_prep_openat_direct(SQE(), AT_FDCWD, g, O_CREAT | O_WRONLY, 0644, 2);
+        if (ur_go(1) >= 0) { URX("FileCreated", g); end_n(1, "opened into the table of the ring, without a descriptor"); }
+    }
+
+    /* The kernel copies a name when it takes the request. What stands in memory when the work is done is something else. */
+    char *name = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    strcpy(name, l);
+    s = SQE(); io_uring_prep_unlinkat(s, AT_FDCWD, name, 0); s->flags |= IOSQE_ASYNC;
+    io_uring_submit(&ur);
+    strcpy(name, lie);
+    if (!ur_go(1)) { URX("FileDeleted", l); mnull("PathUnreadable"); end_n(1, "the name as the kernel copied it"); ex("forbid", "FileDeleted", me); ms("FolderPath", lie); end_n(0, "the name that was in memory afterwards"); }
+    s = SQE(); strcpy(name, k); io_uring_prep_mkdirat(s, AT_FDCWD, name, 0700); s->flags |= IOSQE_ASYNC;
+    io_uring_submit(&ur);
+    munmap(name, 8192);
+    if (!ur_go(1)) { URX("DirectoryCreated", k); mnull("PathUnreadable"); end_n(1, "the memory of the name is gone"); rmdir(k); }
+    io_uring_queue_exit(&ur);
+
+    if (!io_uring_queue_init(8, &ur, IORING_SETUP_SQPOLL)) {
+        io_uring_prep_openat(SQE(), AT_FDCWD, h, O_CREAT | O_WRONLY, 0644);
+        if ((fd = ur_go(1)) >= 0) { close(fd); URX("FileCreated", h); end_n(1, "submitted without a system call, taken by a thread that polls"); }
+        io_uring_queue_exit(&ur);
+    }
+    unlink(b); unlink(e); rmdir(d); unlink(g); unlink(h);
+#else
+    skip("FileCreated", "built without liburing");
+#endif
+}
+
+/* file_uring_many: 600 files made and removed by as many worker threads at a time as the kernel starts. What is noted
+ * at the beginning of an operation must be there at its end, whichever thread and CPU has it. */
+static void file_uring_many(void)
+{
+#ifndef NO_URING
+    pid_t me = getpid();
+    char pre[4700];
+    static char names[600][4700];
+    struct io_uring_cqe *cqe;
+    int made = 0, gone = 0;
+
+    if (io_uring_queue_init(64, &ur, 0)) { skip("FileCreated", "io_uring is not available"); return; }
+    for (int i = 0; i < 600; i++) snprintf(names[i], sizeof names[i], "%s/um-%d-%03d", W, me, i);
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < 600; i += 60) {
+            for (int k = i; k < i + 60; k++) {
+                struct io_uring_sqe *s = SQE();
+                if (!pass) io_uring_prep_openat(s, AT_FDCWD, names[k], O_CREAT | O_EXCL | O_WRONLY, 0600);
+                else io_uring_prep_unlinkat(s, AT_FDCWD, names[k], 0);
+                s->flags |= IOSQE_ASYNC;
+            }
+            io_uring_submit(&ur);
+            for (int k = 0; k < 60; k++) {
+                if (io_uring_wait_cqe(&ur, &cqe)) die("io_uring_wait_cqe");
+                if (cqe->res >= 0) { if (pass) gone++; else { made++; close(cqe->res); } }
+                io_uring_cqe_seen(&ur, cqe);
+            }
+        }
+    io_uring_queue_exit(&ur);
+    if (!made || !gone) { skip("FileCreated", "io_uring: openat or unlinkat refused"); return; }
+    snprintf(pre, sizeof pre, "%s/um-%d-", W, me);
+    ex("expect", "FileCreated", me); ms("FolderPath:prefix", pre); af(); mb("ViaIoUring", 1); end_n(made, "made by many threads at a time");
+    ex("expect", "FileDeleted", me); ms("FolderPath:prefix", pre); af(); mb("ViaIoUring", 1); end_n(gone, "removed by many threads at a time");
+#else
+    skip("FileCreated", "built without liburing");
+#endif
+}
+
+/* file_uring_denied: what the kernel refuses of it. */
+static void file_uring_denied(void)
+{
+#ifndef NO_URING
+    pid_t me = getpid();
+    char *a = P("ud-%d-a", me), *b = P("ud-%d-b", me);      /* in a directory that is closed to everybody but root */
+
+    touch(a, 0600); expect_created(a, me);
+    fflush(stdout);
+    pid_t kid = fork();
+    if (!kid) {
+        if (setresgid(65534, 65534, 65534) || setresuid(65534, 65534, 65534)) _exit(2);
+        if (io_uring_queue_init(8, &ur, 0)) _exit(3);
+        io_uring_prep_openat(SQE(), AT_FDCWD, a, O_RDWR, 0);
+        int r1 = ur_go(1);
+        io_uring_prep_unlinkat(SQE(), AT_FDCWD, a, 0);
+        int r2 = ur_go(1);
+        io_uring_prep_renameat(SQE(), AT_FDCWD, a, AT_FDCWD, b, 0);
+        int r3 = ur_go(1);
+        _exit(r1 == -EACCES && r2 == -EACCES && r3 == -EACCES ? 0 : 4);
+    }
+    int st = 0;
+    waitpid(kid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) == 2 || WEXITSTATUS(st) == 3) { skip("FileAccessDenied", "io_uring is not there for an account without rights"); return; }
+    if (WEXITSTATUS(st) == 4) { skip("FileAccessDenied", "nothing was refused here"); return; }
+    ex("expect", "FileAccessDenied", kid); ms("FolderPath", a); af(); ms("Operation", "openat"); ms("RequestedAccess", "read,write"); ms("Error", "EACCES"); mb("ViaIoUring", 1); end();
+    ex("expect", "FileAccessDenied", kid); ms("FolderPath", a); af(); ms("Operation", "unlinkat"); mb("ViaIoUring", 1); end();
+    ex("expect", "FileAccessDenied", kid); ms("FolderPath", b); ms("PreviousFolderPath", a); af(); ms("Operation", "renameat2"); mb("ViaIoUring", 1); end();
+    ex("forbid", "FileDeleted", kid); ms("FolderPath", a); end_n(0, "it was refused");
+    unlink(a);
+#else
+    skip("FileAccessDenied", "built without liburing");
 #endif
 }
 
@@ -2157,6 +2357,7 @@ static const struct { const char *name; void (*fn)(void); } ACTS[] = {
     { "file_create", file_create }, { "file_mount", file_mount }, { "file_names", file_names }, { "file_deep", file_deep },
     { "file_delete", file_delete }, { "file_rename", file_rename }, { "file_chmod", file_chmod }, { "file_chroot", file_chroot },
     { "file_compat", file_compat }, { "file_toctou", file_toctou }, { "file_uring", file_uring },
+    { "file_uring_ways", file_uring_ways }, { "file_uring_denied", file_uring_denied }, { "file_uring_many", file_uring_many },
     { "file_link", file_link }, { "file_symlink", file_symlink }, { "file_seccomp", file_seccomp }, { "file_fdswap", file_fdswap },
     { "file_toctou_str", file_toctou_str },
     { "proc_fork", proc_fork }, { "proc_exit", proc_exit }, { "proc_args", proc_args }, { "proc_creds", proc_creds },

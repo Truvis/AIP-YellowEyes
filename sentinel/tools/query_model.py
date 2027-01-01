@@ -250,7 +250,7 @@ def sensor_health(events, now, lookback=HOUR):
 # The SensorDropped reasons each of the two queries selects. The lists do not overlap: a reason
 # is about integrity or about capacity.
 INTEGRITY = ("unaccounted", "selfcheck_failed", "syscall_skipped", "object_mismatch", "proc_read_blocked")
-LOSS = ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner", "audit", "logon_table_full")
+LOSS = ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner", "io_uring", "audit", "logon_table_full")
 
 
 def _dropped(events, now, lookback, by_arrival=False):

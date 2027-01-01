@@ -823,13 +823,13 @@ func TestStatsFrame(t *testing.T) {
 	if len(c.lines) != 0 {
 		t.Fatalf("a clean stats frame produced %d event(s)", len(c.lines))
 	}
-	s.onStats(frame(3, ^uint64(0), map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1}), now)
+	s.onStats(frame(3, ^uint64(0), map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1, YE_ST_URING: 4, YE_ST_URINGMISS: 6}), now)
 	got := map[string]float64{}
 	for _, e := range c.events(t) {
 		a := e["_af"].(map[string]any)
 		got[a["Reason"].(string)] = a["Count"].(float64)
 	}
-	want := map[string]float64{"ring_full": 5, "rate_limit": 2, "no_owner": 1, "unaccounted": 3}
+	want := map[string]float64{"ring_full": 5, "rate_limit": 2, "no_owner": 1, "io_uring": 4, "unaccounted": 3}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("SensorDropped %s: got %v want %v (all: %v)", k, got[k], v, got)
@@ -839,18 +839,18 @@ func TestStatsFrame(t *testing.T) {
 		t.Errorf("an unavailable recursion counter must not be reported as loss")
 	}
 	c.lines = nil
-	s.onStats(frame(3, ^uint64(0), map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1}), now)
+	s.onStats(frame(3, ^uint64(0), map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1, YE_ST_URING: 4, YE_ST_URINGMISS: 6}), now)
 	if len(c.lines) != 0 {
 		t.Fatalf("unchanged counters must not be reported twice")
 	}
 	s.heartbeat("interval", now)
 	hb := c.events(t)[0]["_af"].(map[string]any)
-	if hb["RecursionMisses"] != float64(-1) || hb["Unaccounted"] != float64(3) || hb["KernelDropped"] != float64(5) {
+	if hb["RecursionMisses"] != float64(-1) || hb["Unaccounted"] != float64(3) || hb["KernelDropped"] != float64(5) || hb["IoUringLost"] != float64(4) || hb["IoUringMissesAtMost"] != float64(6) {
 		t.Errorf("heartbeat counters: %v", hb)
 	}
 	// With programs that can be preempted the number is an upper bound: told, and not called a loss.
 	s.missUnknown, s.missAtMost, c.lines = false, true, nil
-	s.onStats(frame(3, 7, map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1}), now)
+	s.onStats(frame(3, 7, map[int]uint64{YE_ST_DROP + YE_K_FILE_CREATE: 5, YE_ST_RATE + YE_K_FILE_DELETE: 2, YE_ST_NOOWNER: 1, YE_ST_URING: 4, YE_ST_URINGMISS: 6}), now)
 	if len(c.lines) != 0 {
 		t.Errorf("an upper bound was reported as loss: %s", c.lines)
 	}

@@ -5,6 +5,7 @@
 //	rate_limit  the per-process file-event limit suppressed records
 //	recursion   a program was skipped because it was already running on that CPU
 //	no_owner    a TCP outcome had no recorded connector
+//	io_uring    a file operation of a ring could not be reported (count = operations)
 //	decode      a record failed to parse (or made a handler panic)
 //	output      a sink could not deliver events (count = events)
 //	audit       the kernel could not deliver audit messages to the logon module (count = times)
@@ -60,6 +61,9 @@ func (s *Sensor) onStats(b []byte, now time.Time) {
 	s.reportDrops("rate_limit", st, YE_ST_RATE, now)
 	if d := st[YE_ST_NOOWNER] - s.prev[YE_ST_NOOWNER]; d > 0 {
 		s.dropped("no_owner", int64(d), "", now)
+	}
+	if d := st[YE_ST_URING] - s.prev[YE_ST_URING]; d > 0 {
+		s.dropped("io_uring", int64(d), "", now)
 	}
 	// All ones: ye-kern could not ask the kernel (emit_stats in ye-kern.c).
 	if misses == ^uint64(0) {
@@ -285,6 +289,8 @@ func (s *Sensor) heartbeat(reason string, now time.Time) {
 	a.I("UnknownActors", s.cnt.unknownActor)
 	if s.prev != nil {
 		a.I("NoOwner", int64(s.prev[YE_ST_NOOWNER]))
+		a.I("IoUringLost", int64(s.prev[YE_ST_URING]))
+		a.I("IoUringMissesAtMost", int64(s.prev[YE_ST_URINGMISS]))
 		a.I("SyscallsSkipped", int64(s.prev[YE_ST_SKIPPED]))
 		a.I("ObjectMismatches", int64(s.prev[YE_ST_MISMATCH]))
 		a.I("KernelRepeats", int64(s.prev[YE_ST_SEEN])+s.cnt.ownFlows) // the same process and file or peer again within the window (--seen)

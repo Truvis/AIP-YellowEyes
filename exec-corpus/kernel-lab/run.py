@@ -40,7 +40,11 @@ def build_acts(arch, out):
     src = os.path.join(KIT, "exec-corpus/telemetry/acts.c")
     if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src):
         base = [CC[arch], "-O2", "-Wall", "-pthread", "-static", "-o", exe, src]
-        if arch != "x86_64" or subprocess.run(base + ["-luring"], capture_output=True).returncode:
+        # liburing of the other architecture: unpacked into the directory sensor/build.sh takes its libraries from
+        root = os.environ.get("YE_SYSROOT", "") if arch != "x86_64" else ""
+        where = ["-idirafter", f"{root}/usr/include", f"-L{root}/usr/lib/{arch}-linux-gnu"] if root else []
+        if (arch != "x86_64" and not root) or subprocess.run(base + where + ["-luring"], capture_output=True).returncode:
+            print(f"{arch}: no liburing, the acts about io_uring are left out", file=sys.stderr)
             subprocess.run(base + ["-DNO_URING"], check=True)
     return exe
 

@@ -130,6 +130,27 @@ struct msghdr { void *msg_name; int msg_namelen; struct iov_iter msg_iter; };
 /* A loaded BPF program: the id bpftool shows, its name, its type. */
 struct bpf_prog_aux { __u32 id; char name[16]; };
 struct bpf_prog { enum bpf_prog_type type; struct bpf_prog_aux *aux; };
+/* An operation of an io_uring (struct io_kiocb): what it is, the file it works on, and its result, which is
+ * there when the function that carries it out returns. What the operation was given lies in the
+ * member cmd, as one of the structures after it. A struct filename is a path the kernel has copied from the
+ * process; from Linux 7.0 on it is wrapped in one more structure. */
+struct io_cqe { __s32 res; };
+struct io_cmd_data { __u8 data[56]; };
+struct io_kiocb { struct file *file; struct io_cmd_data cmd; __u8 opcode; struct io_cqe cqe; };
+struct filename { const char *name; };
+struct delayed_filename { struct filename *__incomplete_filename; };
+struct open_how { __u64 flags; };
+struct io_open { int dfd; __u32 file_slot; struct filename *filename; struct open_how how; };
+struct io_open___d { struct delayed_filename filename; };
+struct io_unlink { int dfd; int flags; struct filename *filename; };
+struct io_unlink___d { struct delayed_filename filename; };
+struct io_rename { int old_dfd; int new_dfd; struct filename *oldpath; struct filename *newpath; int flags; };
+struct io_rename___d { struct delayed_filename oldpath; struct delayed_filename newpath; };
+struct io_mkdir { int dfd; __u16 mode; struct filename *filename; };
+struct io_mkdir___d { struct delayed_filename filename; };
+struct io_link { int old_dfd; int new_dfd; struct filename *oldpath; struct filename *newpath; int flags; };
+struct io_link___d { struct delayed_filename oldpath; struct delayed_filename newpath; };
+struct io_ftrunc { long long len; };
 /* A kernel module: its name. */
 struct module { char name[56]; };
 /* What a task iterator program is called with. */

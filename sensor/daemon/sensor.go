@@ -50,7 +50,7 @@ import (
 
 // sensorVersion goes into every event (SensorVersion). The loader has a number of its own
 // (YE_KERN_VERSION) and the wire format a third (YE_ABI_VERSION).
-const sensorVersion = "ref-0.8.0"
+const sensorVersion = "ref-0.9.0"
 
 // The file name of a dynamic loader: ld-linux-x86-64.so.2, ld-2.31.so, ld-musl-x86_64.so.1,
 // ld64.so.2. When the image that was executed is the loader itself, the program that really
@@ -413,6 +413,9 @@ func (s *Sensor) flagsAndActor(r *Record, e *Event, a *af, p *Proc, t time.Time)
 	}
 	if r.Flags&YE_FL_BOUND != 0 {
 		a.T("FromBoundPort") // looks like the answer of a server: a sample of its peers
+	}
+	if r.Flags&YE_FL_URING != 0 {
+		a.T("ViaIoUring") // not a system call of its own, so nothing that watches system calls has seen it
 	}
 	e.ownNS(r, a)
 	s.addActor(e, p)

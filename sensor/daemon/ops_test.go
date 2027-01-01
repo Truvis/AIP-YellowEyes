@@ -174,6 +174,24 @@ func TestOwnSyslogOverUDP(t *testing.T) {
 	}
 }
 
+// What was done through io_uring is the same event with a mark.
+func TestViaIoUring(t *testing.T) {
+	s, c := testSensor(t)
+	feed(t, s, newRec(YE_K_FILE_DELETE, YE_FL_URING, 9, 10, 9, 0).u32(YE_F_MODE, 0).str(YE_F_UPATH, "/etc/cron.d/x").bytes(),
+		newRec(YE_K_FILE_DELETE, 0, 9, 10, 9, 0).u32(YE_F_MODE, 0).str(YE_F_UPATH, "/etc/cron.d/y").bytes(),
+		newRec(YE_K_FILE_DENIED, YE_FL_URING, 9, 10, 9, 0).call(YE_SC_OPENAT, 257, -13, 0, 0, 2).str(YE_F_UPATH, "/etc/shadow").bytes())
+	ev := c.events(t)
+	if len(ev) != 3 || ev[0]["ActionType"] != "FileDeleted" || ev[0]["FolderPath"] != "/etc/cron.d/x" || ev[0]["_af"].(map[string]any)["ViaIoUring"] != true {
+		t.Fatalf("%v", ev)
+	}
+	if _, has := ev[1]["_af"].(map[string]any)["ViaIoUring"]; has {
+		t.Errorf("a system call marked as an operation of a ring: %v", ev[1])
+	}
+	if a := ev[2]["_af"].(map[string]any); ev[2]["ActionType"] != "FileAccessDenied" || a["Operation"] != "openat" || a["RequestedAccess"] != "read,write" || a["ViaIoUring"] != true {
+		t.Errorf("%v", ev[2])
+	}
+}
+
 // A packet that looks like a query and whose name is not one is reported too: it is a way past
 // whoever reads names.
 func TestMalformedQuery(t *testing.T) {

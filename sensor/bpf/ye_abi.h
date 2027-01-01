@@ -98,6 +98,8 @@
 #define YE_FL_PIDNS 0x800       /* the process is in a PID namespace of its own: process ids it passes are not the host's */
 #define YE_FL_BOUND 0x1000      /* YE_K_UDP: sent from a port the program chose, below the peer's, which is what the answers of a server look like; a sample */
 
+#define YE_FL_URING 0x2000      /* done through io_uring, not by a system call of its own; the names are the strings as the kernel copied them */
+
 /* Path flags: the first byte of a path field. The rest is segments, leaf first, each one
  * length byte and that many name bytes. Leaf first is the order in which the kernel programs
  * walk a path, from the file up to the root; the daemon turns it round (frames.go, path). A
@@ -272,6 +274,8 @@
 #define YE_ST_SEEN 195          /* the same process, file or UDP peer again within the window: not a loss */
 #define YE_ST_AUDITLOST 196     /* times the kernel could not deliver an audit message; written by ye-kern, not by a program */
 #define YE_ST_REPLY 197         /* datagrams a UDP server sent from its port, beyond the sample that is reported: not a loss */
+#define YE_ST_URING 198         /* an operation of an io_uring that could not be reported: what was noted when it began was gone when it ended, or the buffer was in use */
+#define YE_ST_URINGMISS 199     /* times the kernel skipped the programs about io_uring, the second copies as well: the most that can be lost without being counted in YE_ST_URING; written by ye-kern */
 #define YE_ST_MAX 200  /* number of slots */
 #define YE_ST_STRIDE 256  /* every CPU has slots of its own, this many apart: ye-kern adds them up */
 

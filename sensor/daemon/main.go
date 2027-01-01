@@ -297,6 +297,8 @@ func main() {
 		debug     = flag.Bool("debug", false, "the same as --log-level debug, and ye-kern reports what libbpf says")
 		doctor    = flag.Bool("doctor", false, "check whether the sensor can run on this host, say what is in the way and how to fix it, then exit")
 		noLive    = flag.Bool("no-live", false, "with --doctor: skip the live test (one marked event per module, through a sensor started for a few seconds or through the one already running)")
+		aliveAt   = flag.String("alive-file", "", "note the time in this file once a second while both halves of the sensor work: for a watchdog other than systemd's (give it a file in memory, such as one on tmpfs)")
+		isAlive   = flag.String("is-alive", "", "say whether the sensor that was started with --alive-file and this file works, and exit (0: it does; 1: it does not)")
 		jsonOut   = flag.Bool("json", false, "with --doctor: print the findings as JSON")
 		version   = flag.Bool("version", false, "print the version")
 		redactST  = flag.Bool("selftest-redact", false, "run the redaction corpus and exit")
@@ -307,6 +309,12 @@ func main() {
 			os.Exit(0)
 		}
 		os.Exit(exitUsage) // the flag package has said what is wrong
+	}
+	if *isAlive != "" {
+		if err := alive(*isAlive); err != nil {
+			fatal("%v", err)
+		}
+		return
 	}
 	if *fromRules {
 		if flag.NArg() == 0 {
@@ -654,6 +662,10 @@ func main() {
 	// written in the order of the records in the ring. The reader's 1 MiB matches ye-kern's
 	// write buffer and the size it asks for the pipe.
 	sd := newNotifier()
+	still, err := openAlive(*aliveAt)
+	if err != nil {
+		fatal("--alive-file: %v", err)
+	}
 	br := bufio.NewReaderSize(src, 1<<20)
 	var buf []byte
 	var r Record
@@ -695,6 +707,7 @@ func main() {
 			now := time.Now()
 			s.onStats(data, now)
 			sd.send("WATCHDOG=1")
+			still.beat()
 			if s.dumpReq.Swap(0) != 0 {
 				s.dumpState(now)
 			}

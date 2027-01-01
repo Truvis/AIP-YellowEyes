@@ -6,6 +6,7 @@
 //   decode       a record did not parse
 //   recursion    a program was skipped because it was already running on that CPU
 //   no_owner     a TCP outcome had no recorded connector
+//   io_uring     a file operation of an io_uring that could not be reported
 //   audit        the kernel could not hand over audit messages (logons, account changes). Count is
 //                how often that happened; the kernel does not say how many messages it was
 //   logon_table_full  more logon sessions at once than the sensor follows
@@ -16,7 +17,7 @@ LinuxSensorEvents_CL
 | summarize arg_min(TimeGenerated, *) by SensorBootId, ReportId
 | extend d = parse_json(AdditionalFields)
 | extend Reason = tostring(d.Reason)
-| where Reason in ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner", "audit", "logon_table_full")
+| where Reason in ("ring_full", "rate_limit", "output", "decode", "recursion", "no_owner", "io_uring", "audit", "logon_table_full")
 // One row per device, session and reason. Lost adds up the Count of every report.
 | summarize Lost = sum(tolong(d.Count)), Reports = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
           by DeviceName, SensorBootId, Reason

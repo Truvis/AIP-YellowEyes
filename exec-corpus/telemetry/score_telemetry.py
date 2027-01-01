@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 # See actor() below.
 PROC = ("ProcessCreated", "ProcessExited")
 # SensorDropped reasons that mean events were lost, as opposed to notices about a process
-LOSS = ("ring_full", "rate_limit", "recursion", "no_owner", "audit", "logon_table_full", "decode", "output", "unaccounted", "selfcheck_failed")
+LOSS = ("ring_full", "rate_limit", "recursion", "no_owner", "io_uring", "audit", "logon_table_full", "decode", "output", "unaccounted", "selfcheck_failed")
 # NOTICE: SensorDropped reasons that say something about one process and are not a loss. The
 # rate limit began to hold a process back (what it then held back is reported as rate_limit);
 # a syscall reported a result without having run; the object at a descriptor was not the one
@@ -273,6 +273,11 @@ def score_expectations(expect, events, off=frozenset(), proc_rung=False, no_audi
         if res == "FAIL" and kind == "expect" and proc_rung and x["ActionType"] == "ProcessCreated" and n == 2 and count == 1 \
                 and hits[1]["_af"].get("PreviousProcessUniqueId") == hits[0].get("ProcessUniqueId"):
             res = "RACE LOST"
+        # Two changes of ids right after each other, and /proc was read after the second: one event that
+        # has both, the user's and the group's.
+        if res == "FAIL" and kind == "expect" and proc_rung and x["act"] == "proc_creds" and x["ActionType"] == "CredentialsChanged" and n == count - 1 \
+                and any(all((e["_af"].get("Old") or {}).get(i) != (e["_af"].get("New") or {}).get(i) for i in ("uid", "gid")) for e in hits):
+            res = "RACE LOST"
         detail = ""
         if res == "FAIL" and is_off and kind != "forbid":
             detail = f"the sensor reports the program for this event as not running, yet {n} such event(s) arrived."
@@ -477,7 +482,7 @@ def main():
         if zero.get("UnknownActors"):
             zero["who"] = f"{len(who)} events, started {all_events[0]['TimeGenerated'][11:23]}: " + "; ".join(who[:4])
         check("no loss anywhere (kernel, decode, output)", all(v == 0 for k, v in zero.items() if k != "who") and not zero.get("who") and not loss,
-              f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
+              f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + (f", IoUringMissesAtMost {last['IoUringMissesAtMost']}" if last.get("IoUringMissesAtMost") else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
         # Notices are expected in this run, but only the ones an act provoked on purpose. Any other
         # would mean the sensor accused a process of faking a syscall or swapping an object that did
         # no such thing.
