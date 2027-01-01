@@ -1283,7 +1283,7 @@ Every measurement in this README comes from a test in this repository, and the r
 | Hardening | `sudo exec-corpus/sensor-security/sensor-hardening.sh` | 18 of 18 |
 | Lifecycle (40 random starts and stops, then a soak) | `sudo exec-corpus/sensor-security/sensor-lifecycle.sh` | 5 of 5 |
 | Daemon unit tests | `cd sensor/daemon && go test .` | Pass, also with `-race` |
-| Planted bugs (mutation testing) | `python3 -I sensor/tools/mutation_check.py`, `exec-corpus/dev/diagnostics_mutations.py` | 283 of 283 caught (daemon), 63 of 63 (loader and diagnostics) |
+| Planted bugs (mutation testing) | `python3 -I sensor/tools/mutation_check.py`, `exec-corpus/dev/diagnostics_mutations.py` | 291 of 291 caught (daemon), 63 of 63 (loader and diagnostics, v12) |
 | Fuzzing | `go test -fuzz` over 13 targets | No failure in 6.5 million executions |
 | Loader decisions for other kernels | `./bin/ye-kern --self-test` | 10,796 of 10,796 |
 

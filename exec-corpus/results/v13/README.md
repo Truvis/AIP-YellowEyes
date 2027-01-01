@@ -19,10 +19,12 @@ Sandbox: x86_64, 4 vCPUs, Ubuntu 24.04, kernel `6.18.44-fc-v5796`. That kernel r
 | `sensor-hardening.md` | `sensor-security/sensor-hardening.sh` | 18 of 18 |
 | `sensor-lifecycle.md` | `sensor-security/sensor-lifecycle.sh` | 5 of 5 |
 | `sensor-systemd.md` | `sensor-security/sensor-systemd.sh`, systemd 255 in namespaces; with the build before the last change to the loader | 46 of 46 |
+| `config-matrix.md` | `config-matrix/matrix.py --live` | 67 of 67 live runs as expected, every pair of 29 settings. The 11,628 configurations and 125 mistakes run on GitHub |
+| `fault-injection.txt` | `sensor/tools/mutation_check.py` | 291 of 291 caught |
 | `program-floors.md` | `dev/bpf_floors.py` | 61 programs, every one calls only what the kernel it is promised on has |
 | `docs-check.txt` | `dev/docs_check.py` | 887 checks (501 links, 200 options, 99 shell blocks, 50 shipper settings, 15 configurations, 22 documents for leftovers): 0 wrong |
 
-Also: `go test` (657 pass), `go test -race`, `ye-kern --self-test` (10,796 of 10,796), `selftest_kit.py` (33 passed). Of the planted bugs the 11 new ones were run, and all were caught; that the other 430 still apply was checked, and they were not run again.
+Also: `go test` (657 pass), `go test -race`, `ye-kern --self-test` (10,796 of 10,796), `selftest_kit.py` (33 passed). Of the planted bugs, all 291 in the daemon were caught (`fault-injection.txt`), and the 3 new ones in the loader. The others in the loader, in the diagnostics and in the queries still apply and were not run again.
 
 ## On GitHub
 
@@ -35,4 +37,4 @@ The kernel lab found one more: on preemptible kernels (Fedora 43 and 44, Ubuntu 
 
 ## Not run again for v13
 
-The distribution lab (the one-line installer on 21 distributions), the comparison with auditd, the measurements of cost and volume, the configuration matrix against a live sensor, the fuzzers. Their results are in [`../v12/`](../v12/README.md). What the programs about io_uring cost a program that uses it has not been measured; they sit on functions that nothing else calls.
+The distribution lab (the one-line installer on 21 distributions), the comparison with auditd, the measurements of cost and volume, the fuzzers. Their results are in [`../v12/`](../v12/README.md). What the programs about io_uring cost a program that uses it has not been measured; they sit on functions that nothing else calls.
