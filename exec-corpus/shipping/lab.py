@@ -953,7 +953,10 @@ def poison(name, vector, events):
         s = Shipper(vector, name.split()[0], r.set, d + "/a"); s.patience = 8
         # Twelve of 3,000, far apart, so that others are delivered between them.
         base = list({key(l): l for l in events}.values())
-        base = (base + [l.replace('"SensorBootId":"', '"SensorBootId":"y') for l in base])[:3300]; events, late = base[:3000], base[3000:]
+        base = (base + [l.replace('"SensorBootId":"', '"SensorBootId":"y') for l in base])[:3300]
+        # In the order of their times, as a sensor writes them: Loki refuses what is an hour behind the newest of its stream.
+        base.sort(key=lambda l: json.loads(l).get("TimeGenerated") or json.loads(l).get("@timestamp", ""))
+        events, late = base[:3000], base[3000:]
         at = set(range(150, 3000, 240)); bad = set()
         for i in at:
             events[i] = json.dumps({**json.loads(events[i]), "Marker": MARK, **wrong}, separators=(",", ":")); bad.add(key(events[i]))

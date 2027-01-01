@@ -128,4 +128,7 @@ jobs:
           echo "$sum  /tmp/v.tgz" | sha256sum -c -
           sudo mkdir -p /opt/vector && sudo tar -C /opt/vector -xzf /tmp/v.tgz --strip-components=3 ./vector-x86_64-unknown-linux-musl/bin/vector && /opt/vector/vector --version
       - name: Run
-        run: .github/step.sh shipping sudo python3 -I exec-corpus/shipping/${{ matrix.run }}
+        # From a copy: in a user namespace, which some of the tests use, root cannot enter the home directory of somebody else.
+        run: |
+          sudo cp -r . /opt/yelloweye && sudo chown -R root:root /opt/yelloweye
+          .github/step.sh shipping sudo python3 -I /opt/yelloweye/exec-corpus/shipping/${{ matrix.run }}
