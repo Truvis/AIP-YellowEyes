@@ -1270,8 +1270,8 @@ Every measurement in this README comes from a test in this repository, and the r
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | 59 of 59 |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
 | Kubernetes, as its guide sets it up | `sudo exec-corpus/telemetry/kubernetes.py` | 26 of 26 on a node of k3s ([output](exec-corpus/results/v13/kubernetes.md)) |
-| What the documentation shows | `exec-corpus/dev/docs_check.py` | 839 checks (472 links, 192 options, 91 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
-| Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,335 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
+| What the documentation shows | `exec-corpus/dev/docs_check.py` | 887 checks (501 links, 200 options, 99 shell blocks, 50 shipper settings, 15 configurations, 22 documents for leftovers): 0 wrong |
+| Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,368 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
 | Syslog outages | `sudo exec-corpus/telemetry/outage.sh` | 53 of 53: files complete whatever the receiver does |
 | Syslog through real rsyslog | `sudo exec-corpus/telemetry/receivers.sh` | 97 of 97 with rsyslog 8.2312 and syslog-ng 4.3 |

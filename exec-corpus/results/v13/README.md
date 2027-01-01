@@ -1,0 +1,38 @@
+# Results, kit v13 (2027-01-01)
+
+What is new: file operations through io_uring, the DaemonSets for Kubernetes, and the tests on GitHub. The binaries are those in `sensor/bin` and `sensor/bin/aarch64` (`SHA256SUMS`): `yelloweyed` ref-0.9.0, `ye-kern` 0.7.0.
+
+Sandbox: x86_64, 4 vCPUs, Ubuntu 24.04, kernel `6.18.44-fc-v5796`. That kernel refuses every program at a function of the kernel, so what is about UDP, audit messages and io_uring ran on the kernels of the lab and on GitHub, and not here.
+
+| File | Produced by | Result |
+|---|---|---|
+| `kernel-lab.md` | `kernel-lab/run.py`, `kernel-lab/table.py` | 35 of 35 without a failure; 16 of them report file operations through io_uring |
+| `kubernetes.md` | `telemetry/kubernetes.py` | 26 of 26 |
+| `telemetry-default.md` | `telemetry/run.sh` | 4,368 expectations, 0 fail |
+| `telemetry-verify-entry.md` | `SENSOR_ARGS=--verify-entry telemetry/run.sh` | 4,368 expectations, 0 fail |
+| `telemetry-nonroot.md` | `SENSOR_USER=yelloweye telemetry/run.sh` | 4,368 expectations, 0 fail |
+| `stress.md` | `telemetry/stress.sh` | 27 of 27 |
+| `syslog-outage.md` | `telemetry/outage.sh` | 53 of 53 |
+| `health-queries.md` | `telemetry/health.sh` | 63 checks: 60 pass, 0 fail, 2 blind by design, 1 informational |
+| `docker.md` | `telemetry/docker.py` | 12 of 12 |
+| `diagnostics.md` | `sensor-security/sensor-diagnostics.sh` | 68 of 68 |
+| `sensor-hardening.md` | `sensor-security/sensor-hardening.sh` | 18 of 18 |
+| `sensor-lifecycle.md` | `sensor-security/sensor-lifecycle.sh` | 5 of 5 |
+| `sensor-systemd.md` | `sensor-security/sensor-systemd.sh`, systemd 255 in namespaces; with the build before the last change to the loader | 46 of 46 |
+| `program-floors.md` | `dev/bpf_floors.py` | 61 programs, every one calls only what the kernel it is promised on has |
+| `docs-check.txt` | `dev/docs_check.py` | 887 checks (501 links, 200 options, 99 shell blocks, 50 shipper settings, 15 configurations, 22 documents for leftovers): 0 wrong |
+
+Also: `go test` (657 pass), `go test -race`, `ye-kern --self-test` (10,796 of 10,796), `selftest_kit.py` (33 passed). Of the planted bugs the 11 new ones were run, and all were caught; that the other 430 still apply was checked, and they were not run again.
+
+## On GitHub
+
+[`tests.yml`](../../../.github/workflows/tests.yml) runs for every pull request, on virtual machines with Ubuntu's Azure kernels. Its first runs found what the sandbox could not:
+
+- **The maps of the programs about io_uring were not frozen**, so root could have emptied them while the sensor ran. They are now, and the self-test of the loader knows every map.
+- Several tests took things for granted that are only so in the sandbox: that nothing else runs on the host, that rsyslog may read a configuration anywhere, x86_64, and newer versions of `setpriv` and `systemd-analyze`.
+
+The kernel lab found one more: on preemptible kernels (Fedora 43 and 44, Ubuntu 26.04 on arm64) the kernel skipped some of the programs about io_uring when a process had many operations under way at once. They have second copies now, as those about system calls had already.
+
+## Not run again for v13
+
+The distribution lab (the one-line installer on 21 distributions), the comparison with auditd, the measurements of cost and volume, the configuration matrix against a live sensor, the fuzzers. Their results are in [`../v12/`](../v12/README.md). What the programs about io_uring cost a program that uses it has not been measured; they sit on functions that nothing else calls.
