@@ -904,6 +904,25 @@ static void emit_stats(struct ring_buffer *rb, const struct progs *pr)
     out_frame(YE_FR_STATS, &f, sizeof(f));
 }
 
+/* One round of the main loop, after something may have arrived: the ring, the audit messages (after the ring, so
+ * that the process a message is about is known to the daemon first), the statistics when they are due, and out
+ * with all of it. Returns what drain() does. */
+static int serve(struct ring_buffer *rb, const struct progs *pr, int audit_fd, unsigned stats_ms, __u64 *last_stats)
+{
+    note_backlog(rb);
+    int more = drain(rb);
+    if (more < 0)
+        return more;
+    if (audit_fd >= 0)
+        audit_lost += audit_read(audit_fd);
+    if (now_ms() - *last_stats >= stats_ms) {
+        emit_stats(rb, pr);
+        *last_stats = now_ms();
+    }
+    flush_out();
+    return more;
+}
+
 /* The numbers of the character devices through which a disk or a keyboard can be had besides the device made
  * for it. A driver that is loaded later is not among them. */
 static void raw_majors(__u32 *out, FILE *f)
@@ -1065,17 +1084,25 @@ static int is_second(const char *name)
 }
 
 
-/* When a program is attached: 0, 1 or 2. The programs of one tracepoint run in the order they were
+/* When a program is attached: 0 to 3. The programs of one tracepoint run in the order they were
  * attached. Those at the entry of a function run in the opposite order, because the kernel puts a
  * new one in front of the others (kernel/bpf/trampoline.c), so the second copies of the UDP
  * programs have to be attached before the first. The syscall-exit program comes last: attaching
  * some of the others makes libbpf load small programs of its own to find out what the kernel can
- * do, and the sensor would report itself for them. */
+ * do, and the sensor would report itself for them. Only those about io_uring come after it: there are up to
+ * 34 of them, each can take the kernel a tenth of a second, and nothing else should wait for that. */
 static int attach_round(const char *name, unsigned bit)
 {
     if ((bit & (P_UDP4 | P_UDP6)) && is_second(name))
         return 0;
-    return bit & P_SYS_EXIT ? 2 : 1;
+    return bit & P_URING ? 3 : bit & P_SYS_EXIT ? 2 : 1;
+}
+/* And when it is taken off again at the end: 0, 1 or 2. Taking one off a function of the kernel takes as long as
+ * putting it there, because the kernel waits until nobody can be inside any more. So those about
+ * io_uring go first and the others at functions after them, while the rest goes on working. */
+static int detach_round(unsigned bit)
+{
+    return bit & P_URING ? 0 : bit & (P_UDP4 | P_UDP6 | P_AUDIT) ? 1 : 2;
 }
 
 /* The bit for a program name, 0 for a name that is not in PROGS. */
@@ -2506,6 +2533,8 @@ static int self_test(void)
     EXPECT(!obj_bit("ye_ur_unlink_t") && !obj_bit("ye_ur_unlink_in_t"), "io_uring: no second copies on a kernel that is not preemptible");
     cfg.flags = YE_CFG_TWICE_UDP;
     EXPECT(obj_bit("ye_ur_unlink_t") == P_URING && obj_bit("ye_ur_unlink_in_t") == P_URING && obj_bit("ye_ur_ftruncate_in_t") == P_URING, "io_uring: second copies on one that is");
+    EXPECT(attach_round("ye_ur_unlink", P_URING) > attach_round("ye_sys_exit", P_SYS_EXIT) && attach_round("ye_ur_unlink_t", P_URING) < 4, "io_uring: attached after all others, which do not wait for it");
+    EXPECT(detach_round(P_URING) < detach_round(P_UDP4) && detach_round(P_UDP4) < detach_round(P_SYS_EXIT) && detach_round(P_EXEC) == 2, "and taken off before them, while they go on");
     ur_have = f.uring_have & ~(3U << (NUR - 2));
     EXPECT(!obj_bit("ye_ur_ftruncate_t") && obj_bit("ye_ur_symlink_t") == P_URING, "io_uring: no second copy of a program that has no first");
     cfg.flags = keep;
@@ -2908,7 +2937,7 @@ int main(int argc, char **argv)
     struct bpf_link *links[MAX_LINKS];
     int nlinks = 0;
     char names[512] = "";
-    for (int round = 0; round < 3; round++)
+    for (int round = 0; round < 4; round++)
     bpf_object__for_each_program(p, obj) {
         unsigned bit = obj_bit(bpf_program__name(p));
         if (!bpf_program__autoload(p) || attach_round(bpf_program__name(p), bit) != round)
@@ -3132,25 +3161,24 @@ int main(int argc, char **argv)
         int n = epoll_wait(efd, &ev, 1, more ? 0 : (int)poll_ms);
         if (n < 0 && errno != EINTR)
             break;
-        note_backlog(rb);
-        more = drain(rb);
+        more = serve(rb, &pr, audit_fd, stats_ms, &last_stats);
         if (more < 0)
             break;
-        /* After the ring, so that the process a message is about is known to the daemon first. */
-        if (audit_fd >= 0)
-            audit_lost += audit_read(audit_fd);
-        if (now_ms() - last_stats >= stats_ms) {
-            emit_stats(rb, &pr);
-            last_stats = now_ms();
-        }
-        flush_out();
     }
 
     /* Stop producing, then hand over everything already in the ring. Destroying a link detaches
-     * its program. The last stats frame is made after that, so that the final numbers cover what
-     * was handed over. */
-    for (int i = 0; i < nlinks; i++)
-        bpf_link__destroy(links[i]);
+     * its program (links and pr.a are in the same order). With the programs about io_uring that can take seconds:
+     * until they are gone the others go on, and so do the ring and the statistics, so that nothing piles up
+     * here and the daemon does not wait in silence. The last stats frame is made after that, so that the final
+     * numbers cover what was handed over. */
+    for (int round = 0; round < 3; round++)
+        for (int i = 0; i < nlinks; i++) {
+            if (detach_round(pr.a[i].bit) != round)
+                continue;
+            bpf_link__destroy(links[i]);
+            if (round < 2)
+                serve(rb, &pr, audit_fd, stats_ms, &last_stats);
+        }
     while (drain(rb) > 0)
         ;
     emit_stats(rb, &pr);

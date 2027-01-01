@@ -81,11 +81,12 @@ for name, (does, loss, slack) in SCENARIOS.items():
     kernel_loss = {k: v for k, v in dropped.items() if k not in ("output",)}
     check(name, "files complete", sorted(ids) == list(range(1, n + 1)) and not kernel_loss,
           f"{len(ids)} events, ReportId 1 to {n}" + (f"; lost elsewhere: {kernel_loss}" if kernel_loss else "; nothing dropped before the output"))
-    # The heartbeat is set to 1 s. A pause of more than 3 s between two of them would mean that
-    # the daemon's one loop stood still while syslog did not answer.
+    # The heartbeat is set to 1 s, and that is what the longest pause is, the one before the end included. 2 s or
+    # more mean that one was left out: the daemon's one loop stood still while syslog did not answer, or ye-kern
+    # did while it started or stopped. (The limit was 3 s once, and a stop that took 2 s went unnoticed.)
     beats = [ts(e["TimeGenerated"]) for e in events if e["ActionType"] == "SensorHeartbeat"]
     gap = max(((b - a).total_seconds() for a, b in itertools.pairwise(beats)), default=99.0)
-    check(name, "heartbeat rhythm kept (1 s)", len(beats) >= 12 and gap <= 3.0, f"{len(beats)} heartbeats, longest pause {gap:.1f} s")
+    check(name, "heartbeat rhythm kept (1 s)", len(beats) >= 12 and gap < 2.0, f"{len(beats)} heartbeats, longest pause {gap:.1f} s")
     # lost: OutputErrors of the stop heartbeat, the sensor's count as of its last heartbeat. -1 if
     # there is no stop heartbeat, which fails the accounting check.
     stop = [json.loads(e["AdditionalFields"]) for e in events if e["ActionType"] == "SensorHeartbeat" and '"Reason":"stop"' in e["AdditionalFields"]]

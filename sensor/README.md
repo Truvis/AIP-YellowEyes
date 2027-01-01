@@ -160,7 +160,7 @@ The sensor logs to stderr. Under systemd that is the journal, and the lines carr
 
 ## Stopping
 
-SIGTERM, SIGINT and SIGHUP all stop the sensor in order, whichever of the two processes gets them: the loader drains the ring buffer, the daemon writes what it has, a `SensorHeartbeat` with `Reason` `stop`, and closes its outputs. If syslog did not get everything, the last line on stderr says how much: `yelloweyed: stopped: N of M events were not delivered to syslog ...`.
+SIGTERM, SIGINT and SIGHUP all stop the sensor in order, whichever of the two processes gets them: the loader takes its programs off, drains the ring buffer, the daemon writes what it has, a `SensorHeartbeat` with `Reason` `stop`, and closes its outputs. If syslog did not get everything, the last line on stderr says how much: `yelloweyed: stopped: N of M events were not delivered to syslog ...`. From Linux 6.0 on that takes one to three seconds: the kernel is slow to take the programs about io_uring off its functions. They go first, and everything else is reported until they are gone.
 
 ## Syslog output
 
