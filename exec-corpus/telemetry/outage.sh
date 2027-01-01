@@ -25,7 +25,7 @@ xc_secure_base create
 xc_warn_other_sensor
 T=$(xc_fresh_dir "$XC_BASE/outage")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 # ye-acts is only the load generator here (flood_exec), so the io_uring acts are left out.
 gcc -O2 -Wall -pthread -DNO_URING -o "$T/ye-acts" "$HERE/acts.c" || xc_die "cannot build ye-acts"

@@ -57,7 +57,7 @@ var memberNames = []string{
 	"SourcePort", "StepMilliseconds", "SymlinkTarget", "SyscallFiltered", "SystemCall", "SystemCallNumber", "Table", "TargetClass", "TargetContext",
 	"TargetFileName", "TargetFolderPath", "TargetPid", "TargetPidArgument", "TargetProcessUniqueId", "TargetProfile", "TargetScope", "TargetTid",
 	"TargetUnresolved", "Terminal", "ThreadId", "TracerFileName", "TracerPid", "Truncated", "Type", "Unnamed", "UserNamespace", "Value", "ValueSize",
-	"ValueTruncated", "WatchedNameOnly",
+	"ValueTruncated", "ViaIoUring", "WatchedNameOnly",
 }
 
 var knownMember = func() map[string]bool {

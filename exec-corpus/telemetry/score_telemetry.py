@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 # See actor() below.
 PROC = ("ProcessCreated", "ProcessExited")
 # SensorDropped reasons that mean events were lost, as opposed to notices about a process
-LOSS = ("ring_full", "rate_limit", "recursion", "no_owner", "audit", "logon_table_full", "decode", "output", "unaccounted", "selfcheck_failed")
+LOSS = ("ring_full", "rate_limit", "recursion", "no_owner", "io_uring", "audit", "logon_table_full", "decode", "output", "unaccounted", "selfcheck_failed")
 # NOTICE: SensorDropped reasons that say something about one process and are not a loss. The
 # rate limit began to hold a process back (what it then held back is reported as rate_limit);
 # a syscall reported a result without having run; the object at a descriptor was not the one
@@ -273,6 +273,11 @@ def score_expectations(expect, events, off=frozenset(), proc_rung=False, no_audi
         if res == "FAIL" and kind == "expect" and proc_rung and x["ActionType"] == "ProcessCreated" and n == 2 and count == 1 \
                 and hits[1]["_af"].get("PreviousProcessUniqueId") == hits[0].get("ProcessUniqueId"):
             res = "RACE LOST"
+        # Two changes of ids right after each other, and /proc was read after the second: one event that
+        # has both, the user's and the group's.
+        if res == "FAIL" and kind == "expect" and proc_rung and x["act"] == "proc_creds" and x["ActionType"] == "CredentialsChanged" and n == count - 1 \
+                and any(all((e["_af"].get("Old") or {}).get(i) != (e["_af"].get("New") or {}).get(i) for i in ("uid", "gid")) for e in hits):
+            res = "RACE LOST"
         detail = ""
         if res == "FAIL" and is_off and kind != "forbid":
             detail = f"the sensor reports the program for this event as not running, yet {n} such event(s) arrived."
@@ -396,6 +401,10 @@ def main():
     for x in expect:
         if no_audit and x["act"] == "logon_session" and x["ActionType"] == "LogonSuccess":
             x["ActionType"] = "LoginUidSet"     # and a number does not tell that it was root who opened the session
+    if "ye_uring" in missing_progs or "ye_uring" in skipped_progs or proc_rung or not hello:
+        for x in expect:        # what goes through a ring passes the hook on system calls by
+            if x["act"].startswith("file_uring") and x["kind"] == "expect" and "ViaIoUring" in (x.get("af") or {}):
+                x["kind"], x["why"] = "gap", "io_uring: the programs about it do not run on this kernel"
     rows, explained = score_expectations(expect, events, off, proc_rung, no_audit, hello.get("audit") == "program")
     tally = collections.Counter(r["result"] for r in rows)
     checks = []   # (name, status, detail)
@@ -467,8 +476,21 @@ def main():
         # Every SensorDropped event that is not one of the three notices counts as loss, a reason this
         # scorer does not know included.
         loss = [e for e in drops if e["_af"].get("Reason") in LOSS or e["_af"].get("Reason") not in NOTICE]
-        check("no loss anywhere (kernel, decode, output)", all(v == 0 for v in zero.values()) and not loss,
-              f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
+        # Who they were: an event of theirs has a number for the process and no name.
+        who = [f"{e['ActionType']} by {e.get('InitiatingProcessId') or e.get('ProcessId')} at {e['TimeGenerated'][11:23]} {json.dumps(e.get('AdditionalFields', ''))[:160]}"
+               for e in all_events if e["ActionType"] not in ("SensorHeartbeat", "SensorDropped") and not e.get("FileName" if e["ActionType"] == "ProcessExited" else "InitiatingProcessFileName")]
+        # A process that was there before the sensor and ended while it started is one nobody could have known: it
+        # was gone before the startup snapshot came to it. So they count from the first heartbeat on, which is
+        # written when the snapshot is complete. The record of such an end can be waiting right behind it.
+        first = next((e for e in all_events if e["ActionType"] == "SensorHeartbeat" and e["_af"].get("Reason") == "start"), None)
+        if zero.get("UnknownActors") and first:
+            began = to_utc(first["TimeGenerated"])
+            late = sum(1 for e in all_events[all_events.index(first) + 1:] if e["ActionType"] == "ProcessExited" and not e.get("FileName") and to_utc(e["TimeGenerated"]) <= began)
+            zero["UnknownActors"] -= min(zero["UnknownActors"], first["_af"].get("UnknownActors", 0) + late)
+        if zero.get("UnknownActors"):
+            zero["who"] = f"{len(who)} events, started {all_events[0]['TimeGenerated'][11:23]}: " + "; ".join(who[:4])
+        check("no loss anywhere (kernel, decode, output)", all(v == 0 for k, v in zero.items() if k != "who") and not loss,
+              f"{zero}" + (f", RecursionMissesAtMost {at_most}" if at_most is not None else "") + (f", IoUringMissesAtMost {last['IoUringMissesAtMost']}" if last.get("IoUringMissesAtMost") else "") + f"; SensorDropped loss events: {len(loss)}; kernel submitted {last.get('KernelSubmitted')}, written {last.get('Written')}")
         # Notices are expected in this run, but only the ones an act provoked on purpose. Any other
         # would mean the sensor accused a process of faking a syscall or swapping an object that did
         # no such thing.

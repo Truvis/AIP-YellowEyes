@@ -207,11 +207,22 @@ func parseAuditRule(where, line string) *auditRule {
 	case "exit":
 	case "io_uring":
 		if r.never {
-			r.setting = "is about operations through io_uring, and there are none here to leave out"
-		} else {
-			r.less, r.every = append(r.less, "operations through io_uring: IoUringCreated is the ring being made, not what goes through it"), true
+			r.setting = "is about what auditd records of io_uring: here such events carry ViaIoUring, and a rule on that leaves them out"
+			return r
 		}
-		return r
+		// Of these operations the sensor reports those that do what a system call on files does.
+		files := r.calls[:0:0]
+		for _, c := range r.calls {
+			if uringFiles[c] {
+				files = append(files, c)
+			}
+		}
+		if len(files) == 0 {
+			r.less, r.every = append(r.less, "operations through io_uring that are not about the names of files: IoUringCreated is the ring being made, not what goes through it"), true
+			return r
+		}
+		r.calls, r.when["AdditionalFields.ViaIoUring"] = files, "true"
+		r.less = append(r.less, "files opened, made, removed, renamed, linked and cut through io_uring, from Linux 6.0 on; no other operation of a ring")
 	case "task":
 		if r.setting = "switches auditing off for the processes it is about: this sensor does not go by that"; !r.never {
 			r.setting = "is what the kernel does without a rule"
@@ -256,6 +267,11 @@ func parseAuditRule(where, line string) *auditRule {
 	}
 	return r
 }
+
+// uringFiles: the operations of io_uring that are reported (the programs ye_ur_* in yelloweye.bpf.c), under the
+// names auditctl knows them by.
+var uringFiles = map[string]bool{"openat": true, "openat2": true, "unlinkat": true, "renameat": true, "renameat2": true, "mkdirat": true,
+	"symlinkat": true, "linkat": true, "ftruncate": true}
 
 // auditWords cuts a line into words. A space with a backslash in front belongs to the word, as in the files
 // that auditctl reads.

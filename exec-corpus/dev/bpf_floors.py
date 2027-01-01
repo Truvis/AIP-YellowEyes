@@ -37,7 +37,7 @@ HELPERS = {
 }
 # what a section name asks of the kernel by itself
 # (a sleepable iterator arrived with the helper it exists for here, bpf_copy_from_user_task)
-SECTIONS = [('tp_btf/', 'tracepoint with typed arguments', '5.5'), ('fentry/', 'entry of a kernel function', '5.5'), ('kprobe/', 'kprobe', '4.1'),
+SECTIONS = [('tp_btf/', 'tracepoint with typed arguments', '5.5'), ('fentry/', 'entry of a kernel function', '5.5'), ('fexit/', 'end of a kernel function', '5.5'), ('kprobe/', 'kprobe', '4.1'),
             ('iter.s/', 'sleepable iterator', '5.18'), ('iter/', 'iterator', '5.8')]
 # the promise: program -> the oldest kernel it is offered on (README "What it needs", ye-kern why_not())
 # The names that end in _c and _k are the variants for older kernels, those in _t the second copies
@@ -46,7 +46,9 @@ PROMISED = {'ye_exec': '5.8', 'ye_fork': '5.8', 'ye_exit': '5.8', 'ye_tcp_state'
             'ye_sys_enter': '5.11', 'ye_sys_exit': '5.11', 'ye_sys_enter_c': '5.8', 'ye_sys_exit_c': '5.8', 'ye_snap': '5.18',
             'ye_udp4': '5.8', 'ye_udp6': '5.8', 'ye_udp4_k': '5.8', 'ye_udp6_k': '5.8', 'ye_create': '5.8', 'ye_create_n': '5.8',
             'ye_exec_t': '5.11', 'ye_fork_t': '5.11', 'ye_exit_t': '5.11', 'ye_sys_enter_t': '5.11', 'ye_sys_exit_t': '5.11', 'ye_tcp_state_t': '5.11',
-            'ye_udp4_t': '5.11', 'ye_udp6_t': '5.11', 'ye_audit': '5.8', 'ye_audit_k': '5.8'}
+            'ye_udp4_t': '5.11', 'ye_udp6_t': '5.11', 'ye_audit': '5.8', 'ye_audit_k': '5.8', 
+            **{'ye_ur_ftruncate' + c: '6.9' for c in ('', '_t', '_in', '_in_t')}, 'ye_ur_fixed': '6.0', 'ye_ur_fixed_t': '6.0',
+            **{'ye_ur_%s%s' % (op, c): '6.0' for op in ('open2', 'open1', 'unlink', 'mkdir', 'rename', 'link', 'symlink') for c in ('', '_t', '_in', '_in_t')}}
 # Calls that may stand in any program, because ye-kern sets the setting that keeps them only where
 # the kernel has them (YE_CFG_NOPREEMPT and YE_CFG_TWICE_UDP, pick_variants in kern/ye-kern.c): the
 # mark of the first copy, and the two kernel functions that switch preemption off and on.

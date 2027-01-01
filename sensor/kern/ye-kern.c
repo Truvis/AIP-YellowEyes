@@ -85,7 +85,7 @@
 /* The version of this binary: --version prints it and the hello message carries it ("kern").
  * It is the loader's own number. The number the two sides have to agree on is another one,
  * YE_ABI_VERSION in ye_abi.h, which every record carries and the daemon checks per record. */
-#define YE_KERN_VERSION "0.6.0"
+#define YE_KERN_VERSION "0.7.0"
 
 /* State of the process. stop is set by the signal handler and read by the main loop, hence its
  * type. obuf collects frames between writes, so that a batch of records costs one write(2).
@@ -804,7 +804,7 @@ __u64 now_ms(void)
 /* The programs that are attached, kept so that emit_stats() can ask the kernel how often each
  * was skipped. second: the program is the second copy of another one, bit says of which.
  * MAX_LINKS is more than the object has; main() stops if that ever ceases to be true. */
-#define MAX_LINKS 24
+#define MAX_LINKS 80
 struct progs { struct { struct bpf_program *p; unsigned bit; int second; } a[MAX_LINKS]; int n; };
 
 /* Remember the most data seen waiting in the ring since the last stats frame. Called before
@@ -867,7 +867,8 @@ static void emit_stats(struct ring_buffer *rb, const struct progs *pr)
      * and becomes RecursionMisses -1 in the heartbeat.
      * Where a program has a second copy, an event is lost only when both were skipped. The kernel
      * counts the two separately; the smaller number is the most that can have been lost. */
-    __u64 missed[32] = {};      /* by bit number: what the first copies missed */
+    __u64 missed[MAX_LINKS];
+    f.prog_misses = 0;
     for (int i = 0; i < pr->n; i++) {
         struct bpf_prog_info info;
         __u32 len = sizeof(info);
@@ -876,11 +877,24 @@ static void emit_stats(struct ring_buffer *rb, const struct progs *pr)
             f.prog_misses = ~0ULL; /* kernels before 5.19 refuse bpf(2) once capabilities are gone */
             break;
         }
-        __u64 *m = &missed[__builtin_ctz(pr->a[i].bit)];
-        *m = pr->a[i].second && *m > info.recursion_misses ? info.recursion_misses : pr->a[i].second ? *m : info.recursion_misses;
+        missed[i] = info.recursion_misses;
     }
-    for (int i = 0; i < 32 && f.prog_misses != ~0ULL; i++)
-        f.prog_misses += missed[i];
+    for (int i = 0; i < pr->n && f.prog_misses != ~0ULL; i++) {
+        const char *name = bpf_program__name(pr->a[i].p);
+        __u64 m = missed[i];
+
+        if (pr->a[i].second)
+            continue;
+        for (int j = 0; j < pr->n; j++)
+            if (pr->a[j].second && !strncmp(bpf_program__name(pr->a[j].p), name, strlen(name)) && !strcmp(bpf_program__name(pr->a[j].p) + strlen(name), "_t") && missed[j] < m)
+                m = missed[j];
+        /* Of those about io_uring each run may be one that has nothing to report, and where the beginning of
+         * an operation was missed its end has counted that already. So it is told by itself. */
+        if (!strncmp(name, "ye_ur_", 6))
+            f.st[YE_ST_URINGMISS] += m;
+        else
+            f.prog_misses += m;
+    }
     /* The high-water mark of the period that ends here and the size of the ring; then a new period. */
     if (r) {
         f.ring_avail = ring_high;
@@ -888,6 +902,25 @@ static void emit_stats(struct ring_buffer *rb, const struct progs *pr)
     }
     ring_high = 0;
     out_frame(YE_FR_STATS, &f, sizeof(f));
+}
+
+/* One round of the main loop, after something may have arrived: the ring, the audit messages (after the ring, so
+ * that the process a message is about is known to the daemon first), the statistics when they are due, and out
+ * with all of it. Returns what drain() does. */
+static int serve(struct ring_buffer *rb, const struct progs *pr, int audit_fd, unsigned stats_ms, __u64 *last_stats)
+{
+    note_backlog(rb);
+    int more = drain(rb);
+    if (more < 0)
+        return more;
+    if (audit_fd >= 0)
+        audit_lost += audit_read(audit_fd);
+    if (now_ms() - *last_stats >= stats_ms) {
+        emit_stats(rb, pr);
+        *last_stats = now_ms();
+    }
+    flush_out();
+    return more;
 }
 
 /* The numbers of the character devices through which a disk or a keyboard can be had besides the device made
@@ -919,7 +952,18 @@ static void name_seen(const char *name)
     cfg.names[bit >> 6] |= 1ULL << (bit & 63);
 }
 
-/* Freeze one map. main() has the list of maps and the reason. Not being able to freeze is not
+/* The maps that are frozen once the programs are loaded and the tables filled. Freezing makes it a
+ * property of the maps that nothing in user space writes to them: bpf(2) updates and writable mappings are
+ * refused for everyone. The ring buffer is the exception (its reader has to move the read position).
+ * Without this, a process able to open the maps (root can, by id) could empty the syscall
+ * tables or lift the rate limit, and the sensor would go quiet without stopping. The programs
+ * still write the maps that hold their own state. ye_stats is frozen a little later, when its mapping is
+ * there. The self-test knows all maps of the object, so that a new one is not forgotten here. */
+static const char *const FROZEN[] = { "ye_sys", "ye_sys32", "ye_watch", "ye_sock", "ye_rate", "ye_seen", "ye_scratch", "ye_dnsbuf", "ye_callbuf", "ye_snapbuf",
+                                      "ye_entered", "ye_entered_c", "ye_made", "ye_did", "ye_ur_ops", "ye_ur_zero", "ye_ur_lock" };
+#define NFROZEN (sizeof(FROZEN) / sizeof(FROZEN[0]))
+
+/* Freeze one map. Not being able to freeze is not
  * fatal: the sensor works the same with one protection less, and says so with -v. */
 static void freeze(struct bpf_object *obj, const char *map)
 {
@@ -984,7 +1028,7 @@ int faccessat(int dirfd, const char *path, int mode, int flags)
  * PROGS ties each bit to the program's name in the object and to what a person loses without
  * it. Its order is the order of every report and the index into the reasons in struct plan. */
 enum { P_EXEC = 1, P_FORK = 2, P_EXIT = 4, P_SYS_EXIT = 8, P_SYS_ENTER = 16, P_TCP = 32, P_KMOD = 64, P_SNAP = 128, P_SNAP_LITE = 256,
-       P_UDP4 = 512, P_UDP6 = 1024, P_CREATE = 2048, P_CREATE_N = 4096, P_AUDIT = 8192 };
+       P_UDP4 = 512, P_UDP6 = 1024, P_CREATE = 2048, P_CREATE_N = 4096, P_AUDIT = 8192, P_URING = 16384 };
 #define P_CORE (P_EXEC | P_FORK | P_EXIT)
 /* old: the name of the variant for kernels that cannot run the first, for the programs that have
  * one, and when: the switch that selects it. compat_sys is for kernels before 5.11, udp_kprobe for
@@ -1003,10 +1047,26 @@ static const struct { const char *name; const char *old; const int *when; unsign
     { "ye_udp6", "ye_udp6_k", &udp_kprobe, P_UDP6, "UDP flows and DNS queries over IPv6" },
     { "ye_kmod", NULL, NULL, P_KMOD, "kernel module loads" },
     { "ye_audit", "ye_audit_k", &audit_kprobe, P_AUDIT, "logons and changes of accounts, whether auditing is switched on or not" },
+    { "ye_uring", NULL, NULL, P_URING, "file operations through io_uring" },
     { "ye_snap", NULL, NULL, P_SNAP, "startup snapshot with command lines" },
     { "ye_snap_lite", NULL, NULL, P_SNAP_LITE, "startup snapshot without command lines" },
 };
 #define NPROGS ((int)(sizeof(PROGS) / sizeof(PROGS[0])))
+
+/* ye_uring is not one program but several, one or two for each operation of io_uring on files. They go
+ * together under one bit and one name, because what matters is whether such operations are seen.
+ * func: the kernel function a program sits on. need: one that every kernel has whose io_uring is built the
+ * way the programs expect (from Linux 6.0 on). io_ftruncate is younger, and io_openat can disappear into
+ * io_openat2. ur_have: the functions this kernel has, one bit for each line. */
+static const struct { const char *prog, *func; int need; } UR[] = {
+    { "ye_ur_open2_in", "io_openat2", 1 }, { "ye_ur_open2", "io_openat2", 1 }, { "ye_ur_open1_in", "io_openat", 0 }, { "ye_ur_open1", "io_openat", 0 },
+    { "ye_ur_fixed", "io_fixed_fd_install", 1 }, { "ye_ur_unlink_in", "io_unlinkat", 1 }, { "ye_ur_unlink", "io_unlinkat", 1 },
+    { "ye_ur_mkdir_in", "io_mkdirat", 1 }, { "ye_ur_mkdir", "io_mkdirat", 1 }, { "ye_ur_rename_in", "io_renameat", 1 }, { "ye_ur_rename", "io_renameat", 1 },
+    { "ye_ur_link_in", "io_linkat", 1 }, { "ye_ur_link", "io_linkat", 1 }, { "ye_ur_symlink_in", "io_symlinkat", 1 }, { "ye_ur_symlink", "io_symlinkat", 1 },
+    { "ye_ur_ftruncate_in", "io_ftruncate", 0 }, { "ye_ur_ftruncate", "io_ftruncate", 0 },
+};
+#define NUR ((int)(sizeof(UR) / sizeof(UR[0])))
+static unsigned ur_have;
 
 /* The programs that need their second copy on this kernel: the one with _t behind the name, for
  * kernels that run them with preemption enabled (see ye_done_by_first in the BPF source). It
@@ -1015,7 +1075,7 @@ static const struct { const char *name; const char *old; const int *when; unsign
 static unsigned twice(void)
 {
     return (cfg.flags & YE_CFG_NOPREEMPT ? P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP : 0) |
-           (cfg.flags & YE_CFG_TWICE_UDP && !udp_kprobe ? P_UDP4 | P_UDP6 : 0);
+           (cfg.flags & YE_CFG_TWICE_UDP ? P_URING | (udp_kprobe ? 0 : P_UDP4 | P_UDP6) : 0);
 }
 static int is_second(const char *name)
 {
@@ -1024,17 +1084,27 @@ static int is_second(const char *name)
 }
 
 
-/* When a program is attached: 0, 1 or 2. The programs of one tracepoint run in the order they were
+/* When a program is attached: 0 to 3. The programs of one tracepoint run in the order they were
  * attached. Those at the entry of a function run in the opposite order, because the kernel puts a
  * new one in front of the others (kernel/bpf/trampoline.c), so the second copies of the UDP
  * programs have to be attached before the first. The syscall-exit program comes last: attaching
  * some of the others makes libbpf load small programs of its own to find out what the kernel can
- * do, and the sensor would report itself for them. */
+ * do, and the sensor would report itself for them. Only those about io_uring come after it: there are up to
+ * 34 of them, each can take the kernel a tenth of a second, and nothing else should wait for that. */
 static int attach_round(const char *name, unsigned bit)
 {
     if ((bit & (P_UDP4 | P_UDP6)) && is_second(name))
         return 0;
-    return bit & P_SYS_EXIT ? 2 : 1;
+    return bit & P_URING ? 3 : bit & P_SYS_EXIT ? 2 : 1;
+}
+/* And when it is taken off again at the end: 0 to 3. Taking one off a function of the kernel takes as long as
+ * putting it there, because the kernel waits until nobody can be inside any more. So those about
+ * io_uring go first and the others at functions after them, while the rest goes on working. The one at the
+ * entry of system calls (--verify-entry) goes last: a call that ended between it and the one at the exit would
+ * pass for one that was never entered, and be reported as faked. */
+static int detach_round(unsigned bit)
+{
+    return bit & P_URING ? 0 : bit & (P_UDP4 | P_UDP6 | P_AUDIT) ? 1 : bit & P_SYS_ENTER ? 3 : 2;
 }
 
 /* The bit for a program name, 0 for a name that is not in PROGS. */
@@ -1055,11 +1125,17 @@ static unsigned obj_bit(const char *name)
 
     if (is_second(name)) {
         snprintf(first, sizeof(first), "%.*s", (int)strlen(name) - 2, name);
+        for (int i = 0; i < NUR; i++)
+            if (!strcmp(UR[i].prog, first))
+                return ur_have >> i & 1 ? P_URING & twice() : 0;
         return prog_bit(first) & twice();
     }
     for (int i = 0; i < NPROGS; i++)
         if (!strcmp(PROGS[i].old && *PROGS[i].when ? PROGS[i].old : PROGS[i].name, name))
             return PROGS[i].bit;
+    for (int i = 0; i < NUR; i++)
+        if (!strcmp(UR[i].prog, name))
+            return ur_have >> i & 1 ? P_URING : 0;
     return 0;
 }
 
@@ -1087,8 +1163,13 @@ static int prog_index(unsigned bit)
  *   regs          the saved registers are laid out as the syscall programs of this build read them
  *   udp4, udp6    the kernel functions the UDP programs sit on (udp4: its id in the type information)
  *   audit         the one ye_audit sits on, also as an id; 0: not listed, which leaves the kprobe
- *   no_preempt    the functions with which a program can switch preemption off (Linux 6.10) */
+ *   no_preempt    the functions with which a program can switch preemption off (Linux 6.10)
+ *   uring         io_uring is built in. uring_have: which of its functions are there (bits as the lines of
+ *                 UR), uring_id: one of them, as an id; 0: not all that are needed
+ *   uring_hook    0: the kernel does not attach programs to its functions (pick_hooks found out) */
 struct feat {
+    int uring, uring_id, uring_hook;
+    unsigned uring_have;
     int btf, funcs;
     int ringbuf, boot_ns, task_btf, task_storage, copy_user_task, iter_task;
     int tp_exec, tp_fork, tp_exit, tp_sys_enter, tp_sys_exit, tp_inet, tp_kmod, regs, udp4, udp6, audit, no_preempt;
@@ -1165,6 +1246,21 @@ static int tp_args(const struct btf *b, const char *tp, const char *const *want)
  * of the function it is written in. */
 #define TP(name, ...) tp_args(b, name, (const char *const[]){ __VA_ARGS__, NULL })
 
+/* Whether a function of io_uring is there by itself, and takes what the programs read: the request first. */
+static int ur_func(const struct btf *b, const char *name)
+{
+    __s32 id = btf__find_by_name_kind(b, name, BTF_KIND_FUNC);
+    const struct btf_type *t = id > 0 ? btf__type_by_id(b, (__u32)id) : NULL;
+    const struct btf_type *p = t ? btf__type_by_id(b, t->type) : NULL;
+
+    if (!p || !btf_is_func_proto(p) || btf_vlen(p) < 2)
+        return 0;
+    const struct btf_type *a = bare(b, btf_params(p)[0].type);
+    a = a && btf_is_ptr(a) ? bare(b, a->type) : NULL;
+    const char *n = a && btf_is_struct(a) ? btf__name_by_offset(b, a->name_off) : NULL;
+    return n && !strcmp(n, "io_kiocb") ? id : 0;
+}
+
 /* Fill in f from type information. Without any (b is NULL) everything stays 0, and why_not()
  * then answers "no BTF" for every program. */
 static void features(const struct btf *b, struct feat *f)
@@ -1199,6 +1295,20 @@ static void features(const struct btf *b, struct feat *f)
     f->audit = f->audit > 0 ? f->audit : 0;
     f->udp6 = has(b, "udpv6_sendmsg", BTF_KIND_FUNC);
     f->no_preempt = has(b, "bpf_preempt_disable", BTF_KIND_FUNC) && has(b, "bpf_preempt_enable", BTF_KIND_FUNC);
+    f->uring = has(b, "io_kiocb", BTF_KIND_STRUCT);
+    f->uring_hook = 1;
+    int all = 1;
+    for (int i = 0; i < NUR; i++) {
+        int id = ur_func(b, UR[i].func);
+        if (id) {
+            f->uring_have |= 1U << i;
+            f->uring_id = id;
+        } else if (UR[i].need) {
+            all = 0;
+        }
+    }
+    if (!all)
+        f->uring_id = 0;
     /* The syscall programs take the syscall number and the arguments from the saved registers and
      * read them by the names this architecture has. A struct pt_regs with the member that holds
      * the number is the test for that: it also catches a check against another machine's BTF. */
@@ -1223,6 +1333,8 @@ static void features(const struct btf *b, struct feat *f)
  * missing_progs(): a kernel built without loadable modules is a property of the host, not a gap. */
 #define NO_KMOD "kernel has no module support"
 #define NO_IPV6 "IPv6 is not built into this kernel"
+/* The same for io_uring. The beginning is compared. */
+#define NO_URING "not on this kernel: "
 /* A tracepoint flag is 1 (as expected), 0 (not offered) or -1 (other arguments): see tp_args(). */
 #define OTHER_ARGS "passes other arguments than the ones this sensor reads, so its values would be wrong"
 #define TP_WHY(v, tp) ((v) > 0 ? NULL : (v) < 0 ? "the kernel's " tp " tracepoint " OTHER_ARGS : "the kernel offers no " tp " tracepoint to BPF")
@@ -1256,6 +1368,12 @@ static const char *why_not(unsigned bit, const struct feat *f)
     case P_UDP4: return f->udp4 ? NULL : "the kernel's type information does not list udp_sendmsg";
     case P_UDP6: return f->udp6 ? NULL : NO_IPV6;
     case P_KMOD: return f->tp_kmod > 0 ? NULL : f->tp_kmod < 0 ? "the kernel's module_load tracepoint " OTHER_ARGS : NO_KMOD;
+    case P_URING:
+        if (!f->uring)
+            return NO_URING "io_uring is not built in";
+        if (!f->uring_id)
+            return NO_URING "the operations of io_uring have no functions of their own (from Linux 6.0 on they do)";
+        return f->uring_hook ? NULL : NO_URING "it does not attach programs to its functions (arm64 from Linux 6.4 on does)";
     case P_SNAP:
         if (!f->iter_task)
             return "the kernel has no task iterator (it came with Linux 5.8)";
@@ -1359,6 +1477,17 @@ static struct bpf_object *load_set(unsigned mask, __u32 ring_bytes, const char *
     m = bpf_object__find_map_by_name(obj, "ye_stats");
     if (m)
         bpf_map__set_max_entries(m, (__u32)ncpus * YE_ST_STRIDE);
+    /* What only the programs about io_uring need: 2 MB for the names, and a buffer for each CPU. */
+    static const char *const ur_maps[] = { "ye_ur_ops", "ye_ur_zero", "ye_ur_lock" };
+    for (int i = 0; i < 3 && !(mask & P_URING); i++)
+        if ((m = bpf_object__find_map_by_name(obj, ur_maps[i])))
+            bpf_map__set_autocreate(m, false);
+    m = bpf_object__find_map_by_name(obj, "ye_scratch");
+    if (m && !(mask & P_URING))
+        bpf_map__set_max_entries(m, 2);
+    m = bpf_object__find_map_by_name(obj, "ye_ur_lock");
+    if (m)
+        bpf_map__set_max_entries(m, (__u32)ncpus);
     int rc = bpf_object__load(obj);
     if (rc) {
         *err = rc < 0 ? -rc : (errno ? errno : EINVAL);
@@ -1433,8 +1562,8 @@ static void note(struct plan *pl, unsigned bit, const char *why)
 }
 
 /* The programs asked for that are not in run. A kernel without module support has no module
- * loads to report, and one without IPv6 no datagrams over it: that is a property of the host, not
- * a gap. The two snapshot programs stand
+ * loads to report, one without IPv6 no datagrams over it, and in an older one the operations of an
+ * io_uring cannot be had: that is a property of the host, not a gap. The two snapshot programs stand
  * in for each other and are reported as the snapshot mode instead. */
 static unsigned missing_progs(const struct plan *pl, unsigned run)
 {
@@ -1443,7 +1572,8 @@ static unsigned missing_progs(const struct plan *pl, unsigned run)
         unsigned bit = PROGS[i].bit;
         if (!(pl->want & bit) || (run & bit) || (bit & (P_SNAP | P_SNAP_LITE)))
             continue;
-        if ((bit == P_KMOD && !strcmp(pl->why[i], NO_KMOD)) || (bit == P_UDP6 && !strcmp(pl->why[i], NO_IPV6)))
+        if ((bit == P_KMOD && !strcmp(pl->why[i], NO_KMOD)) || (bit == P_UDP6 && !strcmp(pl->why[i], NO_IPV6)) ||
+            (bit == P_URING && !strncmp(pl->why[i], NO_URING, sizeof(NO_URING) - 1)))
             continue;
         m |= bit;
     }
@@ -1614,6 +1744,11 @@ static struct bpf_object *load_best(struct plan *pl, const struct feat *f, __u32
 
     capture(1);
     struct bpf_object *obj = load_set(pl->set, ring_bytes, NULL, &err);
+    if (!obj && (cfg.flags & YE_CFG_UR_GUARD) && (pl->set & P_URING)) {
+        /* 6.10 to about 6.14 refuse a call of a global function with preemption off. The lock does then. */
+        cfg.flags &= ~(__u32)YE_CFG_UR_GUARD;
+        obj = load_set(pl->set, ring_bytes, NULL, &err);
+    }
     if (obj) {
         capture(0);
         return obj;
@@ -1713,6 +1848,10 @@ static int active_modules(int mods, unsigned set, char *buf, size_t n)
  * events rest on the return value alone) belong to those two. ye_tcp_state for the network
  * module, the two UDP programs with it when a UDP event is wanted, ye_kmod for the kernel module. The snapshot programs are not decided here:
  * load_best() adds one of them. */
+/* The record kinds the programs about io_uring can write. */
+#define UR_KINDS (1ULL << YE_K_FILE_CREATE | 1ULL << YE_K_FILE_DELETE | 1ULL << YE_K_FILE_RENAME | 1ULL << YE_K_FILE_LINK | 1ULL << YE_K_FILE_SYMLINK | \
+                  1ULL << YE_K_FILE_WRITE | 1ULL << YE_K_FILE_SENS | 1ULL << YE_K_FILE_READ | 1ULL << YE_K_DIR | 1ULL << YE_K_RMDIR | \
+                  1ULL << YE_K_FILE_DENIED | 1ULL << YE_K_RAWDEV)
 static unsigned wanted(int mods, int verify_entry)
 {
     unsigned w = P_CORE;
@@ -1722,6 +1861,7 @@ static unsigned wanted(int mods, int verify_entry)
     if (mods & M_NETWORK) w |= P_TCP;
     if ((mods & M_NETWORK) && (cfg.kinds & (1ULL << YE_K_UDP | 1ULL << YE_K_DNS))) w |= P_UDP4 | P_UDP6;
     if (mods & M_KERNEL) w |= P_KMOD;
+    if ((mods & M_FILE) && (cfg.kinds & UR_KINDS)) w |= P_URING;
     if (mods & M_LOGON) w |= P_AUDIT;
     return w;
 }
@@ -1729,8 +1869,9 @@ static unsigned wanted(int mods, int verify_entry)
 /* Whether this kernel attaches programs to the entry of its functions (fentry). It can load such a
  * program and still not attach it: arm64 learned that in Linux 6.4, and what a distribution carried
  * back does not show in the version. So a program that does nothing is attached to the function in
- * question and taken off again. Only the two answers that mean "not on this kernel" count; a
- * refusal for another reason (privilege, a security module) is the same for a kprobe. */
+ * question and taken off again. 1: it does. 0: one of the two answers that mean "not on this kernel".
+ * -1: the kernel does not even load it. For those that have a kprobe to fall back on that is no reason to do so:
+ * a refusal (privilege, a security module) is the same for a kprobe. */
 static int fentry_attaches(int btf_id)
 {
     const struct bpf_insn nop[] = { { .code = BPF_ALU64 | BPF_MOV | BPF_K }, { .code = BPF_JMP | BPF_EXIT } }; /* r0 = 0; exit */
@@ -1738,7 +1879,7 @@ static int fentry_attaches(int btf_id)
     int prog = bpf_prog_load(BPF_PROG_TYPE_TRACING, "ye_probe", "GPL", nop, 2, &o);
 
     if (prog < 0)
-        return 1;
+        return -1;
     int link = bpf_raw_tracepoint_open(NULL, prog), e = link < 0 ? -link : 0;
     if (link >= 0)
         close(link);
@@ -1748,8 +1889,11 @@ static int fentry_attaches(int btf_id)
 
 /* Which kind of program sits on the kernel's functions: function entries where this kernel takes
  * them, kprobes elsewhere. The test switch --udp-variant decides instead when it was given. */
-static void pick_hooks(const struct feat *f, int mods)
+static void pick_hooks(struct feat *f, int mods)
 {
+    ur_have = f->uring_id ? f->uring_have : 0;
+    if (f->uring_id && (mods & M_FILE))
+        f->uring_hook = fentry_attaches(f->uring_id) > 0;   /* refused is as good as not there: no setting would bring them */
     if (force_kprobe >= 0)
         return;
     udp_kprobe = f->udp4 && (mods & M_NETWORK) && !fentry_attaches(f->udp4);
@@ -1786,6 +1930,10 @@ static void pick_variants(const struct feat *f, const char *release, const char 
      * says so, though not whether PREEMPT_DYNAMIC was switched to another mode at boot. */
     if (!compat_sys && ((cfg.flags & YE_CFG_NOPREEMPT) || strstr(version, "PREEMPT")))
         cfg.flags |= YE_CFG_TWICE_UDP;
+    /* The programs about io_uring share a buffer, and the switch is there since 6.10. Whether the kernel takes
+     * it around the functions they call shows only at the load: load_best() goes on without it if not. */
+    if ((cfg.flags & YE_CFG_TWICE_UDP) && !needs_guard && f->no_preempt)
+        cfg.flags |= YE_CFG_UR_GUARD;
 }
 
 /* What the lookups of the programs came to against the type information of another kernel. total: how
@@ -1800,12 +1948,16 @@ static const struct { const char *name; int group; } MAYBE[] = {
     { "task_struct.start_boottime", 1 }, { "task_struct___old.real_start_time", 1 },
     { "kernfs_node.parent", 2 }, { "kernfs_node___new.__parent", 2 },
     { "iov_iter___new.__iov", 3 }, { "iov_iter___old.iov", 3 },
+    { "io_open.filename", 5 }, { "io_open___d.filename", 5 }, { "io_unlink.filename", 6 }, { "io_unlink___d.filename", 6 },
+    { "io_mkdir.filename", 7 }, { "io_mkdir___d.filename", 7 }, { "io_rename.oldpath", 8 }, { "io_rename___d.oldpath", 8 },
+    { "io_link.oldpath", 9 }, { "io_link___d.oldpath", 9 }, { "io_rename.newpath", 0 }, { "io_rename___d.newpath", 0 },
+    { "io_link.newpath", 0 }, { "io_link___d.newpath", 0 }, { "delayed_filename", 0 },
     { "iov_iter___ubuf.", 0 }, { "iter_type___ye", 0 }, { "cgroup_subsys_id___ye", 0 },
     { "task_struct.thread_pid", 0 }, { "task_struct.self_exec_id", 0 }, { "task_struct.loginuid", 0 }, { "task_struct.sessionid", 0 },
     { "task_struct.thread_info", 0 }, { "task_struct.seccomp", 0 }, { "task_struct.io_uring", 0 }, { "signal_struct.pids", 0 },
     { "nsproxy.cgroup_ns", 0 }, { "nsproxy.time_ns_for_children", 0 },
 };
-enum { NGROUPS = 4 };
+enum { NGROUPS = 10 };
 
 static void relo_bad(struct relo *r, const char *spec)
 {
@@ -1907,6 +2059,8 @@ static int check(int mods, int verify_entry, int json, const char *btf_file, uns
     pick_variants(&f, btf_file ? "" : un.release, btf_file ? "" : un.version);
     if (!btf_file)
         pick_hooks(&f, mods);
+    else
+        ur_have = f.uring_id ? f.uring_have : 0;
     /* --check reports on both snapshot programs, whichever of them a run would pick. */
     pl.want = wanted(mods, verify_entry) | P_SNAP | P_SNAP_LITE;
     unsigned every = 0;
@@ -2203,7 +2357,7 @@ static int self_test(void)
      * way an older or differently built kernel lacks it, and checks what why_not() then says. */
     const struct feat cur = { .btf = 1, .funcs = 1, .ringbuf = 1, .boot_ns = 1, .task_btf = 1, .task_storage = 1, .copy_user_task = 1, .iter_task = 1,
                               .tp_exec = 1, .tp_fork = 1, .tp_exit = 1, .tp_sys_enter = 1, .tp_sys_exit = 1, .tp_inet = 1, .tp_kmod = 1, .regs = 1,
-                              .udp4 = 1, .udp6 = 1, .no_preempt = 1 };
+                              .udp4 = 1, .udp6 = 1, .no_preempt = 1, .uring = 1, .uring_id = 1, .uring_hook = 1, .uring_have = (1U << NUR) - 1 };
     const int ALL = M_PROCESS | M_FILE | M_NETWORK | M_KERNEL;
     const unsigned UDP = P_UDP4 | P_UDP6;
     struct feat f;
@@ -2221,22 +2375,22 @@ static int self_test(void)
     EXPECT(!(cfg.flags & YE_CFG_NOPREEMPT), "5.8: preemption is left alone");
     EXPECT(!cfg.flags && !twice() && !obj_bit("ye_udp4_t") && !obj_bit("ye_exec_t"), "no second copies on a kernel that is not preemptible");
     pick_variants(&f, "4.18.0-553.el8_10", "#1 SMP");
-    EXPECT(cfg.flags == YE_CFG_MADE && wanted(M_PROCESS | M_FILE, 0) == (P_CORE | P_SYS_EXIT | P_CREATE | P_CREATE_N), "before 4.19: file creations have programs of their own");
+    EXPECT(cfg.flags == YE_CFG_MADE && wanted(M_PROCESS | M_FILE, 0) == (P_CORE | P_SYS_EXIT | P_CREATE | P_CREATE_N | P_URING), "before 4.19: file creations have programs of their own");
     EXPECT(wanted(M_PROCESS | M_KERNEL, 0) == (P_CORE | P_SYS_EXIT | P_KMOD), "before 4.19 without the file module: they are not loaded");
     cfg.flags = 0;
     udp_kprobe = 0;
     pick_variants(&cur, "6.8.0", "#1 SMP PREEMPT_DYNAMIC Fri");
-    EXPECT(cfg.flags == YE_CFG_TWICE_UDP && twice() == UDP && obj_bit("ye_udp6_t") == P_UDP6 && !obj_bit("ye_exec_t"), "a preemptible kernel before 7.0: second copies of the UDP programs alone");
+    EXPECT(cfg.flags == (YE_CFG_TWICE_UDP | YE_CFG_UR_GUARD) && twice() == (UDP | P_URING) && obj_bit("ye_udp6_t") == P_UDP6 && !obj_bit("ye_exec_t"), "a preemptible kernel before 7.0: second copies of the programs at functions alone");
     udp_kprobe = 1;
-    EXPECT(!twice() && !obj_bit("ye_udp4_t") && obj_bit("ye_udp4_k") == P_UDP4 && !obj_bit("ye_udp4"), "kprobes instead of function entries: no second copies, and the other variant");
+    EXPECT(twice() == P_URING && !obj_bit("ye_udp4_t") && obj_bit("ye_udp4_k") == P_UDP4 && !obj_bit("ye_udp4"), "kprobes instead of function entries: no second copies of these, and the other variant");
     EXPECT(has_kprobe(P_UDP4 | P_EXEC) && !has_kprobe(P_AUDIT | P_EXEC) && has_kprobe(P_CREATE), "which programs are kprobes");
     udp_kprobe = 0;
     cfg.flags = 0;
     pick_variants(&cur, "6.12.4", "#1 SMP");
     EXPECT(!compat_sys && !obj_bit("ye_sys_exit_c") && obj_bit("ye_sys_exit") == P_SYS_EXIT && !(cfg.flags & YE_CFG_NOPREEMPT), "6.12: the current variant, preemption left alone");
     pick_variants(&cur, "7.0.0-rc1", "");
-    EXPECT(cfg.flags & YE_CFG_NOPREEMPT && needs_guard, "7.0: the programs switch preemption off");
-    EXPECT(twice() == (P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP | UDP) && obj_bit("ye_tcp_state_t") == P_TCP && !obj_bit("ye_create_n_t"), "7.0: second copies of all programs that run often");
+    EXPECT(cfg.flags & YE_CFG_NOPREEMPT && needs_guard && !(cfg.flags & YE_CFG_UR_GUARD), "7.0: the programs switch preemption off, all of them");
+    EXPECT(twice() == (P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP | UDP | P_URING) && obj_bit("ye_tcp_state_t") == P_TCP && !obj_bit("ye_create_n_t"), "7.0: second copies of all programs that run often");
     EXPECT(attach_round("ye_udp4_t", P_UDP4) < attach_round("ye_udp4", P_UDP4) && attach_round("ye_exec_t", P_CORE) == attach_round("ye_exec", P_CORE) &&
                attach_round("ye_sys_exit", P_SYS_EXIT) > attach_round("ye_udp6", P_UDP6), "the second copies of the UDP programs are attached first");
     cfg.flags = 0;
@@ -2311,15 +2465,15 @@ static int self_test(void)
 
     /* wanted(): the programs a set of modules asks for. */
     cfg.kinds = ~0ULL;
-    EXPECT(wanted(ALL, 0) == (P_CORE | P_SYS_EXIT | P_TCP | UDP | P_KMOD), "all modules: every program but entry verification");
-    EXPECT(wanted(ALL, 1) == (P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP | UDP | P_KMOD), "--verify-entry adds its program");
+    EXPECT(wanted(ALL, 0) == (P_CORE | P_SYS_EXIT | P_TCP | UDP | P_KMOD | P_URING), "all modules: every program but entry verification");
+    EXPECT(wanted(ALL, 1) == (P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP | UDP | P_KMOD | P_URING), "--verify-entry adds its program");
     EXPECT(wanted(M_PROCESS, 1) == P_CORE, "the process module alone needs the three process programs");
     EXPECT(wanted(M_PROCESS | M_LOGON, 1) == (P_CORE | P_AUDIT), "the logon module needs the program that reads what is sent to the audit system");
     cfg.kinds = ~(1ULL << YE_K_UDP | 1ULL << YE_K_DNS);
     EXPECT(wanted(M_PROCESS | M_NETWORK, 0) == (P_CORE | P_SYS_EXIT | P_TCP), "no UDP event wanted: the UDP programs are not loaded");
     cfg.kinds = ~0ULL;
     EXPECT(wanted(M_PROCESS | M_NETWORK, 1) == (P_CORE | P_SYS_EXIT | P_TCP | UDP), "the network module needs the syscall program too (accept), not entry verification");
-    EXPECT(wanted(M_PROCESS | M_FILE, 0) == (P_CORE | P_SYS_EXIT), "the file module needs the syscall program");
+    EXPECT(wanted(M_PROCESS | M_FILE, 0) == (P_CORE | P_SYS_EXIT | P_URING), "the file module needs the syscall program and those about io_uring");
     EXPECT(wanted(M_PROCESS | M_KERNEL, 0) == (P_CORE | P_SYS_EXIT | P_KMOD), "the kernel module needs the syscall and the module-load program");
 
     /* active_modules(): the modules that still send events when only some programs loaded. */
@@ -2351,6 +2505,62 @@ static int self_test(void)
     note(&pl, P_UDP6, NO_IPV6);
     EXPECT(missing_progs(&pl, pl.want & ~(unsigned)P_UDP6) == 0, "a kernel without IPv6 is not a gap");
     EXPECT(missing_progs(&pl, pl.want & ~(unsigned)P_UDP4) == P_UDP4, "the IPv4 program not running is");
+
+    /* Every map of the object is frozen, or is one of the two that main() treats by themselves. */
+    struct bpf_object *o = bpf_object__open_mem(ye_bpf_obj, ye_bpf_obj_len, NULL);
+    struct bpf_map *m;
+    int nmaps = 0;
+    if (!libbpf_get_error(o)) {
+        bpf_object__for_each_map(m, o) {
+            const char *name = bpf_map__name(m);
+            int found = bpf_map__is_internal(m) || !strcmp(name, "ye_events") || !strcmp(name, "ye_stats");
+            for (size_t i = 0; i < NFROZEN; i++)
+                found |= !strcmp(name, FROZEN[i]);
+            if (!found)
+                printf("      %s\n", name);
+            EXPECT(found, "a map that anybody with the rights could write to while the sensor runs");
+            nmaps++;
+        }
+        bpf_object__close(o);
+    }
+    EXPECT(nmaps > (int)NFROZEN, "the maps of the object were looked at");
+
+    /* The programs about io_uring: one bit for all of them, and only those whose function is there. */
+    f = cur;
+    ur_have = f.uring_have;
+    EXPECT(obj_bit("ye_ur_unlink") == P_URING && obj_bit("ye_ur_unlink_in") == P_URING && obj_bit("ye_ur_ftruncate") == P_URING && prog_bit("ye_uring") == P_URING,
+           "io_uring: all programs under one bit");
+    __u32 keep = cfg.flags;
+    cfg.flags = 0;
+    EXPECT(!obj_bit("ye_ur_unlink_t") && !obj_bit("ye_ur_unlink_in_t"), "io_uring: no second copies on a kernel that is not preemptible");
+    cfg.flags = YE_CFG_TWICE_UDP;
+    EXPECT(obj_bit("ye_ur_unlink_t") == P_URING && obj_bit("ye_ur_unlink_in_t") == P_URING && obj_bit("ye_ur_ftruncate_in_t") == P_URING, "io_uring: second copies on one that is");
+    EXPECT(attach_round("ye_ur_unlink", P_URING) > attach_round("ye_sys_exit", P_SYS_EXIT) && attach_round("ye_ur_unlink_t", P_URING) < 4, "io_uring: attached after all others, which do not wait for it");
+    EXPECT(detach_round(P_URING) < detach_round(P_UDP4) && detach_round(P_UDP4) < detach_round(P_SYS_EXIT) && detach_round(P_EXEC) == 2, "and taken off before them, while they go on");
+    EXPECT(attach_round("ye_sys_enter", P_SYS_ENTER) < attach_round("ye_sys_exit", P_SYS_EXIT) && detach_round(P_SYS_ENTER) > detach_round(P_SYS_EXIT),
+           "--verify-entry: the entry of calls is watched for longer than their exit, at both ends");
+    ur_have = f.uring_have & ~(3U << (NUR - 2));
+    EXPECT(!obj_bit("ye_ur_ftruncate_t") && obj_bit("ye_ur_symlink_t") == P_URING, "io_uring: no second copy of a program that has no first");
+    cfg.flags = keep;
+    EXPECT(!obj_bit("ye_ur_ftruncate") && obj_bit("ye_ur_symlink") == P_URING && !obj_bit("ye_ur_nothing"), "io_uring before Linux 6.9: without the program about ftruncate");
+    ur_have = 0;
+    EXPECT(!obj_bit("ye_ur_unlink") && !obj_bit("ye_uring_in"), "io_uring: no function, no program");
+    f.uring_id = 0;
+    EXPECT(WHY(P_URING, &f, "6.0") && !why_not(P_SYS_EXIT, &f), "before Linux 6.0: only the programs about io_uring are left out");
+    note(&pl, P_URING, why_not(P_URING, &f));
+    EXPECT(!missing_progs(&pl, pl.want & ~(unsigned)P_URING), "that is not a gap");
+    f = cur;
+    f.uring = 0;
+    EXPECT(WHY(P_URING, &f, "not built in"), "a kernel without io_uring");
+    f = cur;
+    f.uring_hook = 0;
+    EXPECT(WHY(P_URING, &f, "attach"), "arm64 before Linux 6.4: nothing can be attached to a function");
+    note(&pl, P_URING, "the verifier said no");
+    EXPECT(missing_progs(&pl, pl.want & ~(unsigned)P_URING) == P_URING, "a program about io_uring that fails for another reason is a gap");
+    cfg.kinds = 1ULL << YE_K_FILE_CHMOD;
+    EXPECT(!(wanted(ALL, 0) & P_URING), "nothing wanted that goes through a ring: no programs for it");
+    cfg.kinds = ~0ULL;
+    EXPECT(!(wanted(M_PROCESS | M_KERNEL, 0) & P_URING) && (wanted(M_PROCESS | M_FILE, 0) & P_URING), "they belong to the file module");
 
     /* without_orphans(): entry marking never runs without the program that uses the marks. */
     memset(&pl, 0, sizeof(pl));
@@ -2705,16 +2915,9 @@ int main(int argc, char **argv)
         if (bpf_map_update_elem(wfd, watch[i].name, &bits, BPF_ANY))
             die("cannot fill ye_watch: %s", strerror(errno));
     }
-    /* Nothing in user space writes to any map after this point. Freezing makes that a
-     * property of the maps: bpf(2) updates and writable mappings are refused for everyone.
-     * The ring buffer is the exception (its reader has to move the read position).
-     * Without this, a process able to open the maps (root can, by id) could empty the syscall
-     * tables or lift the rate limit, and the sensor would go quiet without stopping. The programs
-     * still write the maps that hold their own state. ye_stats follows a few lines down. */
-    static const char *const frozen[] = { "ye_sys", "ye_sys32", "ye_watch", "ye_sock", "ye_rate", "ye_seen", "ye_scratch", "ye_dnsbuf", "ye_callbuf", "ye_snapbuf",
-                                          "ye_entered", "ye_entered_c", "ye_made", "ye_did" };
-    for (size_t i = 0; i < sizeof(frozen) / sizeof(frozen[0]); i++)
-        freeze(obj, frozen[i]);
+    /* Nothing in user space writes to any map after this point (see FROZEN). */
+    for (size_t i = 0; i < NFROZEN; i++)
+        freeze(obj, FROZEN[i]);
 
     /* The counters are read through a read-only mapping of ye_stats, which is created mmap-able
      * for this purpose; the length is rounded up to whole pages. Reading memory needs no system
@@ -2738,7 +2941,7 @@ int main(int argc, char **argv)
     struct bpf_link *links[MAX_LINKS];
     int nlinks = 0;
     char names[512] = "";
-    for (int round = 0; round < 3; round++)
+    for (int round = 0; round < 4; round++)
     bpf_object__for_each_program(p, obj) {
         unsigned bit = obj_bit(bpf_program__name(p));
         if (!bpf_program__autoload(p) || attach_round(bpf_program__name(p), bit) != round)
@@ -2766,7 +2969,9 @@ int main(int argc, char **argv)
         pr.a[pr.n].p = p;
         pr.a[pr.n].bit = bit;
         pr.a[pr.n++].second = is_second(bpf_program__name(p));
-        if (is_second(bpf_program__name(p)))
+        char quoted[40];
+        snprintf(quoted, sizeof(quoted), "\"%s\"", PROGS[prog_index(bit)].name);
+        if (is_second(bpf_program__name(p)) || strstr(names, quoted))   /* the second copies, and the many of ye_uring, under one name */
             continue;
         snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s\"%s\"", names[0] ? "," : "", PROGS[prog_index(bit)].name);
     }
@@ -2786,11 +2991,11 @@ int main(int argc, char **argv)
      * to report, one without IPv6 no datagrams over it: that is a property of the host, not a gap,
      * and goes under "skipped" instead. Each reason is cut to 150 characters, so that all of them
      * fit the buffer together. */
-    char missing[2200] = "", skipped[256] = "", act[64];
+    char missing[2200] = "", skipped[400] = "", act[64];
     int nmissing = 0;
     unsigned gone = missing_progs(&pl, pl.set);
-    static const unsigned hostly[] = { P_KMOD, P_UDP6 };
-    for (int i = 0; i < 2; i++)
+    static const unsigned hostly[] = { P_KMOD, P_UDP6, P_URING };
+    for (int i = 0; i < 3; i++)
         if ((pl.want & hostly[i]) && !(pl.set & hostly[i]) && !(gone & hostly[i]))
             snprintf(skipped + strlen(skipped), sizeof(skipped) - strlen(skipped), "%s\"%s\":\"%s\"", skipped[0] ? "," : "",
                      PROGS[prog_index(hostly[i])].name, pl.why[prog_index(hostly[i])]);
@@ -2960,25 +3165,24 @@ int main(int argc, char **argv)
         int n = epoll_wait(efd, &ev, 1, more ? 0 : (int)poll_ms);
         if (n < 0 && errno != EINTR)
             break;
-        note_backlog(rb);
-        more = drain(rb);
+        more = serve(rb, &pr, audit_fd, stats_ms, &last_stats);
         if (more < 0)
             break;
-        /* After the ring, so that the process a message is about is known to the daemon first. */
-        if (audit_fd >= 0)
-            audit_lost += audit_read(audit_fd);
-        if (now_ms() - last_stats >= stats_ms) {
-            emit_stats(rb, &pr);
-            last_stats = now_ms();
-        }
-        flush_out();
     }
 
     /* Stop producing, then hand over everything already in the ring. Destroying a link detaches
-     * its program. The last stats frame is made after that, so that the final numbers cover what
-     * was handed over. */
-    for (int i = 0; i < nlinks; i++)
-        bpf_link__destroy(links[i]);
+     * its program (links and pr.a are in the same order). With the programs about io_uring that can take seconds:
+     * until they are gone the others go on, and so do the ring and the statistics, so that nothing piles up
+     * here and the daemon does not wait in silence. The last stats frame is made after that, so that the final
+     * numbers cover what was handed over. */
+    for (int round = 0; round < 4; round++)
+        for (int i = 0; i < nlinks; i++) {
+            if (detach_round(pr.a[i].bit) != round)
+                continue;
+            bpf_link__destroy(links[i]);
+            if (round < 2)
+                serve(rb, &pr, audit_fd, stats_ms, &last_stats);
+        }
     while (drain(rb) > 0)
         ;
     emit_stats(rb, &pr);

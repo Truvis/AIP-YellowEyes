@@ -201,6 +201,9 @@ struct ye_rl { __u64 last; __u64 tokens; __u64 noticed; };
 struct ye_seenkey { __u32 tgid; __u32 what; __u64 mm; __u64 a; __u64 b; };
 struct ye_name { char s[YE_WATCH_NAME]; };
 struct ye_mark { __u32 bits; __u32 pad; __u64 ev[2]; };
+/* ye_ur: an operation of an io_uring while it is carried out, kept from its beginning to its end because the
+ * kernel gives the names back in between. */
+struct ye_ur { __s32 dfd; __s32 dfd2; __u64 flags; __u32 mode; __u32 done; char name[4096]; char name2[4096]; };
 
 /* The settings (struct ye_cfg in ye_abi.h). ye-kern writes them into the object's constant data
  * before the load. The kernel freezes that data, so the verifier reads the values and removes
@@ -214,7 +217,9 @@ const volatile struct ye_cfg ye_c = {};
  * ye_events   The ring buffer ye-kern reads: the only way out of the kernel. The 8 MiB here is
  *             a placeholder; ye-kern sets the size it was asked for (--ring-mb) before loading.
  *             One ring for all CPUs keeps the records in the order they were submitted.
- * ye_scratch  Two record buffers per CPU: one for exec, one for the syscall-exit handlers. Both
+ * ye_scratch  Record buffers per CPU: one for exec, one for the syscall-exit handlers, and a third for
+ *             the programs about io_uring (ye_ur_lock says who has it; ye-kern leaves it out where
+ *             they do not run). The first two
  *             programs run in process context. Up to Linux 6.19 they cannot be preempted while
  *             they run, so a buffer has one user at a time. From 7.0 on they can be, and
  *             ye_enter() switches that off again; a buffer of its own for each program is what
@@ -237,11 +242,14 @@ const volatile struct ye_cfg ye_c = {};
  * ye_did      The marks of the first copies of the programs (ye_done_by_first).
  * ye_seen     What a process did already within the window (ye_cfg.seen_s), and when.
  * ye_watch    File and directory names whose opening is of interest (YE_W_*), from ye-kern.
+ * ye_ur_ops   The operations of io_uring in progress, by thread: one thread carries out one at a time. LRU,
+ *             because an end can be missed. ye_ur_zero: an empty one, to begin with.
+ * ye_ur_lock  The CPUs on which the third buffer of ye_scratch is in use.
  * ye_entered  One mark per thread for --verify-entry: "this thread entered system call N".
  *             Task storage is freed with the thread. ye_entered_c does the same for kernels
  *             before 5.11, which have no task storage: keyed by thread id, and LRU. */
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 8 << 20); } ye_events SEC(".maps");
-struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 2); __type(key, __u32); __type(value, struct ye_buf); } ye_scratch SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 3); __type(key, __u32); __type(value, struct ye_buf); } ye_scratch SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct ye_buf); } ye_snapbuf SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct ye_call); } ye_callbuf SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1024); __type(key, __u32); __type(value, __u8); } ye_sys SEC(".maps");
@@ -257,6 +265,10 @@ struct { __uint(type, BPF_MAP_TYPE_TASK_STORAGE); __uint(map_flags, BPF_F_NO_PRE
 struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 16384); __type(key, __u32); __type(value, __u32); } ye_entered_c SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 4096); __type(key, __u32); __type(value, __u64); } ye_made SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_TASK_STORAGE); __uint(map_flags, BPF_F_NO_PREALLOC); __type(key, int); __type(value, struct ye_mark); } ye_did SEC(".maps");
+
+struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 256); __type(key, __u64); __type(value, struct ye_ur); } ye_ur_ops SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct ye_ur); } ye_ur_zero SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 1024); __type(key, __u32); __type(value, __u32); } ye_ur_lock SEC(".maps");
 
 /* ---- small helpers ------------------------------------------------------------------- */
 
@@ -318,7 +330,8 @@ static __always_inline void ye_leave(void)
  *
  * The UDP programs are attached to a function and not to a tracepoint. The kernel has always run
  * those with preemption possible, so where it is a preemptible one they have a second copy before
- * Linux 7.0 as well (YE_CFG_TWICE_UDP). */
+ * Linux 7.0 as well (YE_CFG_TWICE_UDP). So have those about io_uring, which tell each other in
+ * another way (struct ye_ur). */
 enum { YE_T_EXEC = 1, YE_T_FORK = 2, YE_T_EXIT = 4, YE_T_SYS = 8, YE_T_TCP = 16, YE_T_UDP4 = 32, YE_T_UDP6 = 64 };
 static __always_inline int ye_done_by_first(__u32 bit, int second, __u64 ev)
 {
@@ -358,7 +371,7 @@ static __always_inline int ye_done_by_first(__u32 bit, int second, __u64 ev)
     return 0;
 }
 
-/* This CPU's record buffer: which is 0 for exec and 1 for the syscall-exit handlers. */
+/* This CPU's record buffer: which is 0 for exec, 1 for the syscall-exit handlers and 2 for io_uring. */
 static __always_inline struct ye_buf *ye_scratch_get(__u32 which)
 {
     return bpf_map_lookup_elem(&ye_scratch, &which);
@@ -756,8 +769,14 @@ static __always_inline __u64 ye_put_path_in(const __u32 which, struct ye_buf *b,
         ye_path(which, off, id, (__u64)d, (__u64)mnt);
     return YE_BUF_POS(b);
 }
-/* For the handlers of the syscall-exit program. */
-#define ye_put_path(b, off, id, d, mnt) ye_put_path_in(1, b, off, id, d, mnt)
+/* For the handlers of the syscall-exit program, which those for io_uring use as well. The header of the
+ * record says whose it is, and with that in which buffer it is built. */
+#define YE_WHICH(hf) ((hf) & YE_FL_URING ? 2 : 1)
+static __always_inline __u64 ye_put_path(struct ye_buf *b, __u64 off, __u16 id, struct dentry *d, struct vfsmount *mnt)
+{
+    ye_path(YE_WHICH(((struct ye_hdr *)b->d)->flags), off, id, (__u64)d, (__u64)mnt);
+    return YE_BUF_POS(b);
+}
 
 /* The directory a cgroup directory is in, under either name of the member. */
 static __always_inline struct kernfs_node *ye_kn_parent(struct kernfs_node *kn)
@@ -1238,7 +1257,7 @@ static __always_inline __u64 ye_put_upath(struct ye_buf *b, __u64 off, struct ta
  * map lookup fails, which cannot happen and which the verifier still wants handled. */
 static __always_inline struct ye_buf *ye_begin(__u8 kind, struct task_struct *t, __u32 hf)
 {
-    struct ye_buf *b = ye_scratch_get(1);
+    struct ye_buf *b = ye_scratch_get(YE_WHICH(hf));
     if (!b)
         return 0;
     struct ye_hdr *h = (void *)b->d;
@@ -1409,10 +1428,8 @@ static __always_inline int ye_open_device(struct task_struct *t, struct file *f,
 
 /* how: YE_HOW_*. With YE_HOW_SURE a successful call created a file, whatever the descriptor holds
  * by the time this runs. */
-__noinline int ye_sc_open(long ret, __u32 hf, __u32 how)
+static __always_inline int ye_opened(struct task_struct *t, struct file *f, __u32 hf, __u32 how)
 {
-    struct task_struct *t = (void *)bpf_get_current_task();
-    struct file *f = ye_fd_file(t, ret);
     __u32 fl = BPF_CORE_READ(f, f_flags);
     __u32 mode = BPF_CORE_READ(f, f_mode);
 
@@ -1465,6 +1482,26 @@ __noinline int ye_sc_open(long ret, __u32 hf, __u32 how)
     if (!YE_ON(YE_K_FILE_CREATE) || !ye_rate_ok(BPF_CORE_READ(t, tgid), YE_K_FILE_CREATE))
         return 0;
     return ye_put_file(YE_K_FILE_CREATE, t, f, fl, hf);
+}
+__noinline int ye_sc_open(long ret, __u32 hf, __u32 how)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+
+    return ye_opened(t, ye_fd_file(t, ret), hf, how);
+}
+
+/* Whether an open with these flags can lead to an event that is wanted at all: what to tell ye_sc_open
+ * (YE_HOW_*), or -1. */
+static __always_inline int ye_open_how(__u64 ofl)
+{
+    /* A mere handle, and a directory: neither can be an event. (O_TMPFILE has the bit of O_DIRECTORY too.) */
+    /* With O_CREAT it can be a new file all the same: before Linux 5.7 that made one. */
+    if ((ofl & YE_O_PATH) || (ofl & (YE_O_DIRECTORY | YE_O_TMPFILE | YE_O_CREAT)) == YE_O_DIRECTORY)
+        return -1;
+    if ((ofl & (YE_O_CREAT | YE_O_TMPFILE)) || ((ofl & (YE_O_ACCMODE | YE_O_TRUNC)) && YE_ON(YE_K_FILE_WRITE)) ||
+        ((ofl & YE_O_ACCMODE) != 1 && ((ye_c.flags & YE_CFG_WATCH) || YE_ON(YE_K_FILE_READ))) || YE_ON(YE_K_RAWDEV))
+        return ((ofl & (YE_O_CREAT | YE_O_EXCL)) == (YE_O_CREAT | YE_O_EXCL) ? YE_HOW_SURE : 0) | (ofl & YE_O_TRUNC ? YE_HOW_TRUNC : 0);
+    return -1;
 }
 
 /* unlink, rmdir, mkdir, mknod, truncate, chmod, each with its "at" form: the object is gone or was
@@ -1541,10 +1578,8 @@ __noinline int ye_sc_symlink(__u64 target, long ndfd, __u64 npath, __u32 hf)
  * a memfd and the shared memory of a browser get their size in this way all day long.
  * A descriptor that is gone by the time this runs leaves nothing that could name the file, but the
  * call succeeded: it is counted, and the process that arranged it is named. */
-__noinline int ye_sc_fdattr(__u32 kind, long fd, __u32 a, __u32 b, __u32 hf)
+static __always_inline int ye_fdattr(struct task_struct *t, struct file *f, __u32 kind, __u32 a, __u32 b, __u32 hf)
 {
-    struct task_struct *t = (void *)bpf_get_current_task();
-    struct file *f = ye_fd_file(t, fd);
     __u32 own[2] = { a, b };
 
     if (!YE_ON(kind & 0x3f))
@@ -1575,6 +1610,12 @@ __noinline int ye_sc_fdattr(__u32 kind, long fd, __u32 a, __u32 b, __u32 hf)
         off = ye_put_raw(buf, off, kind == YE_K_FILE_CHOWN ? YE_F_OWNER : YE_F_SIZE, own, sizeof(own));
     off = ye_put_fd(buf, off, f);
     return ye_finish(buf, off, kind);
+}
+__noinline int ye_sc_fdattr(__u32 kind, long fd, __u32 a, __u32 b, __u32 hf)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+
+    return ye_fdattr(t, ye_fd_file(t, fd), kind, a, b, hf);
 }
 
 /* chown, lchown, fchownat: the name is the string the process passed. uid or gid 0xffffffff
@@ -2574,15 +2615,8 @@ static __always_inline int ye_exit_work(YE_REGS *regs, long ret, struct task_str
     opened:
         if (ret < 0)
             return 0;
-        /* A mere handle, and a directory: neither can be an event. (O_TMPFILE has the bit of O_DIRECTORY too.) */
-        /* With O_CREAT it can be a new file all the same: before Linux 5.7 that made one. */
-        if ((ofl & YE_O_PATH) || (ofl & (YE_O_DIRECTORY | YE_O_TMPFILE | YE_O_CREAT)) == YE_O_DIRECTORY)
-            return 0;
-        if ((ofl & (YE_O_CREAT | YE_O_TMPFILE)) || ((ofl & (YE_O_ACCMODE | YE_O_TRUNC)) && YE_ON(YE_K_FILE_WRITE)) ||
-            ((ofl & YE_O_ACCMODE) != 1 && ((ye_c.flags & YE_CFG_WATCH) || YE_ON(YE_K_FILE_READ))) || YE_ON(YE_K_RAWDEV))
-            return ye_sc_open(ret, hf, ((ofl & (YE_O_CREAT | YE_O_EXCL)) == (YE_O_CREAT | YE_O_EXCL) ? YE_HOW_SURE : 0) |
-                                       (ofl & YE_O_TRUNC ? YE_HOW_TRUNC : 0));
-        return 0;
+        int how = ye_open_how(ofl);
+        return how < 0 ? 0 : ye_sc_open(ret, hf, how);
     case YE_SC_CREAT:
         return ret >= 0 ? ye_sc_open(ret, hf, YE_HOW_TRUNC) : 0;
     case YE_SC_OPENAT2:                                  /* flags live in user memory: no filter in front, no certainty */
@@ -3125,6 +3159,381 @@ SEC("fentry/udpv6_sendmsg")
 int BPF_PROG(ye_udp6, struct sock *sk, struct msghdr *msg) { return ye_udp_do(sk, msg, 1, 0); }
 SEC("fentry/udpv6_sendmsg")
 int BPF_PROG(ye_udp6_t, struct sock *sk, struct msghdr *msg) { return ye_udp_do(sk, msg, 1, 1); }
+
+/* ---- file operations through io_uring -------------------------------------------------- */
+
+/* A process can put operations on files into a ring it shares with the kernel, and the kernel carries them out
+ * without a system call for each: while the process is in io_uring_enter, on its way out of any other
+ * call, or in a thread the kernel has made for it (which belongs to the process, with its ids and its
+ * descriptors). None of them passes the syscall-exit program.
+ *
+ * Every operation has a function of its own in the kernel, which is called through a table, whoever
+ * carries the operation out. These programs sit on the beginning and on the end of those functions. Not
+ * on the tracepoints of io_uring: the one for the result is silent when the process has asked not to be
+ * told about success (IOSQE_CQE_SKIP_SUCCESS).
+ *
+ * At the beginning the kernel has copied the names, and at the end it has given the copies back, so they are
+ * noted at the beginning (ye_ur_ops). The result is in the request when the function returns; -EAGAIN
+ * means that it will be tried again where it may block, and nothing was done. What is reported
+ * is what the syscall-exit program reports about the same call, with YE_FL_URING: the same kinds, the
+ * same limits, the same questions about the opened file. The names are better than there, since nobody
+ * can change them between the kernel's look and this one.
+ *
+ * The functions are static, so a compiler may put them into their caller. In the kernels before Linux 6.0
+ * that is what happened to most; from 6.0 on they are all there (ye-kern looks, and leaves the
+ * programs out where they are not).
+ *
+ * Programs at a function can be preempted wherever the kernel can, and then two things are needed here as they
+ * are for the others (ye_enter, ye_done_by_first). The buffer has a lock, or preemption is off while it is in
+ * use (ye_ur_take). And every program has a second copy, for the operations the kernel skips the first for:
+ * a process that gives a ring many operations at once has a thread for each, and they take the processors from
+ * each other. The two copies are the same code. At the beginning both note the same. At the end the
+ * one that comes first reports and says so in the note (done), and the other clears it away. */
+#define YE_EAGAIN 11
+#define YE_UR_NONBLOCK 0x80000000U  /* IO_URING_F_NONBLOCK: a try that must not wait */
+#define YE_UR_BUSY 1
+#define YE_UR_TWICE (ye_c.flags & YE_CFG_TWICE_UDP)     /* there are second copies */
+enum { YE_UR_REPORTED = 1, YE_UR_PLACED = 2 };          /* ye_ur.done: by the end of the operation, by ye_ur_fixed */
+/* The numbers of the system calls that do the same, for the reports about what was refused. */
+#if defined(__TARGET_ARCH_arm64)
+enum { YE_NR_OPENAT = 56, YE_NR_UNLINKAT = 35, YE_NR_RENAMEAT2 = 276, YE_NR_MKDIRAT = 34, YE_NR_SYMLINKAT = 36, YE_NR_LINKAT = 37, YE_NR_FTRUNCATE = 46 };
+#else
+enum { YE_NR_OPENAT = 257, YE_NR_UNLINKAT = 263, YE_NR_RENAMEAT2 = 316, YE_NR_MKDIRAT = 258, YE_NR_SYMLINKAT = 266, YE_NR_LINKAT = 265, YE_NR_FTRUNCATE = 77 };
+#endif
+
+/* What the operation was given: type is one of the structures in ye_types.h. */
+#define YE_UR_CMD(req, type) ((struct type *)__builtin_preserve_access_index(&(req)->cmd))
+/* Copy a name of it, in whichever of its two forms this kernel has it. */
+#define YE_UR_NAME(to, c, type, member)                                                                   \
+    ({                                                                                                    \
+        struct filename *fn_ = bpf_core_field_exists((c)->member) ? BPF_CORE_READ(c, member)              \
+                                                                  : BPF_CORE_READ((struct type##___d *)(c), member.__incomplete_filename); \
+        bpf_probe_read_kernel_str(to, sizeof(to), BPF_CORE_READ(fn_, name));                              \
+    })
+
+/* The beginning of an operation: a place to note it, NULL when there is none. */
+static __always_inline struct ye_ur *ye_ur_note(void)
+{
+    __u64 id = bpf_get_current_pid_tgid();
+    __u32 z = 0;
+    struct ye_ur *empty = bpf_map_lookup_elem(&ye_ur_zero, &z);
+
+    if (!empty || bpf_map_update_elem(&ye_ur_ops, &id, empty, BPF_ANY))
+        return 0;                                       /* its end will find nothing and count it */
+    return bpf_map_lookup_elem(&ye_ur_ops, &id);
+}
+/* The end of one: what was noted, and the result. NULL when there is nothing to report: it will be tried again,
+ * the other copy of this program has done it, or the beginning was missed, which the first copy counts. */
+static __always_inline struct ye_ur *ye_ur_noted(struct io_kiocb *req, int ret, int *res, int second)
+{
+    __u64 id = bpf_get_current_pid_tgid();
+    struct ye_ur *u = bpf_map_lookup_elem(&ye_ur_ops, &id);
+
+    if (ret == -YE_EAGAIN) {
+        bpf_map_delete_elem(&ye_ur_ops, &id);
+        return 0;
+    }
+    if (!u) {
+        if (!second)
+            ye_stat(YE_ST_URING);
+        return 0;
+    }
+    if (u->done & YE_UR_REPORTED) {
+        bpf_map_delete_elem(&ye_ur_ops, &id);
+        return 0;
+    }
+    u->done |= YE_UR_REPORTED;
+    *res = BPF_CORE_READ(req, cqe.res);
+    return u;
+}
+/* The report is out. Where there is another copy of the program, the note is its to clear away. */
+static __always_inline int ye_ur_forget(void)
+{
+    __u64 id = bpf_get_current_pid_tgid();
+
+    if (!YE_UR_TWICE)
+        bpf_map_delete_elem(&ye_ur_ops, &id);
+    return 0;
+}
+
+/* The third buffer of this CPU. Another task can get the CPU while a record is being built and come here
+ * too. Where preemption can be switched off it cannot (ye-kern tries that out). Elsewhere there is a lock: making an entry that
+ * must not exist yet is one step for everybody on this CPU. */
+static __always_inline int ye_ur_take(void)
+{
+    if (ye_c.flags & (YE_CFG_NOPREEMPT | YE_CFG_UR_GUARD)) {
+        bpf_preempt_disable();
+        return 1;
+    }
+    __u32 cpu = bpf_get_smp_processor_id(), one = YE_UR_BUSY;
+
+    if (!bpf_map_update_elem(&ye_ur_lock, &cpu, &one, BPF_NOEXIST))
+        return 1;
+    ye_stat(YE_ST_URING);
+    return 0;
+}
+static __always_inline void ye_ur_give(void)
+{
+    if (ye_c.flags & (YE_CFG_NOPREEMPT | YE_CFG_UR_GUARD)) {
+        bpf_preempt_enable();
+        return;
+    }
+    __u32 cpu = bpf_get_smp_processor_id();
+    bpf_map_delete_elem(&ye_ur_lock, &cpu);
+}
+
+/* As ye_put_upath, for a name the kernel had copied. */
+static __always_inline __u64 ye_put_kpath(struct ye_buf *b, __u64 off, struct task_struct *t, __u16 id, __u16 base_id, long dfd, const char *name)
+{
+    if (off > YE_BUF - 4 - 4096)
+        return off;
+    struct ye_tlv *pt = YE_TLV(b, off);
+    __u8 first = 0;
+
+    off = ye_put_kstr4k(b, off, id, name);
+    if (ye_len(pt, 0xFFF))
+        first = *(__u8 *)(pt + 1);
+    if (first == '/')
+        return off;
+    if ((int)dfd == YE_AT_FDCWD)
+        return ye_put_path(b, off, base_id, BPF_CORE_READ(t, fs, pwd.dentry), BPF_CORE_READ(t, fs, pwd.mnt));
+    struct file *f = ye_fd_file(t, (int)dfd);
+    return ye_put_path(b, off, base_id, BPF_CORE_READ(f, f_path.dentry), BPF_CORE_READ(f, f_path.mnt));
+}
+
+/* One record about names: kind for what was done, YE_K_FILE_DENIED for what the kernel refused. cn: the class
+ * of the system call that does the same, and its number above. two: there is a second name. text: for a symbolic
+ * link the first name is what it points to, which is free text, and the second is the link. */
+#define YE_UR_TWO 1
+#define YE_UR_TEXT 2
+static __always_inline int ye_ur_names(struct ye_ur *u, __u32 kind, __u32 cn, int res, const __u32 form)
+{
+    struct task_struct *t = (void *)bpf_get_current_task();
+    int refused = res == -YE_EPERM || res == -YE_EACCES;
+
+    if (refused)
+        kind = YE_K_FILE_DENIED;
+    else if (res < 0)
+        return 0;
+    if (!YE_ON(kind & 63) || !ye_rate_ok(BPF_CORE_READ(t, tgid), kind) || !ye_ur_take())
+        return 0;
+    struct ye_buf *b = ye_begin(kind, t, YE_FL_URING);
+    __u64 off = sizeof(struct ye_hdr);
+
+    if (b) {
+        if (refused) {
+            struct ye_op op = { .cls = cn & 0xff, .nr = cn >> 8, .ret = res };
+
+            /* In the places where the system call has them; the addresses of the names are not known. */
+            op.a[0] = (__s64)u->dfd;
+            op.a[2] = form == YE_UR_TWO ? (__s64)u->dfd2 : kind == YE_K_FILE_DENIED && (cn & 0xff) == YE_SC_MKDIRAT ? u->mode : u->flags;
+            op.a[3] = u->mode;
+            op.a[4] = form == YE_UR_TWO ? u->flags : 0;
+            off = ye_put_raw(b, off, YE_F_OP, &op, sizeof(op));
+        } else if (form == YE_UR_TWO) {
+            __u32 fl = u->flags & 0xff;
+            off = ye_put_raw(b, off, YE_F_FLAGS, &fl, sizeof(fl));
+        } else if (form != YE_UR_TEXT) {
+            off = ye_put_raw(b, off, YE_F_MODE, &u->mode, sizeof(u->mode));
+        }
+        if (form == YE_UR_TEXT) {
+            if (!refused)
+                off = ye_put_kstr4k(b, off, YE_F_NAME, u->name);
+            off = ye_put_kpath(b, off, t, YE_F_UPATH, YE_F_BASE, u->dfd2, u->name2);
+        } else {
+            off = ye_put_kpath(b, off, t, YE_F_UPATH, YE_F_BASE, u->dfd, u->name);
+            if (form == YE_UR_TWO)
+                off = ye_put_kpath(b, off, t, YE_F_UPATH2, YE_F_BASE2, u->dfd2, u->name2);
+        }
+        off = ye_put_root(b, off, t);
+        ye_finish(b, off, kind);
+    }
+    ye_ur_give();
+    return 0;
+}
+#define YE_UR_CN(cls, nr) ((cls) | (nr) << 8)
+
+/* open. io_openat hands on to io_openat2, and whether that is a call of its own is the compiler's decision. So
+ * there is a program on both, and the first that finds the note takes it. */
+static __always_inline int ye_ur_open_in(struct io_kiocb *req)
+{
+    struct ye_ur *u = ye_ur_note();
+    struct io_open *c = YE_UR_CMD(req, io_open);
+
+    if (!u)
+        return 0;
+    u->dfd = BPF_CORE_READ(c, dfd);
+    u->dfd2 = BPF_CORE_READ(c, file_slot);
+    u->flags = BPF_CORE_READ(c, how.flags);
+    YE_UR_NAME(u->name, c, io_open, filename);
+    return 0;
+}
+static __always_inline int ye_ur_open_out(struct io_kiocb *req, int ret, int inner, int second)
+{
+    __u64 id = bpf_get_current_pid_tgid();
+    int res = 0;
+
+    if (!inner && !bpf_map_lookup_elem(&ye_ur_ops, &id))
+        return 0;                                       /* the other program was here */
+    struct ye_ur *u = ye_ur_noted(req, ret, &res, second);
+    if (!u)
+        return 0;
+    int how = ye_open_how(u->flags);
+    /* Without a descriptor (file_slot) the file goes into a table of the ring: see ye_ur_placed. */
+    if (res >= 0 && !u->dfd2 && how >= 0 && ye_ur_take()) {
+        ye_sc_open(res, YE_FL_URING, how);
+        ye_ur_give();
+    } else if (res < 0) {
+        ye_ur_names(u, YE_K_FILE_DENIED, YE_UR_CN(YE_SC_OPENAT, YE_NR_OPENAT), res, 0);
+    }
+    return ye_ur_forget();
+}
+
+/* A file that is opened into the table of the ring has no descriptor. Here it is on its way there. accept and
+ * socket come through here as well and are not files. */
+__noinline int ye_ur_file(__u64 file, __u32 how)
+{
+    return ye_opened((void *)bpf_get_current_task(), (void *)file, YE_FL_URING, how);
+}
+static __always_inline int ye_ur_placed(struct file *file)
+{
+    __u64 id = bpf_get_current_pid_tgid();
+    struct ye_ur *u = bpf_map_lookup_elem(&ye_ur_ops, &id);
+    int how = u ? ye_open_how(u->flags) : -1;
+
+    if (!u || !u->dfd2 || how < 0 || (u->done & YE_UR_PLACED))
+        return 0;
+    u->done |= YE_UR_PLACED;
+    if (!ye_ur_take())
+        return 0;
+    /* To the verifier this is a pointer of a known type, and a global function takes numbers only. What a
+     * helper has read is a number. */
+    __u64 f = 0;
+    bpf_probe_read_kernel(&f, sizeof(f), &file);
+    ye_ur_file(f, how & ~YE_HOW_SURE);                  /* the file itself is here, and says whether it is new */
+    ye_ur_give();
+    return 0;
+}
+
+static __always_inline int ye_ur_unlink_note(struct io_kiocb *req, __u32 issue)
+{
+    struct ye_ur *u = issue & YE_UR_NONBLOCK ? 0 : ye_ur_note();
+    struct io_unlink *c = YE_UR_CMD(req, io_unlink);
+
+    if (!u)
+        return 0;
+    u->dfd = BPF_CORE_READ(c, dfd);
+    u->flags = BPF_CORE_READ(c, flags);
+    YE_UR_NAME(u->name, c, io_unlink, filename);
+    return 0;
+}
+static __always_inline int ye_ur_mkdir_note(struct io_kiocb *req, __u32 issue)
+{
+    struct ye_ur *u = issue & YE_UR_NONBLOCK ? 0 : ye_ur_note();
+    struct io_mkdir *c = YE_UR_CMD(req, io_mkdir);
+
+    if (!u)
+        return 0;
+    u->dfd = BPF_CORE_READ(c, dfd);
+    u->mode = BPF_CORE_READ(c, mode);
+    YE_UR_NAME(u->name, c, io_mkdir, filename);
+    return 0;
+}
+static __always_inline int ye_ur_rename_note(struct io_kiocb *req, __u32 issue)
+{
+    struct ye_ur *u = issue & YE_UR_NONBLOCK ? 0 : ye_ur_note();
+    struct io_rename *c = YE_UR_CMD(req, io_rename);
+
+    if (!u)
+        return 0;
+    u->dfd = BPF_CORE_READ(c, old_dfd);
+    u->dfd2 = BPF_CORE_READ(c, new_dfd);
+    u->flags = BPF_CORE_READ(c, flags);
+    YE_UR_NAME(u->name, c, io_rename, oldpath);
+    YE_UR_NAME(u->name2, c, io_rename, newpath);
+    return 0;
+}
+/* A link and a symbolic link have the same structure. */
+static __always_inline int ye_ur_link_note(struct io_kiocb *req, __u32 issue)
+{
+    struct ye_ur *u = issue & YE_UR_NONBLOCK ? 0 : ye_ur_note();
+    struct io_link *c = YE_UR_CMD(req, io_link);
+
+    if (!u)
+        return 0;
+    u->dfd = BPF_CORE_READ(c, old_dfd);
+    u->dfd2 = BPF_CORE_READ(c, new_dfd);
+    YE_UR_NAME(u->name, c, io_link, oldpath);
+    YE_UR_NAME(u->name2, c, io_link, newpath);
+    return 0;
+}
+/* ftruncate (Linux 6.9) has no name, and its file is in the request. The note is only for the two copies. */
+static __always_inline int ye_ur_cut_note(struct io_kiocb *req, __u32 issue)
+{
+    if (!(issue & YE_UR_NONBLOCK))
+        ye_ur_note();
+    return 0;
+}
+
+/* The ends of those that are about names. */
+static __always_inline int ye_ur_done(struct io_kiocb *req, int ret, int second, __u32 kind, __u32 cn, const __u32 form)
+{
+    int res = 0;
+    struct ye_ur *u = ye_ur_noted(req, ret, &res, second);
+
+    if (!u)
+        return 0;
+    if (kind == YE_K_FILE_DELETE && (u->flags & YE_AT_REMOVEDIR))
+        kind = YE_K_RMDIR;
+    ye_ur_names(u, kind, cn, res, form);
+    return ye_ur_forget();
+}
+__noinline int ye_ur_cut(__u64 file, __u64 len)
+{
+    return ye_fdattr((void *)bpf_get_current_task(), (void *)file, YE_K_FILE_WRITE, len, len >> 32, YE_FL_URING);
+}
+static __always_inline int ye_ur_cut_done(struct io_kiocb *req, int ret, int second)
+{
+    struct io_ftrunc *c = YE_UR_CMD(req, io_ftrunc);
+    int res = 0;
+
+    if (!ye_ur_noted(req, ret, &res, second))
+        return 0;
+    if (!res && ye_ur_take()) {
+        ye_ur_cut((__u64)BPF_CORE_READ(req, file), BPF_CORE_READ(c, len));
+        ye_ur_give();
+    }
+    return ye_ur_forget();
+}
+
+/* The programs: for each function one at its beginning (_in) and one at its end, and both a second time (_t). */
+#define YE_UR_IN(name, func, call)                                                                        \
+    SEC("fentry/" #func) int BPF_PROG(name##_in, struct io_kiocb *req, unsigned int issue) { return call; } \
+    SEC("fentry/" #func) int BPF_PROG(name##_in_t, struct io_kiocb *req, unsigned int issue) { return call; }
+#define YE_UR_OUT(name, func, call)                                                                       \
+    SEC("fexit/" #func) int BPF_PROG(name, struct io_kiocb *req, unsigned int issue, int ret) { const int second = 0; return call; } \
+    SEC("fexit/" #func) int BPF_PROG(name##_t, struct io_kiocb *req, unsigned int issue, int ret) { const int second = 1; return call; }
+
+YE_UR_IN(ye_ur_open2, io_openat2, ye_ur_open_in(req))
+YE_UR_OUT(ye_ur_open2, io_openat2, ye_ur_open_out(req, ret, 1, second))
+YE_UR_IN(ye_ur_open1, io_openat, ye_ur_open_in(req))
+YE_UR_OUT(ye_ur_open1, io_openat, ye_ur_open_out(req, ret, 0, second))
+SEC("fentry/io_fixed_fd_install")
+int BPF_PROG(ye_ur_fixed, struct io_kiocb *req, unsigned int issue, struct file *file) { return ye_ur_placed(file); }
+SEC("fentry/io_fixed_fd_install")
+int BPF_PROG(ye_ur_fixed_t, struct io_kiocb *req, unsigned int issue, struct file *file) { return ye_ur_placed(file); }
+YE_UR_IN(ye_ur_unlink, io_unlinkat, ye_ur_unlink_note(req, issue))
+YE_UR_OUT(ye_ur_unlink, io_unlinkat, ye_ur_done(req, ret, second, YE_K_FILE_DELETE, YE_UR_CN(YE_SC_UNLINKAT, YE_NR_UNLINKAT), 0))
+YE_UR_IN(ye_ur_mkdir, io_mkdirat, ye_ur_mkdir_note(req, issue))
+YE_UR_OUT(ye_ur_mkdir, io_mkdirat, ye_ur_done(req, ret, second, YE_K_DIR, YE_UR_CN(YE_SC_MKDIRAT, YE_NR_MKDIRAT), 0))
+YE_UR_IN(ye_ur_rename, io_renameat, ye_ur_rename_note(req, issue))
+YE_UR_OUT(ye_ur_rename, io_renameat, ye_ur_done(req, ret, second, YE_K_FILE_RENAME, YE_UR_CN(YE_SC_RENAMEAT2, YE_NR_RENAMEAT2), YE_UR_TWO))
+YE_UR_IN(ye_ur_link, io_linkat, ye_ur_link_note(req, issue))
+YE_UR_OUT(ye_ur_link, io_linkat, ye_ur_done(req, ret, second, YE_K_FILE_LINK, YE_UR_CN(YE_SC_LINKAT, YE_NR_LINKAT), YE_UR_TWO))
+YE_UR_IN(ye_ur_symlink, io_symlinkat, ye_ur_link_note(req, issue))
+YE_UR_OUT(ye_ur_symlink, io_symlinkat, ye_ur_done(req, ret, second, YE_K_FILE_SYMLINK, YE_UR_CN(YE_SC_SYMLINKAT, YE_NR_SYMLINKAT), YE_UR_TEXT))
+YE_UR_IN(ye_ur_ftruncate, io_ftruncate, ye_ur_cut_note(req, issue))
+YE_UR_OUT(ye_ur_ftruncate, io_ftruncate, ye_ur_cut_done(req, ret, second))
 
 /* The same two for a kernel that cannot attach a program to the entry of a function (arm64
  * before Linux 6.4): kprobes, which can sit on nearly any instruction and cost more for it. ye-kern

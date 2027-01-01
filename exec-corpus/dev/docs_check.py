@@ -14,7 +14,7 @@
 import argparse, glob, json, os, re, shlex, subprocess, sys, tempfile
 import yaml
 KIT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DOCS = ["README.md", "INSTALL.md", "shipping/README.md", "shipping/RECEIVERS.md", "sensor/README.md", "sensor/TROUBLESHOOTING.md", "DEPLOY-AND-TEST.md", "exec-corpus/README.md", "SECURITY-AND-PERFORMANCE.md"]
+DOCS = ["README.md", "INSTALL.md", "kubernetes/README.md", "shipping/README.md", "shipping/RECEIVERS.md", "sensor/README.md", "sensor/TROUBLESHOOTING.md", "DEPLOY-AND-TEST.md", "exec-corpus/README.md", "SECURITY-AND-PERFORMANCE.md"]
 bad, count = [], {}
 
 

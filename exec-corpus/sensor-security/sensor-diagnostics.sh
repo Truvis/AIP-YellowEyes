@@ -56,7 +56,7 @@ xc_require_no_sensor
 T=$(xc_fresh_dir "$XC_BASE/diag")
 KIT=$(cd "$HERE/../.." && pwd)
 # BIN and KERN: the two programs under test, yelloweyed and the ye-kern next to it.
-BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 KERN=$(dirname "$BIN")/ye-kern
 [[ -x $BIN && -x $KERN ]] || xc_die "$BIN or ye-kern not found: run sensor/build.sh"
 { command -v setpriv && command -v unshare; } >/dev/null || xc_die "setpriv and unshare (util-linux) are required"

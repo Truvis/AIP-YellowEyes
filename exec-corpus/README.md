@@ -99,6 +99,7 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `telemetry/receivers.sh`, `receivers_score.py`, `recv_lines.py`, `recv_load.py` | The sensor's syslog output through the rsyslog and syslog-ng installed on the host, each with a configuration of its own, over a unix socket, UDP and TCP, and on through the forwarding configuration Azure Monitor Agent installs, to a listener: is every message taken apart as meant, and what arrives of a burst |
 | `telemetry/health.sh`, `benign.sh`, `health_score.py` | The health queries in `sentinel/queries`, as Python models, over real sensor output in 15 situations, among them a sensor that runs degraded, one that cannot start and one in a PID namespace of its own |
 | `telemetry/query_cross_check.py` | The same queries, as KQL this time (`sentinel/tools/kqlcheck/kqlrun.js` runs the files), against their models: over what `health.sh` kept, and over random changes to it, both have to return the same rows |
+| `telemetry/kubernetes.py` | The two DaemonSets of `../kubernetes/` on a real node (k3s on the host itself), set up with the commands of its guide: rights, events of pods and of the node, a sensor that hangs, a shipper that is replaced |
 | `telemetry/docker.py` | The sensor and real Docker containers: what it sees in them from the host, the sensor in one, and the commands of `../INSTALL.md`, "Without systemd", in Debian and Alpine |
 | `kernel-lab/fetch.py`, `run.py`, `init.sh`, `table.py` | The telemetry acceptance test on the kernels of real distributions, in QEMU, without root (below) |
 | `distro-lab/fetch.py`, `run.py`, `images.py`, `acts.sh`, `syslog.sh`, `state.sh`, `audit-on.py`, `auditd.sh`, `table.py` | The one line on the publishers' own cloud images, in QEMU, without root (below) |
@@ -122,6 +123,7 @@ including SIGINT and SIGTERM while snoopy is live in `/etc/ld.so.preload`: 37 of
 | `dev/bpfobj_compare.py`, `dev/binaries_compare.py` | The same question for the built binaries of two kits: do they differ in line information only? (needs Go) |
 | `dev/mutations_apply.py` | Does every planted bug of the three fault-injection tools that edit sources (430 entries) still find its text? A second's check after any edit, comments included |
 | `dev/rename_kit.py`, `dev/bpfobj_renamed.py` | Kit v9 is kit v8 under another name. The first applies the table of the rename and checks that a copy of the kit is that rename and nothing else; the second asks the same of the built kernel programs (`../REVIEW-V9.md`) |
+| `results/v13/` | What was run again for ref-0.9.0, 2027-01-01: file operations through io_uring, Kubernetes |
 | `results/v12/` | Kit v12 results, 2026-12-25: next to auditd and in its place, what each costs, and the earlier tests on the final build; its README lists every file |
 | `results/v11/` | Kit v11 results, 2026-12-24: real distributions, every combination of settings, every destination, and the earlier tests on the final build; its README lists every file |
 | `results/v10/` | Kit v10 results, 2026-12-24: 35 kernels, and the tests on the final build; its README lists every file |

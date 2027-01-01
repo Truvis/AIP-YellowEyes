@@ -149,6 +149,12 @@ class Otel(Agent):
         return 200
 
 
+def unconfined(*argv):
+    """The policy of Ubuntu lets rsyslogd read its own directories only, and the test has its files elsewhere."""
+    on = shutil.which("aa-exec") and os.path.exists("/sys/kernel/security/apparmor/profiles")
+    return [*(("aa-exec", "-p", "unconfined", "--") if on else ()), *argv]
+
+
 class Rsyslog(Agent):
     """rsyslogd of this host with a configuration of its own, to a TLS listener with a private authority."""
     name = "rsyslog.conf"
@@ -166,7 +172,7 @@ class Rsyslog(Agent):
                                        ("/etc/ssl/certs/ca-certificates.crt", f"{self.d}/ca.crt"), ('action.resumeInterval="10"', 'action.resumeInterval="2"')])
         s = open(c).read()
         open(c, "w").write(f'global(workDirectory="{self.d}/state")\n' + s)
-        self.argv = ["rsyslogd", "-n", "-f", c, "-i", f"{self.d}/pid"]
+        self.argv = unconfined("rsyslogd", "-n", "-f", c, "-i", f"{self.d}/pid")
 
     def start(self):
         self.p = subprocess.Popen(self.argv, stdout=open(f"{self.d}/out", "a"), stderr=subprocess.STDOUT)

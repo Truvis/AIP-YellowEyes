@@ -110,6 +110,10 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement, how often th
     ("the loader's reason is dropped on the way to the heartbeat", GO + "diag.go", "\t\ts.kernErr = &f\n", "\t\t_ = f\n", 1),
     ("a debug line prints what a process ran", GO + "sensor.go", "\tfilename := r.str(YE_F_FILENAME)\n", '\tfilename := r.str(YE_F_FILENAME)\n\tlg.Debugf("exec: %s", p.CmdLine)\n', 1),
     ("an info line prints the file a process ran", GO + "sensor.go", "\tfilename := r.str(YE_F_FILENAME)\n", '\tfilename := r.str(YE_F_FILENAME)\n\tlg.Infof("exec of %s by %s", filename, p.CmdLine)\n', 1),
+    # the programs about io_uring
+    ("a new map is not frozen", C, '"ye_did", "ye_ur_ops", "ye_ur_zero", "ye_ur_lock" };', '"ye_did", "ye_ur_ops", "ye_ur_zero" };', 1),
+    ("no second copies of the programs about io_uring", C, "cfg.flags & YE_CFG_TWICE_UDP ? P_URING | (udp_kprobe", "cfg.flags & YE_CFG_TWICE_UDP ? (udp_kprobe", 1),
+    ("a kernel without io_uring's functions counts as one with a fault", C, "(bit == P_URING && !strncmp(pl->why[i], NO_URING, sizeof(NO_URING) - 1))", "0", 1),
 ]
 
 

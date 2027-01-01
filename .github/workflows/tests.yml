@@ -1,0 +1,153 @@
+# What is tested for every change. The results the documents quote were made with the same scripts; the labs that
+# boot other kernels and whole distributions (exec-corpus/kernel-lab, distro-lab) take hours and are not in here.
+#
+# The actions are pinned to commits, the token can only read, and nothing here needs a secret, so a pull request
+# from a fork is tested the same way.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  GO_VERSION: "1.27.5"          # the one the binaries in sensor/bin were built with
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: without root
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1     # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5     # v7.1.0
+        with: {go-version: "${{ env.GO_VERSION }}", cache: false}
+      - name: What the checks need
+        run: |
+          python3 -m pip install --user --quiet --break-system-packages jsonschema pyyaml
+          npm --prefix sentinel/tools/kqlcheck ci --ignore-scripts --no-audit --no-fund
+      - {name: Checksums of the binaries, run: .github/step.sh checksums bash -c 'cd sensor/bin && sha256sum -c SHA256SUMS && cd aarch64 && sha256sum -c SHA256SUMS', if: always()}
+      - {name: go vet and gofmt, run: .github/step.sh go-vet bash -c 'cd sensor/daemon && go vet . && test -z "$(gofmt -l .)"', if: always()}
+      - {name: go test with the race detector, run: .github/step.sh go-test-race bash -c 'cd sensor/daemon && go test -race .', if: always()}
+      - {name: go test, run: .github/step.sh go-test bash -c 'cd sensor/daemon && go test .', if: always()}
+      - {name: The loader about other kernels, run: .github/step.sh ye-kern-self-test sensor/bin/ye-kern --self-test, if: always()}
+      - {name: Every combination of settings, run: .github/step.sh config-matrix python3 -I exec-corpus/config-matrix/matrix.py --check, if: always()}
+      - {name: Mistakes in the settings, run: .github/step.sh config-mistakes python3 -I exec-corpus/config-matrix/matrix.py --mistakes, if: always()}
+      - {name: The Sentinel side, run: .github/step.sh sentinel-selftest python3 sentinel/tools/selftest_kit.py, if: always()}
+      - {name: The syslog parser is the generated one, run: .github/step.sh syslog-parser python3 sentinel/tools/gen_syslog_parser.py --check, if: always()}
+      - {name: The hunting queries over events, run: .github/step.sh kql-hunting node sentinel/tools/kqlcheck/hunting_test.js, if: always()}
+      - {name: The other queries over events, run: .github/step.sh kql-queries node sentinel/tools/kqlcheck/query_test.js, if: always()}
+      - {name: The query runner itself, run: .github/step.sh kql-runner node sentinel/tools/kqlcheck/kqlrun_test.js, if: always()}
+      - {name: What the documents show, run: .github/step.sh docs python3 -I exec-corpus/dev/docs_check.py, if: always()}
+      - {name: The shipper and refusals, run: .github/step.sh shipper-guard python3 -I exec-corpus/shipping/guard.py, if: always()}
+      - {name: The parser for Google SecOps, run: .github/step.sh secops-parser python3 -I exec-corpus/shipping/receivers.py --only secops, if: always()}
+      - {name: shellcheck, run: .github/step.sh shellcheck bash -c 'git ls-files "*.sh" | xargs shellcheck -S error && echo no errors', if: always()}
+
+  build:
+    name: the binaries are those of the source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1     # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5     # v7.1.0
+        with: {go-version: "${{ env.GO_VERSION }}", cache: false}
+      - name: The toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 llvm-18 libbpf-dev libelf-dev zlib1g-dev libzstd-dev
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Build
+        run: cp sensor/bin/SHA256SUMS /tmp/committed && .github/step.sh build bash -c 'cd sensor && ./build.sh'
+      - name: Compare
+        # The C library and libbpf are inside ye-kern. When Ubuntu updates them it differs, with the same source:
+        # that is a warning. The other two come from the pinned Go and from clang 18 alone.
+        run: |
+          .github/step.sh compare bash -c 'cd sensor/bin && grep -v ye-kern /tmp/committed | sha256sum -c -'
+          (cd sensor/bin && grep ye-kern /tmp/committed | sha256sum -c -) || echo "::warning title=ye-kern::A rebuild gives another ye-kern than the one in sensor/bin. Either kern/ye-kern.c was changed without a rebuild, or Ubuntu has a new libbpf, libelf or C library: $(dpkg-query -W -f '${Package} ${Version}, ' libbpf-dev libelf-dev libc6-dev)"
+      - {name: The tests with the new binaries, run: .github/step.sh rebuilt-self-test sensor/bin/ye-kern --self-test}
+
+  live:
+    name: the sensor on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1     # v7.0.1
+        with: {persist-credentials: false}
+      - name: The kit where only root can change it
+        run: |
+          uname -a; systemctl --version | head -n 1; cat /sys/kernel/security/lsm; echo
+          sudo apt-get update -qq && sudo apt-get install -y -qq liburing-dev libbpf-dev rsyslog
+          sudo cp -r . /opt/yelloweye && sudo chown -R root:root /opt/yelloweye
+      - {name: Install it as a service, run: .github/step.sh install sudo /opt/yelloweye/sensor/install.sh --enable}
+      - {name: The doctor with the service running, run: .github/step.sh doctor sudo /usr/local/libexec/yelloweye/yelloweyed --doctor}
+      - {name: Uninstall, run: .github/step.sh uninstall sudo /opt/yelloweye/sensor/install.sh --uninstall}
+      - {name: Every event type, run: .github/step.sh telemetry sudo /opt/yelloweye/exec-corpus/telemetry/run.sh, if: always()}
+      - {name: Loss is counted to the event, run: .github/step.sh stress sudo XC_BUSY_HOST=1 /opt/yelloweye/exec-corpus/telemetry/stress.sh, if: always()}
+      - {name: Syslog outages, run: .github/step.sh outage sudo /opt/yelloweye/exec-corpus/telemetry/outage.sh, if: always()}
+      - {name: Hardening, run: .github/step.sh hardening sudo /opt/yelloweye/exec-corpus/sensor-security/sensor-hardening.sh, if: always()}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9     # v7.0.2
+        if: always()
+        with: {name: "live-${{ matrix.os }}", path: results/, retention-days: 14}
+
+  shipping:
+    name: shipping, ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {what: destinations, run: "lab.py --vector /opt/vector/vector --jobs 3 --max 2500"}
+          - {what: events that are refused, run: "lab.py --vector /opt/vector/vector --jobs 3 --poison"}
+          - {what: agents, run: "agents.py"}
+          - {what: receiver rsyslog, run: "receivers.py --vector /opt/vector/vector --only rsyslog"}
+          - {what: receiver syslog-ng, run: "receivers.py --vector /opt/vector/vector --only syslog-ng"}
+          - {what: receiver logstash, run: "receivers.py --vector /opt/vector/vector --only logstash"}
+          - {what: receiver graylog, run: "receivers.py --vector /opt/vector/vector --only graylog"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1     # v7.0.1
+        with: {persist-credentials: false}
+      - name: Vector, the version and the checksum of setup.sh, and rsyslog
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq rsyslog rsyslog-gnutls
+          v=$(sed -n 's/^VERSION=\([0-9.]*\).*/\1/p' shipping/setup.sh); sum=$(sed -n 's/^SUM_x86_64=\([0-9a-f]*\).*/\1/p' shipping/setup.sh)
+          curl -fsSL --retry 3 -o /tmp/v.tgz "https://packages.timber.io/vector/$v/vector-$v-x86_64-unknown-linux-musl.tar.gz"
+          echo "$sum  /tmp/v.tgz" | sha256sum -c -
+          sudo mkdir -p /opt/vector && sudo tar -C /opt/vector -xzf /tmp/v.tgz --strip-components=3 ./vector-x86_64-unknown-linux-musl/bin/vector && /opt/vector/vector --version
+      - name: Run
+        # From a copy: in a user namespace, which some of the tests use, root cannot enter the home directory of somebody else.
+        run: |
+          sudo cp -r . /opt/yelloweye && sudo chown -R root:root /opt/yelloweye
+          .github/step.sh shipping sudo python3 -I /opt/yelloweye/exec-corpus/shipping/${{ matrix.run }}
+
+  kubernetes:
+    name: Kubernetes ${{ matrix.k8s }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {k8s: "1.34", image: "rancher/k3s:v1.34.4-k3s1@sha256:a5f627f1ed014dede348fdc77bc7e452d03712a8daff000e0f2667d28f9a2d11"}
+          - {k8s: "1.37", image: "rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1     # v7.0.1
+        with: {persist-credentials: false}
+      - name: The two DaemonSets, as kubernetes/README.md has them, on this machine as a node
+        run: .github/step.sh kubernetes sudo python3 -I exec-corpus/telemetry/kubernetes.py --k3s "${{ matrix.image }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9     # v7.0.2
+        if: always()
+        with: {name: "kubernetes-${{ matrix.k8s }}", path: results/, retention-days: 14}

@@ -32,7 +32,7 @@ xc_secure_base create
 xc_warn_other_sensor
 T=$(xc_fresh_dir "$XC_BASE/stress")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 gcc -O2 -Wall -pthread -DNO_URING -o "$T/ye-acts" "$HERE/acts.c" || xc_die "cannot build ye-acts"
 # SPID is the sensor of the run in progress; start() also sets D, the run's directory.

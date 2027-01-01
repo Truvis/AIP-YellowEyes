@@ -7,6 +7,7 @@ wrote, and checks the books: for every event type, written + reported lost must 
 # (The docstring says three runs. stress.sh has a fourth, "swarm", which is scored at the end
 # of main() when its directory exists.)
 import collections
+import os
 import glob
 import json
 import pathlib
@@ -53,6 +54,12 @@ def books(ev, did):
     return written, lost, ids == list(range(1, len(ids) + 1)), beat
 
 
+def adds_up(got, done):
+    """Exactly, on a quiet host. What is lost is counted for the whole host, so where others work at the same time
+    (XC_BUSY_HOST=1, the runners of GitHub) it can be some more. Never less: that would be loss nobody was told of."""
+    return got == done or (os.environ.get("XC_BUSY_HOST") == "1" and done < got <= done + max(20, done // 100))
+
+
 def main():
     base = pathlib.Path(sys.argv[1])
     rows, fails = [], 0
@@ -72,7 +79,7 @@ def main():
         f = did["files"]
         for kind, done in (("FileCreated", f["created"]), ("FileDeleted", f["deleted"])):
             rate, ring = lost["rate_limit"][kind], lost["ring_full"][kind]
-            check(run, f"{kind}: written + lost = done", written[kind] + rate + ring == done,
+            check(run, f"{kind}: written + lost = done", adds_up(written[kind] + rate + ring, done),
                   f"{written[kind]} written + {rate} rate limited + {ring} ring full = {written[kind] + rate + ring}; the process did {done}")
         check(run, "ReportId has no gap", contiguous, f"{len(ev)} events")
         check(run, "nothing unaccounted, no decode or output errors",
@@ -109,7 +116,7 @@ def main():
                       f"{execs} ProcessCreated of {x['execs']} programs run; dropped by kind: {dict(lost['ring_full'])}", info=execs >= x["execs"])
                 # the load generator's own start falls into the same window when its event is missing too
                 own = 0 if any(e["ActionType"] == "ProcessCreated" and e.get("ProcessId") == x["pid"] for e in ev) else 1
-                check(run, "and that loss is counted as well", nonfile.get("ProcessCreated", 0) + execs == x["execs"] + own,
+                check(run, "and that loss is counted as well", adds_up(nonfile.get("ProcessCreated", 0) + execs, x["execs"] + own),
                       f"{execs} written + {nonfile.get('ProcessCreated', 0)} counted lost = {execs + nonfile.get('ProcessCreated', 0)}; "
                       f"{x['execs']} programs run" + (" plus the load generator itself" if own else ""))
     # The fourth run. The swarm's processes are the children of the ye-acts that printed the
@@ -127,7 +134,7 @@ def main():
         written = collections.Counter(e["ActionType"] for e in mine)
         for kind, done in (("FileCreated", sw["created"]), ("FileDeleted", sw["deleted"])):
             rate, ring = lost["rate_limit"][kind], lost["ring_full"][kind]
-            check(run, f"{kind}: written + lost = done", written[kind] + rate + ring == done,
+            check(run, f"{kind}: written + lost = done", adds_up(written[kind] + rate + ring, done),
                   f"{written[kind]} written + {rate} rate limited + {ring} ring full = {written[kind] + rate + ring}; {sw['procs']} processes did {done}")
         ids = sorted(e["ReportId"] for e in ev)
         beat = [e for e in ev if e["ActionType"] == "SensorHeartbeat"][-1]["_af"]

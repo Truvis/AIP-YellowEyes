@@ -1,0 +1,96 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: yelloweye
+# The highest a class of one's own can have. A node that is full makes room for the sensor.
+value: 1000000000
+description: The Yelloweye sensor, one on every node.
+---
+# An account without a single right, and the pod gets no token of it: the sensor never talks to the cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yelloweye
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: yelloweye
+  labels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: sensor}
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: sensor}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 10%}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: sensor}
+    spec:
+      serviceAccountName: yelloweye
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: yelloweye
+      # Every node, those of the control plane and those set aside for something else as well.
+      nodeSelector: {kubernetes.io/os: linux}
+      tolerations: [{operator: Exists}]
+      # The PID namespace: process ids as the node has them, and names for programs that were running before.
+      # The network namespace: the kernel sends its audit messages (denials of SELinux and AppArmor among them)
+      # to no other, and with it the pod has the node's host name, which is the DeviceName of the events.
+      # The sensor opens no port and makes no connection.
+      hostPID: true
+      hostNetwork: true
+      dnsPolicy: Default
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        # Kubernetes can give capabilities to uid 0 only. All but three are gone, and the sensor gives up those
+        # as soon as its kernel programs are loaded. The files belong to the group, for whoever sends them on.
+        runAsUser: 0
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+        # Nodes with SELinux enforcing (RHEL, OpenShift): the usual type of a container may neither load BPF
+        # programs nor write to the node's /var/log.
+        # seLinuxOptions: {type: spc_t}
+      containers:
+        - name: sensor
+          image: yelloweye
+          args: [--config, /etc/yelloweye/yelloweyed.json, --out-dir, /var/log/yelloweye, --alive-file, /run/yelloweye/alive]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [BPF, PERFMON, AUDIT_READ]}
+          # What systemd's watchdog does elsewhere. The sensor notes the time once a second while both halves of
+          # it work, and the same program says whether that was in the last 30 seconds. Each look is a program
+          # started on the node and so an event, hence not more often.
+          startupProbe:
+            exec: {command: [/yelloweyed, --is-alive, /run/yelloweye/alive]}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec: {command: [/yelloweyed, --is-alive, /run/yelloweye/alive]}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 2
+          # No limit for the processor: a sensor that is held back loses events.
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            # By subPath, because the files of a ConfigMap are symbolic links otherwise, and the sensor follows none
+            # to its settings. A change comes with a new ConfigMap (kustomization.yaml) and so with new pods.
+            - {name: config, mountPath: /etc/yelloweye/yelloweyed.json, subPath: yelloweyed.json, readOnly: true}
+            - {name: events, mountPath: /var/log/yelloweye}
+            - {name: alive, mountPath: /run/yelloweye}
+            # Who the node is (DeviceId), and the names of its accounts.
+            - {name: machine-id, mountPath: /etc/machine-id, readOnly: true}
+            - {name: passwd, mountPath: /etc/passwd, readOnly: true}
+            - {name: group, mountPath: /etc/group, readOnly: true}
+      volumes:
+        - {name: config, configMap: {name: yelloweye-config}}
+        # On the node, so that the events outlive the pod.
+        - {name: events, hostPath: {path: /var/log/yelloweye, type: DirectoryOrCreate}}
+        - {name: alive, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - {name: machine-id, hostPath: {path: /etc/machine-id, type: File}}
+        - {name: passwd, hostPath: {path: /etc/passwd, type: File}}
+        - {name: group, hostPath: {path: /etc/group, type: File}}

@@ -37,7 +37,7 @@ xc_secure_base create
 xc_warn_other_sensor
 T=$(xc_fresh_dir "$XC_BASE/receivers")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 # BURST is the number of files the workload creates at its end, as fast as one process can.
 # SPID is the sensor, RPID the receiver under test, LPID the listener that stands in for the

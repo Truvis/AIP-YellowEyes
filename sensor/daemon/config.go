@@ -111,7 +111,7 @@ type settings struct {
 var outputNames = []string{"all", "files", "syslog", "stdout"}
 
 // Options that make no sense in a file: they say what to do and not how, or they are for tests.
-var notInFile = map[string]bool{"config": true, "check-config": true, "from-audit": true, "doctor": true, "no-live": true, "json": true, "version": true, "selftest-redact": true,
+var notInFile = map[string]bool{"config": true, "check-config": true, "from-audit": true, "doctor": true, "no-live": true, "json": true, "version": true, "selftest-redact": true, "is-alive": true,
 	"frames": true, "record": true, "kern": true, "kern-args": true, "modules": true, "help": true, "h": true}
 
 // shipperRule leaves out what the shipper of this kit writes down for itself: how far it has got, in a file

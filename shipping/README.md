@@ -216,6 +216,8 @@ D loki --set LOKI_URL=https://loki.example.com:3100
 {job="yelloweye", action="ProcessCreated"} | json | FolderPath =~ "/(tmp|dev/shm)/.*"
 ```
 
+**Late events have one label more,** `late`, with the day and the hour they are from (`24-10`). Loki refuses an entry that is more than an hour behind the newest one of its stream, so after an outage of hours most of what was waiting would be lost. In a stream for each hour nothing can be that far behind. Events that are sent within half an hour do not have it, and no query has to know of it: `{job="yelloweye"}` finds both. While a fleet catches up after days there are many such streams for a while; when Loki answers that there are too many (`max_global_streams_per_user`, 5,000 by default), the shipper waits and goes on. Loki takes nothing that is more than a week old (`reject_old_samples_max_age`).
+
 Events that arrive hours late, after an outage, are not in the results at once: Loki searches its memory for the last two to three hours only, and older events from the moment it has written them to its store. By default that is after 30 minutes without news for a stream, or two hours at the latest (`chunk_idle_period`, `max_chunk_age`).
 
 ### Datadog

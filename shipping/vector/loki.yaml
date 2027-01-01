@@ -5,15 +5,27 @@
 #: secret   LOKI_PASSWORD?
 #: file     TLS_CA_FILE?         certificate authority, for a server with a certificate of its own
 #: first    within seconds
+  # Loki refuses an entry that is more than an hour behind the newest one of its stream (half of max_chunk_age),
+  # for good and whoever sends it. After an outage of hours that is most of what is waiting, as soon as
+  # one request overtakes another or the shipper goes back to the last confirmed place. So what is late gets a stream for
+  # each hour, in which nothing can be an hour behind. What comes in time has none, and no stream more than before.
+  # (Loki can do the same itself: shard_streams.time_sharding_enabled.)
+  loki_late:
+    type: remap
+    inputs: [lines]
+    source: |
+      .late = ""
+      at = timestamp!(.timestamp)
+      if to_unix_timestamp(now()) - to_unix_timestamp(at) > 1800 { .late = format_timestamp!(at, "%d-%H") }
 sinks:
   loki:
     type: loki
-    inputs: [lines]
+    inputs: [loki_late]
     endpoint: "@LOKI_URL@"
     tenant_id: "@LOKI_TENANT@"
     auth: {strategy: basic, user: "@LOKI_USER@", password: "@LOKI_PASSWORD@"}
     # Three labels with few values. Everything else is in the line: | json | FileName = "bash"
-    labels: {job: yelloweye, host: "{{ host }}", action: "{{ action }}"}
+    labels: {job: yelloweye, host: "{{ host }}", action: "{{ action }}", late: "{{ late }}"}
     out_of_order_action: accept
     tls: {ca_file: "@TLS_CA_FILE@"}
     encoding: {codec: text}

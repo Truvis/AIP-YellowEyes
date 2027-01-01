@@ -17,6 +17,11 @@
 # No -e on purpose: a round in which something goes wrong is recorded and scored. It is not a
 # reason to stop. umask 077: the work files hold the command lines of the whole host.
 set -uo pipefail
+# Under nohup every program starts with SIGHUP ignored, and until the sensor asks for it that signal means
+# nothing to it: a round that ends with it would hang. A shell cannot take that back, so another program does.
+if (( 16#$(awk '/^SigIgn/ {print $2}' /proc/self/status) & 1 )); then
+  exec python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+fi
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../lib/xcbase.sh
@@ -29,7 +34,7 @@ xc_secure_base create
 xc_require_no_sensor
 T=$(xc_fresh_dir "$XC_BASE/lifecycle")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 gcc -O2 -Wall -pthread -DNO_URING -o "$T/ye-acts" "$HERE/../telemetry/acts.c" || xc_die "cannot build ye-acts"
 gcc -O2 -Wall -o "$T/maptamper" "$HERE/maptamper.c" -lbpf -lelf -lz || xc_die "cannot build maptamper (libbpf-dev?)"
@@ -46,7 +51,7 @@ log() { printf 'lifecycle: %s\n' "$*" >&2; }
 cleanup() {
   [[ -n $LPID ]] && { kill -TERM "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; }
   [[ -n $SPID ]] && { kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; }
-  [[ -z ${KEEP:-} ]] && rm -rf "$T/work" "$T"/r*/events
+  [[ -z ${KEEP:-} ]] && rm -rf "$T/work" "$T"/r*/events "$T"/verify/*/events
   return 0
 }
 trap cleanup EXIT
@@ -129,6 +134,20 @@ while [[ $(date +%s) -lt $end ]]; do sample load; sleep 3; done
 kill -TERM "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; LPID=""
 for _ in 1 2 3 4 5 6 7; do sleep 5; sample idle; done        # past the cache's grace period for exited processes
 kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
+
+log "part 3: ten stops under --verify-entry, with calls that are checked all the time"
+# One process makes and removes a file without a pause. A call that the sensor sees the end of and not the
+# beginning is reported as faked, so the program at the beginning has to outlive the other at the stop.
+mkdir -p "$T/work/calls"
+python3 -I -c 'import os, sys
+while True:
+    os.close(os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY)); os.unlink(sys.argv[1])' "$T/work/calls/x" & LPID=$!
+for i in $(seq 1 10); do
+  D=$T/verify/$i; mkdir -p "$D"
+  "$SENSOR_BIN" ${HOST[@]+"${HOST[@]}"} --verify-entry --rate 0 --no-snapshot --out-dir "$D/events" 2>"$D/sensor.err" & SPID=$!
+  sleep 1.3; kill -TERM "$SPID"; wait "$SPID" 2>/dev/null; SPID=""
+done
+kill -TERM "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; LPID=""
 
 # The scorer reads rounds.tsv, the events of every round and the samples, and decides the exit
 # code.

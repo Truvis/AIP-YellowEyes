@@ -153,7 +153,7 @@ func (d *doctor) isSensor(proc string) bool {
 	}
 	for _, a := range strings.Split(args, "\x00")[1:] {
 		switch name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); name {
-		case "doctor", "check-config", "version", "check", "check-btf", "self-test": // it looks and ends
+		case "doctor", "check-config", "version", "is-alive", "check", "check-btf", "self-test": // it looks and ends
 			if strings.HasPrefix(a, "-") {
 				return false
 			}

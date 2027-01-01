@@ -47,7 +47,7 @@ The tracepoint programs are BTF tracepoints (`tp_btf`): they read the kernel's o
 
 Every event carries a per-start sequence number (`ReportId`) and the start identifier (`SensorBootId`), and all but heartbeats, ends of processes and some of the lost ones the acting process as `InitiatingProcess*` columns. Columns and types are in `../sentinel/table.json`; required fields per ActionType in `../sentinel/contract.json`.
 
-`SensorDropped` reasons. Capacity: `ring_full`, `rate_limit`, `output`, `decode`, `recursion`, `no_owner`, `audit`, `logon_table_full`. Integrity: `unaccounted` (another process read the ring buffer), `selfcheck_failed`, `syscall_skipped`, `object_mismatch`, `proc_read_blocked`. Notice: `rate_limit_started` (names the process). Queries for all of them are in `../sentinel/queries`.
+`SensorDropped` reasons. Capacity: `ring_full`, `rate_limit`, `output`, `decode`, `recursion`, `no_owner`, `io_uring`, `audit`, `logon_table_full`. Integrity: `unaccounted` (another process read the ring buffer), `selfcheck_failed`, `syscall_skipped`, `object_mismatch`, `proc_read_blocked`. Notice: `rate_limit_started` (names the process). Queries for all of them are in `../sentinel/queries`.
 
 ### What keeps the volume down
 
@@ -65,7 +65,7 @@ Everything held back at steps 3 to 7 is counted in the heartbeat.
 
 ## Which kernels
 
-x86_64 and arm64. `../README.md`, "Kernel support", has the table of what runs where, and `../exec-corpus/results/v12/kernel-lab.md` the 35 kernels it was run on. The loader decides by what the kernel offers, because version numbers mislead: RHEL's 4.18 has nearly all of 5.x's BPF, and Ubuntu's `5.8.0-63-generic` has no BTF where `5.11.0-46-generic` has.
+x86_64 and arm64. `../README.md`, "Kernel support", has the table of what runs where, and `../exec-corpus/results/v13/kernel-lab.md` the 35 kernels it was run on. The loader decides by what the kernel offers, because version numbers mislead: RHEL's 4.18 has nearly all of 5.x's BPF, and Ubuntu's `5.8.0-63-generic` has no BTF where `5.11.0-46-generic` has.
 
 | What the kernel offers | What the loader does |
 |---|---|
@@ -94,7 +94,7 @@ These were run on the distributions named, with their own systemd ([results](../
 
 ## Containers
 
-Meant for the host. In a container it needs the three capabilities, `bpf()` through the seccomp profile, and the host's PID namespace (`--pid=host`, `hostPID: true`) or the host's `/proc` mounted and `--procfs DIR`. Without either it runs, says so (`PidNamespace` `own`, `ProcLookups` `off` in the heartbeat) and looks nothing up, at the cost of names for processes that were already running. Logons and accounts are read where the messages enter the kernel, whatever the container's network. What the kernel says itself (`SecurityPolicyDenied` and the four after it in the table) arrives only in the host's network namespace (`--net=host`). `ContainerId` and `UnitName` come from the cgroup path. TROUBLESHOOTING.md, section 3.
+Meant for the host. In a container it needs the three capabilities, `bpf()` through the seccomp profile, and the host's PID namespace (`--pid=host`, `hostPID: true`) or the host's `/proc` mounted and `--procfs DIR`. Without either it runs, says so (`PidNamespace` `own`, `ProcLookups` `off` in the heartbeat) and looks nothing up, at the cost of names for processes that were already running. Logons and accounts are read where the messages enter the kernel, whatever the container's network. What the kernel says itself (`SecurityPolicyDenied` and the four after it in the table) arrives only in the host's network namespace (`--net=host`). `ContainerId` and `UnitName` come from the cgroup path. TROUBLESHOOTING.md, section 3. For a cluster: `../kubernetes/README.md`.
 
 ## Build
 
@@ -160,7 +160,7 @@ The sensor logs to stderr. Under systemd that is the journal, and the lines carr
 
 ## Stopping
 
-SIGTERM, SIGINT and SIGHUP all stop the sensor in order, whichever of the two processes gets them: the loader drains the ring buffer, the daemon writes what it has, a `SensorHeartbeat` with `Reason` `stop`, and closes its outputs. If syslog did not get everything, the last line on stderr says how much: `yelloweyed: stopped: N of M events were not delivered to syslog ...`.
+SIGTERM, SIGINT and SIGHUP all stop the sensor in order, whichever of the two processes gets them: the loader takes its programs off, drains the ring buffer, the daemon writes what it has, a `SensorHeartbeat` with `Reason` `stop`, and closes its outputs. If syslog did not get everything, the last line on stderr says how much: `yelloweyed: stopped: N of M events were not delivered to syslog ...`. From Linux 6.0 on that takes one to three seconds: the kernel is slow to take the programs about io_uring off its functions. They go first, and everything else is reported until they are gone.
 
 ## Syslog output
 
@@ -183,24 +183,24 @@ Files are the output that must not lose events. Syslog is the convenient one, an
 | Unit tests | `cd daemon && go test .` | 147 tests pass, also with `-race` |
 | Planted bugs, daemon | `python3 -I tools/mutation_check.py` | 283 of 283 caught |
 | Fuzzing | `cd daemon && go test -run '^$' -fuzz '^FuzzRecord$' -fuzztime 60s` (also `FuzzAudit`, `FuzzAuditRules`, `FuzzConfig`, `FuzzDNS`, `FuzzGlob`, `FuzzHeartbeatFinding`, `FuzzHello`, `FuzzJSONString`, `FuzzKernelVersion`, `FuzzRedact`, `FuzzRelay`, `FuzzSyslogFit`) | no failure in 6.5 million executions, 40 s for each target and two minutes for the largest two |
-| Loader decisions | `./bin/ye-kern --self-test` | 10,758 of 10,758: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
-| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 27 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
+| Loader decisions | `./bin/ye-kern --self-test` | 10,799 of 10,799: what runs on which kernel, with and without backports, on another architecture, with tracepoints that pass other arguments; the tables; the filter of names |
+| Kernel floors of the programs | `python3 -I ../exec-corpus/dev/bpf_floors.py` and `--self-test` | all 61 programs call nothing newer than the kernel they are promised for; the self-test (5 of 5) proves the check can fail |
 | System call numbers | `python3 -I ../exec-corpus/dev/syscall_tables.py KERNEL_SOURCE` | 308 rows in three tables, no difference from the kernel's own files |
 | Tracepoint arguments, three statements compared | `python3 -I ../exec-corpus/dev/btf_tracepoints.py --sources .` | the programs, the loader and the tool agree on all seven |
-| Distribution kernels | `python3 -I ../exec-corpus/kernel-lab/run.py` | 35 kernels, no failure (`../exec-corpus/results/v12/kernel-lab.md`) |
+| Distribution kernels | `python3 -I ../exec-corpus/kernel-lab/run.py` | 35 kernels, no failure (`../exec-corpus/results/v13/kernel-lab.md`) |
 | Diagnostics and fallbacks | `sudo ../exec-corpus/sensor-security/sensor-diagnostics.sh` | 68 of 68: every start failure, every forced fallback, a closed and a stalled log, every signal, the doctor in each situation, a kit unpacked by another account, a PID namespace of its own, system-call filters that answer for the kernel |
 | Planted bugs, loader and diagnostics | `sudo python3 -I ../exec-corpus/dev/diagnostics_mutations.py` | 63 of 63 caught |
 | Installer logic | `sudo ../exec-corpus/dev/install_selftest.sh` | 50 of 50, against a stand-in `systemctl` and stand-ins for older systemd; `replace-auditd.sh` against stand-ins for auditd |
-| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,335 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
+| Telemetry acceptance | `sudo ../exec-corpus/telemetry/run.sh` | 4,368 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo ../exec-corpus/telemetry/stress.sh` | 27 of 27 |
 | Syslog outages | `sudo ../exec-corpus/telemetry/outage.sh` | 53 of 53: the files stay complete whatever the receiver does |
 | Health queries | `sudo ../exec-corpus/telemetry/health.sh` | 63 checks: 60 pass, 0 fail, 2 blind by design, 1 informational |
 | Hardening | `sudo ../exec-corpus/sensor-security/sensor-hardening.sh` | 18 of 18 |
-| Lifecycle | `sudo ../exec-corpus/sensor-security/sensor-lifecycle.sh` | 5 of 5: 40 random starts and stops, then a soak |
+| Lifecycle | `sudo ../exec-corpus/sensor-security/sensor-lifecycle.sh` | 6 of 6: 40 random starts and stops, a soak, and stops under `--verify-entry` |
 | Unit and installer under a real systemd | `sudo ../exec-corpus/sensor-security/sensor-systemd.sh` | 46 of 46 under systemd 255 started for the test |
 | Syslog through real receivers | `sudo ../exec-corpus/telemetry/receivers.sh` | 97 of 97 with rsyslog 8.2312 and syslog-ng 4.3 |
 
-The raw output of all of these is in `../exec-corpus/results/v12/`, whose README also says what was not run again. On a kernel that refuses the UDP programs, as the sandbox's does, the tests that are about something else switch UDP events, and some of them the logon module, off and say so.
+The raw output of all of these is in `../exec-corpus/results/v12/`, and of those run again for v13 in `../exec-corpus/results/v13/`, whose README says which. On a kernel that refuses the UDP programs, as the sandbox's does, the tests that are about something else switch UDP events, and some of them the logon module, off and say so.
 
 Lab VMs only: the tests run as root and load BPF programs. The diagnostics, hardening, health, lifecycle and systemd tests refuse to run while another sensor is running on the host (`sudo systemctl stop yelloweyed` first); the others warn. Details and numbers are in `../REVIEW-V4.md` (cost, threat model, queries), `../REVIEW-V5.md` (the bug and security pass), `../REVIEW-V6.md` (fallbacks, diagnostics), `../REVIEW-V7.md` (systemd, containers, receivers) and `../REVIEW-V10.md` (kernels, two security reviews, new event types, configuration). The systemd test starts systemd in namespaces of its own and needs the systemd package installed, not systemd as the host's init.
 
@@ -208,10 +208,10 @@ Lab VMs only: the tests run as root and load BPF programs. The diagnostics, hard
 
 The file, kernel and accept paths hook the syscall, not the kernel object. That is the most portable level and it has limits, all measured in the acceptance test:
 
-- A file opened, created or deleted through io_uring is not seen. `IoUringCreated` says who has a ring.
+- A file opened, created or deleted through io_uring is seen from Linux 6.0 on (arm64: 6.4) and on the current kernel of RHEL 9, by programs on the kernel's own functions for it (`ye_uring`, marker `ViaIoUring`). On older kernels it is not, and nowhere are extended attributes set that way. `IoUringCreated` says who has a ring.
 - Delete, rename and mode events carry the path as the caller passed it. A symlinked directory, a symlink to the file or `link/../name` gives the wrong path, and a second thread can rewrite the string between the kernel's read and the sensor's.
 - A second thread can replace a just-returned descriptor before the sensor looks at it. Creates confirmed by `O_CREAT|O_EXCL` are then reported as `object_mismatch`; other opens are missed without a trace. A program made for nothing else hid about a quarter of the files it created that way.
-- A process under seccomp or a tracer can make a syscall return success without running it. By default such events are written and marked `SyscallFiltered`; with `--verify-entry` they are replaced by an attributed `syscall_skipped`.
+- A process under seccomp or a tracer can make a syscall return success without running it. By default such events are written and marked `SyscallFiltered`; with `--verify-entry` they are replaced by an attributed `syscall_skipped`. A call that was already under way in the millisecond the sensor started can be reported that way as well, because nobody saw how it began.
 - UDP flows are reported when a datagram is sent, not when it arrives. Of the peers a server answers, eight for each port and window are reported, the rest counted (`UdpReplies`). DNS is read from UDP port 53 only.
 - `FileModified` means that a file was opened for writing.
 - Of the calls that fail, those the kernel refused (`EACCES`, `EPERM`) are reported, and every result of the calls named under `syscalls`. A file that is not there is no event.
@@ -228,7 +228,7 @@ The defects v8 found and left open are fixed (`../REVIEW-V10.md`): the empty hos
 
 ## What is not tested
 
-These have not met the sensor: Kubernetes; Azure Monitor Agent, neither reading the files nor behind the syslog daemon (its forwarding configuration was used, pointed at a listener); syslog over a real network; suspend and resume; lockdown `confidentiality`. arm64 ran in an emulator, not on hardware.
+These have not met the sensor: Kubernetes on more than one node or with SELinux; Azure Monitor Agent, neither reading the files nor behind the syslog daemon (its forwarding configuration was used, pointed at a listener); syslog over a real network; suspend and resume; lockdown `confidentiality`. arm64 ran in an emulator, not on hardware.
 
 ## Licensing note
 

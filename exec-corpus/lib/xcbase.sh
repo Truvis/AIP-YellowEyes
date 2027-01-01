@@ -24,6 +24,9 @@ XC_PATH_RE='^/[A-Za-z0-9._/+-]*$'
 # xc_die prints a message under the name of the calling script and ends it.
 xc_die() { printf '%s: %s\n' "${0##*/}" "$*" >&2; exit 1; }
 
+# xc_sensor KIT: the daemon of the kit for this machine.
+xc_sensor() { if [[ $(uname -m) == aarch64 ]]; then echo "$1/sensor/bin/aarch64/yelloweyed"; else echo "$1/sensor/bin/yelloweyed"; fi; }
+
 # A reference sensor that is already running on this host (installed as a service, or left
 # from another test). xc_other_sensor prints its pids.
 xc_other_sensor() { pgrep -x 'yelloweyed|ye-kern' 2>/dev/null | tr '\n' ' '; }

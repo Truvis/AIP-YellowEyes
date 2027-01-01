@@ -23,7 +23,7 @@ Cloud Storage, Splunk HEC, LogScale, Datadog, Google SecOps, the Logs Ingestion 
 Without --events: what sentinel/tools/gen_events.py makes. With it: a directory with event files, for
 example in the format "ecs". Needs docker (DOCKER_HOST) and openssl; no root.
 """
-import argparse, base64, collections, concurrent.futures as cf, email.utils, glob, gzip, hashlib, hmac, http.server, json, os, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, collections, concurrent.futures as cf, datetime, email.utils, glob, gzip, hashlib, hmac, http.server, json, os, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(os.path.dirname(HERE))
 AZ_KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="   # Azurite's published development key
@@ -326,6 +326,10 @@ class OpenSearch(Elastic):
 
 
 class Loki(Base):
+    # It refuses what is an hour behind the newest of its stream. So the events are those of half a day that waited:
+    # with a recording of a few minutes nobody noticed that the rest never arrived.
+    hours = 12
+
     def __init__(self, d):
         self.r = Docker("grafana/loki:latest", ports=(3100,))
         self.base = f"http://127.0.0.1:{self.r.ports[3100]}"
@@ -794,6 +798,17 @@ def write(path, lines, seconds):
             f.write(b[:-7]); time.sleep(seconds / 80); f.write(b[-7:]); time.sleep(seconds / 80)
 
 
+def stretch(events, hours):
+    """The same events as if they had been waiting for that long: their times spread evenly over the hours up to
+    now, in their order."""
+    at = lambda e: datetime.datetime.fromisoformat((e.get("TimeGenerated") or e["@timestamp"]).replace("Z", "+00:00")).timestamp()
+    rows = sorted((json.loads(l) for l in events), key=at); now = time.time(); first, last = at(rows[0]), at(rows[-1])
+    for e in rows:
+        t = now - hours * 3600 * (last - at(e)) / ((last - first) or 1)
+        e["TimeGenerated" if "TimeGenerated" in e else "@timestamp"] = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return [json.dumps(e, separators=(",", ":"), ensure_ascii=False) for e in rows]
+
+
 def one(name, vector, events):
     """There before it starts, an outage (503, or the container frozen), SIGKILL, a new file, a refusal (403)."""
     d = tempfile.mkdtemp(prefix="yeship.")
@@ -817,6 +832,8 @@ def one(name, vector, events):
         return json.dumps(e, sort_keys=True)
     try:
         r = TESTS[name](d)
+        if getattr(r, "hours", 0):
+            events = stretch(events, r.hours)
         s = Shipper(vector, ship, r.set, d + "/a") if not os.makedirs(d + "/a") else None
         cut = [len(events) * x // 10 for x in (0, 3, 6, 7, 9, 10)]
         parts = [events[i:j] for i, j in zip(cut, cut[1:])]
@@ -949,11 +966,16 @@ def poison(name, vector, events):
     logs, total = f"{d}/a/logs/", lambda: sum(os.path.getsize(p) for p in glob.glob(f"{d}/a/logs/*"))
     try:
         cls, wrong = POISON[name]
+        if getattr(cls, "hours", 0):
+            events = stretch(events, cls.hours)
         r = cls(d); os.makedirs(d + "/a")
         s = Shipper(vector, name.split()[0], r.set, d + "/a"); s.patience = 8
         # Twelve of 3,000, far apart, so that others are delivered between them.
         base = list({key(l): l for l in events}.values())
-        base = (base + [l.replace('"SensorBootId":"', '"SensorBootId":"y') for l in base])[:3300]; events, late = base[:3000], base[3000:]
+        base = (base + [l.replace('"SensorBootId":"', '"SensorBootId":"y') for l in base])[:3300]
+        # In the order of their times, as a sensor writes them: Loki refuses what is an hour behind the newest of its stream.
+        base.sort(key=lambda l: json.loads(l).get("TimeGenerated") or json.loads(l).get("@timestamp", ""))
+        events, late = base[:3000], base[3000:]
         at = set(range(150, 3000, 240)); bad = set()
         for i in at:
             events[i] = json.dumps({**json.loads(events[i]), "Marker": MARK, **wrong}, separators=(",", ":")); bad.add(key(events[i]))

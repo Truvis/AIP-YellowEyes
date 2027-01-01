@@ -58,6 +58,7 @@ const (
 	YE_FL_USERNS        = 0x400  // the process is in a user namespace of its own: anybody may make one and mount what they like in it
 	YE_FL_PIDNS         = 0x800  // the process is in a PID namespace of its own: process ids it passes are not the host's
 	YE_FL_BOUND         = 0x1000 // YE_K_UDP: sent from a port the program chose, below the peer's, which is what the answers of a server look like; a sample
+	YE_FL_URING         = 0x2000 // done through io_uring, not by a system call of its own; the names are the strings as the kernel copied them
 	YE_PF_OTHERNS       = 0x4    // the walk ended in a mount namespace that is not the one of the process: this is where another process sees the file
 	YE_PF_TRUNC         = 0x1    // too deep or too long; the root end is missing
 	YE_PF_PSEUDO        = 0x2    // not reachable from a mount root (memfd, pipe, deleted root)
@@ -202,6 +203,8 @@ const (
 	YE_ST_SEEN          = 195    // the same process, file or UDP peer again within the window: not a loss
 	YE_ST_AUDITLOST     = 196    // times the kernel could not deliver an audit message; written by ye-kern, not by a program
 	YE_ST_REPLY         = 197    // datagrams a UDP server sent from its port, beyond the sample that is reported: not a loss
+	YE_ST_URING         = 198    // an operation of an io_uring that could not be reported: what was noted when it began was gone when it ended, or the buffer was in use
+	YE_ST_URINGMISS     = 199    // times the kernel skipped the programs about io_uring, the second copies as well: the most that can be lost without being counted in YE_ST_URING; written by ye-kern
 	YE_ST_MAX           = 200    // number of slots
 	YE_ST_STRIDE        = 256    // every CPU has slots of its own, this many apart: ye-kern adds them up
 	YE_N_RATE_LIMIT     = 1      // this process hit the file-event rate limit; about = record kind
@@ -213,6 +216,7 @@ const (
 	YE_CFG_WATCH        = 0x4    // look the name of every opened file up in ye_watch
 	YE_CFG_MADE         = 0x8    // the kernel does not mark a file it just created (before 4.19): ye_create does
 	YE_CFG_CLONE_NS     = 0x20   // compare the namespaces of a new process with its parent's
+	YE_CFG_UR_GUARD     = 0x40   // the programs about io_uring switch preemption off while they use their buffer, although the others need not: see ye_ur_take
 	YE_CFG_TWICE_UDP    = 0x10   // the UDP programs can be preempted here and have a second copy: see ye_done_by_first
 	YE_WATCH_NAME       = 32     // bytes of a key
 	YE_W_READ_BASE      = 0x1    // a file of this name opened for reading
