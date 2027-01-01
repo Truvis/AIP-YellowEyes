@@ -152,7 +152,7 @@ To let an account read the events, put it into the group: `sudo usermod -aG yell
 
 **Logons and auditing.** Programs such as sshd, sudo, su, passwd and useradd report what they do to the kernel's audit system. The sensor reads those messages where they enter the kernel, so auditing does not have to be switched on, and auditd is not needed. (Stock Debian and Ubuntu have it switched off.) Only on kernels that cannot run the BPF programs is it different: there the doctor says `WARN auditing`, and the kernel parameter `audit=1`, or `auditctl -e 1` until the next start, brings failed logons and changes of accounts. Before Linux 3.16 (RHEL and CentOS 7) nothing does: the kernel gives these messages to auditd alone, and a logon is reported from its new session number, without the address.
 
-**Containers.** Install the sensor on the host, once. It sees the processes in all containers of the host, with `ContainerId`.
+**Containers.** Install the sensor on the host, once. It sees the processes in all containers of the host, with `ContainerId`. Where only the cluster can change the nodes, there are [DaemonSets for Kubernetes](kubernetes/README.md).
 
 ## Many hosts
 

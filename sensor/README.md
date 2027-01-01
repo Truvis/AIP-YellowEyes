@@ -94,7 +94,7 @@ These were run on the distributions named, with their own systemd ([results](../
 
 ## Containers
 
-Meant for the host. In a container it needs the three capabilities, `bpf()` through the seccomp profile, and the host's PID namespace (`--pid=host`, `hostPID: true`) or the host's `/proc` mounted and `--procfs DIR`. Without either it runs, says so (`PidNamespace` `own`, `ProcLookups` `off` in the heartbeat) and looks nothing up, at the cost of names for processes that were already running. Logons and accounts are read where the messages enter the kernel, whatever the container's network. What the kernel says itself (`SecurityPolicyDenied` and the four after it in the table) arrives only in the host's network namespace (`--net=host`). `ContainerId` and `UnitName` come from the cgroup path. TROUBLESHOOTING.md, section 3.
+Meant for the host. In a container it needs the three capabilities, `bpf()` through the seccomp profile, and the host's PID namespace (`--pid=host`, `hostPID: true`) or the host's `/proc` mounted and `--procfs DIR`. Without either it runs, says so (`PidNamespace` `own`, `ProcLookups` `off` in the heartbeat) and looks nothing up, at the cost of names for processes that were already running. Logons and accounts are read where the messages enter the kernel, whatever the container's network. What the kernel says itself (`SecurityPolicyDenied` and the four after it in the table) arrives only in the host's network namespace (`--net=host`). `ContainerId` and `UnitName` come from the cgroup path. TROUBLESHOOTING.md, section 3. For a cluster: `../kubernetes/README.md`.
 
 ## Build
 
@@ -228,7 +228,7 @@ The defects v8 found and left open are fixed (`../REVIEW-V10.md`): the empty hos
 
 ## What is not tested
 
-These have not met the sensor: Kubernetes; Azure Monitor Agent, neither reading the files nor behind the syslog daemon (its forwarding configuration was used, pointed at a listener); syslog over a real network; suspend and resume; lockdown `confidentiality`. arm64 ran in an emulator, not on hardware.
+These have not met the sensor: Kubernetes on more than one node or with SELinux; Azure Monitor Agent, neither reading the files nor behind the syslog daemon (its forwarding configuration was used, pointed at a listener); syslog over a real network; suspend and resume; lockdown `confidentiality`. arm64 ran in an emulator, not on hardware.
 
 ## Licensing note
 

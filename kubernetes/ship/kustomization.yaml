@@ -1,0 +1,7 @@
+# The shipper on every node: reads the event files and sends them to one destination. What it sends where is in
+# a ConfigMap "yelloweye-ship", which your own kustomization makes from the file that shipping/setup.sh
+# writes: README.md, one directory up.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: yelloweye
+resources: [daemonset.yaml]

@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yelloweye-ship
+automountServiceAccountToken: false
+---
+# Nobody has a reason to connect to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yelloweye-ship
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: ship}
+  policyTypes: [Ingress]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: yelloweye-ship
+  labels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: ship}
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: ship}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 10%}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: yelloweye, app.kubernetes.io/component: ship}
+    spec:
+      serviceAccountName: yelloweye-ship
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: yelloweye
+      nodeSelector: {kubernetes.io/os: linux}
+      tolerations: [{operator: Exists}]
+      # Enough to finish the request it is in.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+        # As for the sensor: seLinuxOptions: {type: spc_t}
+      initContainers:
+        # A directory of the node that is made for a pod belongs to root. This gives it to the shipper.
+        - name: state
+          image: yelloweye-ship
+          command: [install, -d, -o, "10001", -g, "10001", -m, "0750", /state/yelloweye-ship/node]
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN, FOWNER, DAC_OVERRIDE]}
+          volumeMounts:
+            - {name: state, mountPath: /state/yelloweye-ship}
+      containers:
+        - name: ship
+          image: yelloweye-ship
+          args: [node]
+          env:
+            - {name: YELLOWEYE_SHIP_CONF, value: /etc/yelloweye/ship-config/ship.yaml}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/yelloweye/ship-config, readOnly: true}
+            - {name: secrets, mountPath: /etc/yelloweye/ship/node.secrets, readOnly: true}
+            - {name: events, mountPath: /var/log/yelloweye, readOnly: true}
+            - {name: state, mountPath: /var/lib/yelloweye-ship}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: config, configMap: {name: yelloweye-ship}}
+        # One entry for each secret the destination wants. Some want none.
+        - {name: secrets, secret: {secretName: yelloweye-ship, optional: true, defaultMode: 0440}}
+        - {name: events, hostPath: {path: /var/log/yelloweye, type: DirectoryOrCreate}}
+        # How far everything has been delivered: on the node, so that a new pod goes on there.
+        - {name: state, hostPath: {path: /var/lib/yelloweye-ship, type: DirectoryOrCreate}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}

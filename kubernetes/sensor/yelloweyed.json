@@ -1,0 +1,14 @@
+// The configuration of the sensor on the nodes. sensor/yelloweyed.json in this kit explains every entry.
+// Check a change before it goes out:  yelloweyed --config yelloweyed.json --check-config
+{
+  "profile": "verbose",
+  "filters": [
+    // What the runtime unpacks and removes for itself. What programs in the containers do is kept.
+    { "name": "the runtime's own files", "action": "drop",
+      "events": ["FileCreated", "FileModified", "FileDeleted", "FileRenamed", "FileModeChanged", "FileOwnerChanged", "FileTimesChanged", "FileAttributesChanged", "DirectoryCreated", "DirectoryDeleted"],
+      "when": { "FolderPath": ["/var/lib/containerd/*", "/run/containerd/*", "/var/lib/containers/*", "/run/containers/*", "/run/crio/*", "/var/lib/rancher/k3s/agent/containerd/*", "/run/k3s/containerd/*"],
+                "InitiatingProcessFileName": ["containerd", "containerd-shim*", "runc", "crun", "crio", "conmon", "k3s-server", "k3s-agent", "k3s"] } }
+  ],
+  // The disk of a node is for its pods: 2 GB of events at most, the oldest go first.
+  "options": { "max-mb": 2048 }
+}

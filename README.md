@@ -601,7 +601,9 @@ sudo docker run -d --name yelloweye --pid host --network host --cap-drop ALL --c
   alpine:3 /ye/yelloweyed --config /etc/yelloweye/yelloweyed.json --out-dir /var/log/yelloweye
 ```
 
-Linux before 5.11 counts the kernel programs against the limit for locked memory: add `--ulimit memlock=-1` there. Kubernetes has **not** been tested.
+Linux before 5.11 counts the kernel programs against the limit for locked memory: add `--ulimit memlock=-1` there.
+
+**Kubernetes:** [`kubernetes/`](kubernetes/README.md) has the sensor and the shipper as DaemonSets, the Dockerfile for both images, and what each of them may do on a node.
 
 ### Redaction
 
@@ -1267,6 +1269,7 @@ Every measurement in this README comes from a test in this repository, and the r
 | The configurations for the receiving end, each run by the program it is for | `exec-corpus/shipping/receivers.py` | 5 of 5, every event as it was sent: rsyslog, syslog-ng, Logstash into Elasticsearch, Graylog, and Panther's schema in Panther's own tool. The sixth, the parser for Google SecOps, only by a reading of Google's documentation ([table](exec-corpus/results/v12/siem-receivers.md)) |
 | The installer and the shipper under a real systemd | `sudo exec-corpus/sensor-security/oneline.sh` | 59 of 59 |
 | Containers | `sudo exec-corpus/telemetry/docker.py` | 12 of 12: seen from the host, and the sensor in a container on Debian and Alpine |
+| Kubernetes, as its guide sets it up | `sudo exec-corpus/telemetry/kubernetes.py` | 26 of 26 on a node of k3s ([output](exec-corpus/results/v13/kubernetes.md)) |
 | What the documentation shows | `exec-corpus/dev/docs_check.py` | 839 checks (472 links, 192 options, 91 shell blocks, 49 shipper settings, 15 configurations, 20 documents for leftovers): 0 wrong |
 | Telemetry acceptance | `sudo exec-corpus/telemetry/run.sh` | 4,335 expectations, 0 failures, as installed; as a non-root account and with `--verify-entry` as well |
 | Loss accounting | `sudo exec-corpus/telemetry/stress.sh` | 27 of 27: written + reported lost = done, to the event |
@@ -1341,7 +1344,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 
 The fix for the first item and the path problems is to hook the operation rather than the system call (fentry or BPF LSM). Which kernels allow that differs a great deal more, so it is not in this version.
 
-**Not tested:** Kubernetes; Azure Monitor Agent itself; a cloud or SIEM vendor's own service at the other end of the shipper; Splunk's Universal Forwarder; suspend and resume; lockdown `confidentiality`; a distribution on real hardware or a real hypervisor (the lab emulates the processor, so nothing about speed can be read off it).
+**Not tested:** Kubernetes on more than one node, with SELinux, or from a cloud provider; Azure Monitor Agent itself; a cloud or SIEM vendor's own service at the other end of the shipper; Splunk's Universal Forwarder; suspend and resume; lockdown `confidentiality`; a distribution on real hardware or a real hypervisor (the lab emulates the processor, so nothing about speed can be read off it).
 
 ---
 
@@ -1399,6 +1402,7 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 |---|---|
 | [`INSTALL.md`](INSTALL.md) | Installing, by distribution, by hand, without the internet, on many hosts. **Start here for a host** |
 | [`shipping/README.md`](shipping/README.md) | Sending the events to a SIEM, a bucket or a queue, with and without the kit's shipper |
+| [`kubernetes/README.md`](kubernetes/README.md) | The sensor and the shipper on the nodes of a cluster |
 | [`shipping/RECEIVERS.md`](shipping/RECEIVERS.md) | The other end: setting up the SIEM or a central syslog server to receive them |
 | [`DEPLOY-AND-TEST.md`](DEPLOY-AND-TEST.md) | The runbook for Microsoft Sentinel: offline checks, lab hosts, deployment, canary, rollout. **Start here for Sentinel** |
 | [`sensor/README.md`](sensor/README.md) | The reference sensor in depth: modules, kernels, systemd versions, containers, syslog, tests |
@@ -1418,6 +1422,8 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 | `sensor/bin/` | The tested x86_64 binaries, and in `aarch64/` the arm64 ones, each with `SHA256SUMS` and `BUILDINFO` |
 | `sentinel/functions/`, `sentinel/queries/` | KQL functions, health queries, hunting queries |
 | `get.sh` | The one-line installer |
+| `kubernetes/` | Two DaemonSets for kustomize, and the Dockerfile for their images |
+| `.github/workflows/tests.yml` | What runs on GitHub for every pull request |
 | `shipping/setup.sh`, `shipping/run.sh` | Sets up the shipper for a destination; keeps it from losing what a destination refuses |
 | `shipping/vector/`, `shipping/agents/`, `shipping/receivers/`, `shipping/consumers/` | The 15 destinations; configurations for other agents; configurations and parsers for the receiving end; index templates, a bucket policy, SQL for Athena and DuckDB |
 | `exec-corpus/kernel-lab/` | Fetches the kernels of distributions and runs the sensor on each in QEMU |

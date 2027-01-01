@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: yelloweye
+  labels:
+    # The sensor looks at the node and not at its pod: it needs the node's PID and network namespaces and a
+    # directory of the node, and each of those is more than "baseline" allows.
+    pod-security.kubernetes.io/enforce: privileged
