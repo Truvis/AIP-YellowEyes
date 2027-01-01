@@ -29,7 +29,7 @@ xc_secure_base create
 xc_require_no_sensor
 T=$(xc_fresh_dir "$XC_BASE/lifecycle")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
 gcc -O2 -Wall -pthread -DNO_URING -o "$T/ye-acts" "$HERE/../telemetry/acts.c" || xc_die "cannot build ye-acts"
 gcc -O2 -Wall -o "$T/maptamper" "$HERE/maptamper.c" -lbpf -lelf -lz || xc_die "cannot build maptamper (libbpf-dev?)"

@@ -22,6 +22,7 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <sys/mount.h>     /* in front of linux/fs.h: in the other order glibc 2.35 and older do not compile */
 #include <linux/audit.h>
 #include <linux/bpf.h>
 #include <linux/filter.h>
@@ -41,7 +42,6 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>

@@ -36,7 +36,7 @@ W=$T/work; mkdir -m 0700 "$W"
 # score with another copy of the validator or to test another build of the sensor.
 KIT=$(cd "$HERE/../.." && pwd)
 VALIDATOR=${VALIDATOR:-$KIT/sentinel/tools/validate_events.py}
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 # SPID is the sensor this script started, RPID its syslog receiver, PUB the directory an
 # unprivileged sensor writes to. All three are empty until used, and cleanup looks at them.
 SPID=""; RPID=""; PUB=""

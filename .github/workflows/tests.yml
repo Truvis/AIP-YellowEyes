@@ -89,7 +89,7 @@ jobs:
       - name: The kit where only root can change it
         run: |
           uname -a; systemctl --version | head -n 1; cat /sys/kernel/security/lsm; echo
-          sudo apt-get update -qq && sudo apt-get install -y -qq liburing-dev rsyslog
+          sudo apt-get update -qq && sudo apt-get install -y -qq liburing-dev libbpf-dev rsyslog
           sudo cp -r . /opt/yelloweye && sudo chown -R root:root /opt/yelloweye
       - {name: Install it as a service, run: .github/step.sh install sudo /opt/yelloweye/sensor/install.sh --enable}
       - {name: The doctor with the service running, run: .github/step.sh doctor sudo /usr/local/libexec/yelloweye/yelloweyed --doctor}

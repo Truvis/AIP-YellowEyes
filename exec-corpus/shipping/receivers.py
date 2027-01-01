@@ -23,6 +23,7 @@ import argparse, base64, collections, datetime, glob, json, os, re, shutil, sock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import lab  # noqa: E402
+from agents import unconfined  # noqa: E402
 
 RECEIVERS = f"{lab.KIT}/shipping/receivers"
 VECTOR = PANTHERLOG = None
@@ -142,17 +143,17 @@ class Rsyslog(Central):
         os.makedirs(f"{d}/work")
         c = config("rsyslog.conf", [("/etc/rsyslog.d/tls", f"{d}/tls"), ("/var/log/yelloweye-central", self.out), ('port="6514"', f'port="{self.port}"')])
         open(f"{d}/c.conf", "w").write(f'global(workDirectory="{d}/work")\n' + c)
-        check = subprocess.run(["rsyslogd", "-N1", "-f", f"{d}/c.conf"], capture_output=True, text=True)
+        check = subprocess.run(unconfined("rsyslogd", "-N1", "-f", f"{d}/c.conf"), capture_output=True, text=True)
         if check.returncode or re.search(r"error|warning", check.stderr, re.I):
             raise RuntimeError(check.stderr)
         # A server that takes syslog already has imtcp loaded. There rsyslog may complain about the second
         # "module" and about nothing else, or the port would be open without TLS.
         open(f"{d}/before.conf", "w").write('module(load="imtcp")\ninput(type="imtcp" port="1514")\n' + c)
-        check = subprocess.run(["rsyslogd", "-N1", "-f", f"{d}/before.conf"], capture_output=True, text=True)
+        check = subprocess.run(unconfined("rsyslogd", "-N1", "-f", f"{d}/before.conf"), capture_output=True, text=True)
         said = [l for l in check.stderr.splitlines() if not re.search(r"config validation run|End of config|'imtcp' already in this config", l)]
         if said:
             raise RuntimeError("behind another imtcp: " + " ".join(said))
-        self.p = subprocess.Popen(["rsyslogd", "-n", "-f", f"{d}/c.conf", "-i", f"{d}/pid"], stdout=open(f"{d}/out", "w"), stderr=subprocess.STDOUT)
+        self.p = subprocess.Popen(unconfined("rsyslogd", "-n", "-f", f"{d}/c.conf", "-i", f"{d}/pid"), stdout=open(f"{d}/out", "w"), stderr=subprocess.STDOUT)
 
     def version(self):
         return subprocess.run(["rsyslogd", "-v"], capture_output=True, text=True).stdout.split()[1]
@@ -314,7 +315,8 @@ class Graylog:
         return out
 
     def test(self, events):
-        events = [json.dumps({k: v for k, v in json.loads(e).items()}) for e in events]
+        # Graylog keeps no field that is empty. The sensor leaves those out; gen_events.py writes some.
+        events = [json.dumps({k: v for k, v in json.loads(e).items() if v != ""}) for e in events]
         ok, note = ship(self.d, "syslog", {"SYSLOG_ADDRESS": f"localhost:{self.g.ports[6514]}", "TLS_CA_FILE": f"{self.d}/tls/ca.crt"}, events, self.lines, 90)
         failed = self.ask("GET", "/system/indexer/failures?limit=5&offset=0")
         return ok and not failed["total"], note + f"; {failed['total']} failures of the indexer; the input's defaults: {self.defaults}"

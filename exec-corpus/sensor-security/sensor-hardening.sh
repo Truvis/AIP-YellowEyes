@@ -36,7 +36,7 @@ xc_secure_base create
 xc_require_no_sensor
 T=$(xc_fresh_dir "$XC_BASE/hard")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 # UNIT is the unit file whose system-call filter part 6 checks: by default the one the kit
 # installs.
 UNIT=${UNIT:-$KIT/sensor/yelloweyed.service}

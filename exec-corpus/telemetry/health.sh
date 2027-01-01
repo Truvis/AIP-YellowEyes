@@ -41,7 +41,7 @@ xc_require_no_sensor
 # situations by these names.
 T=$(xc_fresh_dir "$XC_BASE/health")
 KIT=$(cd "$HERE/../.." && pwd)
-SENSOR_BIN=${SENSOR_BIN:-$KIT/sensor/bin/yelloweyed}
+SENSOR_BIN=${SENSOR_BIN:-$(xc_sensor "$KIT")}
 # MODEL is the directory with query_model.py, the Python models of the KQL queries.
 MODEL=${MODEL:-$KIT/sentinel/tools}
 [[ -x $SENSOR_BIN ]] || xc_die "$SENSOR_BIN not found: run sensor/build.sh"
