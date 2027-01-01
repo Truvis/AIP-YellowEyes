@@ -28,7 +28,7 @@ Also: `go test` (657 pass), `go test -race`, `ye-kern --self-test` (10,799 of 10
 
 ## On GitHub
 
-[`tests.yml`](../../../.github/workflows/tests.yml) runs for every pull request, on virtual machines with Ubuntu's Azure kernels. Its first runs found what the sandbox could not:
+[`tests.yml`](../../../.github/workflows/tests.yml) runs for every pull request, on virtual machines with the kernels Ubuntu makes for clouds. Its first runs found what the sandbox could not:
 
 - **The maps of the programs about io_uring were not frozen**, so root could have emptied them while the sensor ran. They are now, and the self-test of the loader knows every map.
 - **The sensor stood still for up to 2 seconds while it stopped**, because the kernel is slow to take the programs about io_uring off and nothing else was done meanwhile. They go first now, while the rest goes on.

@@ -16,8 +16,8 @@
 | ye-kern killed: the daemon reports it and exits non-zero | PASS | exit status 1, last heartbeat Reason=kern_exit |
 | daemon killed: ye-kern exits and nothing stays loaded | PASS | ye-kern gone: PASS; ye_ maps still in the kernel: 0 |
 | a symlink planted as the events file is not followed | PASS | target file size 0 bytes; the other output kept working (6 events on stdout) |
-| full disk: every lost event is counted, and writing resumes | PASS | 0 KiB were left free; 815 events in the file + 774 counted lost = 1589; highest ReportId 1589; torn lines 1; all 50 events after space returned are there: yes; stderr said why 1 time(s) |
-| nearly full disk, which is not filled any further: every lost event is counted, and writing resumes | PASS | 436 KiB were left free; 344 events in the file + 1241 counted lost = 1585; highest ReportId 1585; torn lines 0; all 50 events after space returned are there: yes; stderr said why 2 time(s) |
+| full disk: every lost event is counted, and writing resumes | PASS | 0 KiB were left free; 824 events in the file + 764 counted lost = 1588; highest ReportId 1588; torn lines 1; all 50 events after space returned are there: yes; stderr said why 1 time(s) |
+| nearly full disk, which is not filled any further: every lost event is counted, and writing resumes | PASS | 436 KiB were left free; 347 events in the file + 1240 counted lost = 1587; highest ReportId 1587; torn lines 0; all 50 events after space returned are there: yes; stderr said why 2 time(s) |
 | every syscall the sensor makes is allowed by the unit's SystemCallFilter | PASS | 65 distinct syscalls used; filter '@system-service bpf perf_event_open
 ~@aio @keyring'; outside the filter: none |
 | systemd-analyze security rates the unit | PASS | Overall exposure level for yelloweyed.service: 1.6 OK :-) |

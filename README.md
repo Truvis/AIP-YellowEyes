@@ -33,7 +33,7 @@ This repository holds the whole kit:
 | [`branding/`](branding/) | The name, the logo files, and the tools that draw and check them |
 
 > [!IMPORTANT]
-> **Status: kit v13 (2027-01-01). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of 21 distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. Every change is tested on GitHub as well, on Ubuntu 22.04 and 24.04 with their Azure kernels, x86_64 and arm64, and as a node of Kubernetes. What that does not cover: real hardware and load, a cluster of several nodes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
+> **Status: kit v13 (2027-01-01). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of 21 distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. Every change is tested on GitHub as well, on Ubuntu 22.04 and 24.04 with their cloud kernels, x86_64 and arm64, and as a node of Kubernetes. What that does not cover: real hardware and load, a cluster of several nodes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
 
 ## Contents
 

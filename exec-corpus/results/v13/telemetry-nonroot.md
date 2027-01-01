@@ -1,15 +1,15 @@
 # Telemetry acceptance results
 
-4368 expectations from 72 acts; 5262 events in the run window.
+4368 expectations from 72 acts; 5249 events in the run window.
 
 | Result | Count |
 |---|---|
-| PASS | 3959 |
+| PASS | 3796 |
 | FAIL | 0 |
 | KNOWN GAP | 28 |
-| KNOWN PHANTOM | 11 |
-| PHANTOM CLOSED | 295 |
-| RACE LOST | 51 |
+| KNOWN PHANTOM | 85 |
+| PHANTOM CLOSED | 221 |
+| RACE LOST | 214 |
 | PRESENT | 1 |
 | ABSENT | 3 |
 | SKIPPED | 6 |
@@ -36,8 +36,8 @@
 | file_link | 11 | 0 | 0 | 0 | 0 | 0 | 0 |
 | file_symlink | 6 | 0 | 3 | 3 | 0 | 0 | 0 |
 | file_seccomp | 7 | 0 | 0 | 2 | 0 | 0 | 0 |
-| file_fdswap | 2956 | 0 | 0 | 1 | 46 | 0 | 0 |
-| file_toctou_str | 591 | 0 | 0 | 5 | 5 | 0 | 0 |
+| file_fdswap | 2867 | 0 | 0 | 1 | 135 | 0 | 0 |
+| file_toctou_str | 443 | 0 | 0 | 79 | 79 | 0 | 0 |
 | proc_fork | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
 | proc_exit | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
 | proc_args | 8 | 0 | 1 | 0 | 0 | 0 | 0 |
@@ -96,8 +96,8 @@
 
 | Act | Event | Attempts | Sensor right | Sensor beaten | What the process did |
 |---|---|---|---|---|---|
-| file_fdswap | FileCreated | 3000 | 2954 | 46 (1.5%) | another thread swapped the descriptor before the sensor looked at it |
-| file_toctou_str | FileDeleted | 300 | 295 | 5 (1.7%) | the name was rewritten between the kernel reading it and the sensor reading it |
+| file_fdswap | FileCreated | 3000 | 2865 | 135 (4.5%) | another thread swapped the descriptor before the sensor looked at it |
+| file_toctou_str | FileDeleted | 300 | 221 | 79 (26.3%) | the name was rewritten between the kernel reading it and the sensor reading it |
 
 ## Hardened-configuration events
 
@@ -105,29 +105,29 @@
 - file_seccomp: SensorDropped (with --verify-entry the faked ptrace is reported and attributed instead): ABSENT. with --verify-entry the faked ptrace is reported and attributed instead
 - file_fdswap: SensorDropped (a create the kernel confirmed (O_CREAT|O_EXCL) whose descriptor was gone or replaced: the file cannot be named, the process is): PRESENT. a create the kernel confirmed (O_CREAT|O_EXCL) whose descriptor was gone or replaced: the file cannot be named, the process is
 - file_fdswap: SensorDropped (swaps in the second round that put a descriptor without the created mark in place): ABSENT. swaps in the second round that put a descriptor without the created mark in place
-- net_dns: DnsQuery (RemoteUrl="d26606.lab.example"): MODULE OFF. the second message of the same call
+- net_dns: DnsQuery (RemoteUrl="d10327.lab.example"): MODULE OFF. the second message of the same call
 
 ## Whole-run checks
 
 | Check | Result | Detail |
 |---|---|---|
-| every line is one JSON object | PASS | 5262 events |
-| event contract (validate_events.py) | PASS | 5262 records, 0 errors, 24 warnings  |
-| ReportId is 1..N with no gap or duplicate | PASS | {'d679710f-tqz5ri': 5262} |
+| every line is one JSON object | PASS | 5257 events |
+| event contract (validate_events.py) | PASS | 5257 records, 0 errors, 24 warnings  |
+| ReportId is 1..N with no gap or duplicate | PASS | {'9239f31c-tqzahc': 5257} |
 | startup and shutdown heartbeats | PASS | 3 heartbeat(s) |
 | startup self-check came back through the kernel | PASS | ['file:ok', 'not_run'] |
 | the sensor says what is not running, and none of it shows up | PASS | ModulesMissing '', ProgramsMissing 'ye_audit,ye_udp4,ye_udp6', running 'process,file,network,kernel,logon'; 0 event(s) from what is reported missing |
 | missing modules and event types are exactly what the missing programs imply | PASS | ActionsMissing ['ConnectionSuccess.Udp', 'DnsQuery'], ModulesMissing [] |
 | the self-check never failed | PASS | passed 2, failed 0 |
-| no loss anywhere (kernel, decode, output) | PASS | {'KernelDropped': 0, 'RateLimited': 0, 'RecursionMisses': 0, 'Unaccounted': 0, 'DecodeErrors': 0, 'OutputErrors': 0, 'UnknownActors': 0, 'CacheEvictions': 0}; SensorDropped loss events: 0; kernel submitted 5524, written 5261 |
-| every notice about a process was provoked by an act | PASS | 20 notice(s): object_mismatch x20 |
-| every event names the acting process | PASS | 5103 of 5103 carry InitiatingProcessFileName |
+| no loss anywhere (kernel, decode, output) | PASS | {'KernelDropped': 0, 'RateLimited': 0, 'RecursionMisses': 0, 'Unaccounted': 0, 'DecodeErrors': 0, 'OutputErrors': 0, 'UnknownActors': 0, 'CacheEvictions': 0}; SensorDropped loss events: 0; kernel submitted 5514, written 5256 |
+| every notice about a process was provoked by an act | PASS | 63 notice(s): object_mismatch x63 |
+| every event names the acting process | PASS | 5053 of 5053 carry InitiatingProcessFileName |
 | FolderPath is always absolute | PASS | 0 relative |
 | secret marker Telemetry... absent from every output byte | PASS |  |
 | secret marker Telemetry... absent from every output byte | PASS |  |
 | no secret marker in the sensor's own log | PASS | 8 line(s), 0 at debug level |
 | no raw control bytes in the files | PASS |  |
-| syslog carries the same events as the files | PASS | 5262 messages: 5262 identical, 0 shortened to fit, 0 bad, 0 missing.  |
+| syslog carries the same events as the files | PASS | 5257 messages: 5257 identical, 0 shortened to fit, 0 bad, 0 missing.  |
 | secret marker Telemetry... absent from syslog | PASS |  |
 | secret marker Telemetry... absent from syslog | PASS |  |
 
@@ -144,10 +144,10 @@
 | FileAccessDenied | 93 |
 | FileAttributesChanged | 5 |
 | FileCapabilitiesChanged | 3 |
-| FileCreated | 3874 |
+| FileCreated | 3830 |
 | FileDeleted | 619 |
 | FileModeChanged | 6 |
-| FileModified | 159 |
+| FileModified | 158 |
 | FileOpenedByHandle | 1 |
 | FileOwnerChanged | 3 |
 | FileRenamed | 3 |
@@ -162,8 +162,8 @@
 | MemfdCreated | 2 |
 | NamespaceChanged | 6 |
 | OperationDenied | 7 |
-| ProcessCreated | 97 |
-| ProcessExited | 136 |
+| ProcessCreated | 92 |
+| ProcessExited | 131 |
 | ProcessMemoryRead | 1 |
 | ProcessMemoryWritten | 1 |
 | ProcessSignaled | 13 |
@@ -172,8 +172,8 @@
 | RawSocketCreated | 4 |
 | RootDirectoryChanged | 2 |
 | SensitiveFileRead | 4 |
-| SensorDropped | 20 |
-| SensorHeartbeat | 3 |
+| SensorDropped | 63 |
+| SensorHeartbeat | 2 |
 | SystemCall | 3 |
 | UnixSocketConnected | 1 |
 
@@ -204,11 +204,11 @@
 - file_seccomp: FileDeleted: seccomp made unlink return 0 without running it (the file still exists). Closed by --verify-entry, or by hooking the operation instead of the syscall
 - file_seccomp: ProcessTraced: ptrace(PTRACE_TRACEME) faked the same way
 - file_fdswap: FileCreated: a create attributed to a process that only swapped in a descriptor it inherited
-- file_toctou_str: FileDeleted: a delete logged for the file that is still there (x5)
+- file_toctou_str: FileDeleted: a delete logged for the file that is still there (x79)
 
 ## Phantoms this configuration closed
 
-- file_toctou_str: FileDeleted: a delete logged for the file that is still there (x295)
+- file_toctou_str: FileDeleted: a delete logged for the file that is still there (x221)
 
 ## Skipped
 

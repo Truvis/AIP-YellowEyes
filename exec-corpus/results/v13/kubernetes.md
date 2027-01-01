@@ -14,7 +14,7 @@ ok   the sensor's log: yelloweyed: started: yelloweyed ref-0.9.0, ye-kern 0.7.0,
 ok   no process has a capability left, all have a seccomp filter and cannot get more: {'yelloweyed': ('0', '10001', '0000000000000000', 'may have 000000e000000000'), 'ye-kern': ('0', '10001', '0000000000000000', 'may have 000000e000000000'), 'vector': ('10001', '10001', '0000000000000000', 'may have 0000000000000000')}
 ok   the shipper is not root
 ok   the event files: 640 0:10001
-ok   what a program of the node does arrives at the collector, which wants the word from the Secret: 892 events there
+ok   what a program of the node does arrives at the collector, which wants the word from the Secret: 1056 events there
 ok   with the container's ID from Kubernetes: a program of the pod
 ok   with the container's ID from Kubernetes: kubectl exec
 ok   with the container's ID from Kubernetes: a new file, by its path in the container
@@ -24,10 +24,10 @@ ok   README.md: the pod for an event: default/yelab
 ok   an event of the node has its name, its machine id, the account and the parent: {'DeviceName': 'vm', 'DeviceId': '86bc6de5ee66085fd19c8d780ef28d86', 'AccountName': 'root', 'InitiatingProcessFileName': 'python3.13'}
 ok   the heartbeat: {'PidNamespace': 'host', 'ProcLookups': 'on', 'Snapshot': 'full', 'ProgramsMissing': 'ye_audit,ye_udp4,ye_udp6', 'ModulesMissing': '', 'KernelDropped': 0}
 ok   the shipper's pod was replaced
-ok   a sensor whose loader hangs is started again: after 109 s
+ok   a sensor whose loader hangs is started again: ready for Kubernetes after 115 s, its first heartbeat seen after 115 s
 ok   and what happens then arrives, through the new shipper
-ok   nothing is missing between the first and the last event of each start: 972 events, 0 of them twice, starts 3, holes 0
+ok   nothing is missing between the first and the last event of each start: 1174 events, 0 of them twice, starts 3, holes 0
 ok   another yelloweyed.json restarts the sensor with it
-ok   README.md: removed. The sensor ended in order, and its files are still there: {'Reason': 'stop', 'files': 3}
+ok   README.md: removed. The sensor ended in order, and its files are still there: {'Reason': 'stop', 'files': 4}
 Kubernetes v1.34.4+k3s1, 6.18.44-fc-v5796, no systemd, cgroup v1: 0 wrong
 ```

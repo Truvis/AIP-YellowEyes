@@ -1,5 +1,5 @@
 ok   the sensor on the host starts
-ok   every event of the container has docker's own ID: 4 events, cc64f712d37e
+ok   every event of the container has docker's own ID: 4 events, 3a13fb6ca1c8
 ok   in the container: a program
 ok   in the container: docker exec
 ok   in the container: a new file, by its path in the container
