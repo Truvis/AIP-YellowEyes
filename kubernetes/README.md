@@ -74,7 +74,7 @@ The events do not have the names of pods: the sensor does not talk to the cluste
 |---|---|---|
 | Image | Two static programs, no shell, no library | Vector's own image (Debian) with [`run.sh`](../shipping/run.sh) |
 | Account | uid 0, because Kubernetes gives capabilities to nobody else | uid 10001 |
-| Capabilities | `BPF`, `PERFMON`, `AUDIT_READ`. Given up once the kernel programs are loaded | None. An init container that makes one directory has `CHOWN`, `FOWNER` and `DAC_OVERRIDE` |
+| Capabilities | `BPF`, `PERFMON`, `AUDIT_READ`. Given up once the kernel programs are loaded | None. An init container that makes one directory has `CHOWN` and `FOWNER` |
 | Of the node | PID and network namespace; `/var/log/yelloweye`; `/etc/passwd`, `/etc/group`, `/etc/machine-id` to read | `/var/log/yelloweye` to read, `/var/lib/yelloweye-ship` |
 | Network | Opens no port, makes no connection | Makes connections; a NetworkPolicy lets none in |
 | Of the cluster | An account without rights, and no token | The same |

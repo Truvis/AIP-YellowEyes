@@ -185,7 +185,7 @@ All three `...Missing` fields are empty strings when everything asked for is run
 
 | Kernel | Runs | Missing |
 |---|---|---|
-| 6.0 and later (arm64: 6.4), and RHEL 9 and 10 | Everything | Nothing |
+| 6.0 and later (arm64: 6.4), and the current kernels of RHEL 9 and 10 | Everything | Nothing |
 | 5.18 and 5.19, and arm64 before 6.4 | Everything but [file operations through io_uring](../README.md#known-gaps) | Nothing; `ye_uring` stands under `Kern.skipped`, because no setting of the host would bring it |
 | 5.8 to 5.17 with BTF, and RHEL 8.4 and later (4.18) | The same; snapshot `lite` | The same |
 | No BTF or no ring buffer, down to 3.10 | With `--fallback`: processes, changed credentials, logons, accounts | `ProgramsMissing` `bpf`; `ModulesMissing` `file,network`; all their event types and most of the kernel module's in `ActionsMissing` |

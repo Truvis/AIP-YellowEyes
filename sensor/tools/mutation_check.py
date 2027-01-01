@@ -331,6 +331,15 @@ MUTATIONS = [  # (what goes wrong, file, text to find, replacement)
     ('redact: a program in a variable is not seen', 'redact.go', "if len(s) > 2 && s[0] == '$' && s[1] != '(' {", "if len(s) > 2 && s[0] == '$' && s[1] == '!' {"),
     ('redact: a password with a digit passes for a flag', 'redact.go', "(c < 'a' || c > 'z') && (i == 0 || c != '-')", "(c < 'a' || c > 'z') && (i == 0 || (c < '0' || c > '9') && c != '-')"),
     ('output: a small disk is full before anybody looks', 'output.go', 's.full == nil && s.since+n > s.slack/2', 'false && s.since+n > s.slack/2'),
+    # file operations through io_uring, and the watchdog of others
+    ("io_uring: the mark is left off", "sensor.go", "if r.Flags&YE_FL_URING != 0 {", "if false {"),
+    ("io_uring: what was lost is not reported", "health.go", "if d := st[YE_ST_URING] - s.prev[YE_ST_URING]; d > 0 {", "if d := st[YE_ST_URING] - s.prev[YE_ST_URING]; d < 0 {"),
+    ("io_uring: skipped programs are missing in the heartbeat", "health.go", 'a.I("IoUringMissesAtMost", int64(s.prev[YE_ST_URINGMISS]))', 'a.I("IoUringMissesAtMost", 0)'),
+    ("io_uring: an audit rule about sockets is called covered", "auditrules.go", "if uringFiles[c] {", "if true {"),
+    ("alive: a sensor that hangs counts as working", "notify.go", "case ago > aliveFor:", "case ago > 100*aliveFor:"),
+    ("alive: a time from before a restart of the host counts", "notify.go", "case ago < 0:", "case ago < -1<<62:"),
+    ("alive: a symbolic link is followed", "notify.go", "syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)", "syscall.O_NONBLOCK, 0o644)"),
+    ("alive: every time is written behind the one before", "notify.go", 'boottimeNow())), 0)', 'boottimeNow())), 21)'),
 ]
 
 

@@ -54,7 +54,7 @@ spec:
             runAsNonRoot: false
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL], add: [CHOWN, FOWNER, DAC_OVERRIDE]}
+            capabilities: {drop: [ALL], add: [CHOWN, FOWNER]}
           volumeMounts:
             - {name: state, mountPath: /state/yelloweye-ship}
       containers:

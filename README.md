@@ -33,7 +33,7 @@ This repository holds the whole kit:
 | [`branding/`](branding/) | The name, the logo files, and the tools that draw and check them |
 
 > [!IMPORTANT]
-> **Status: kit v12 (2026-12-25). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of 21 distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. What that does not cover: real hardware and load, Kubernetes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
+> **Status: kit v13 (2027-01-01). It has been tested in a lab, not run in production.** The sensor ran on 35 distribution kernels (3.10 to 7.3, x86_64 and arm64), and the one-line installer on the cloud images of 21 distribution releases with their own systemd, sshd, PAM and SELinux or AppArmor, all in an emulator. Every change is tested on GitHub as well, on Ubuntu 22.04 and 24.04 with their Azure kernels, x86_64 and arm64, and as a node of Kubernetes. What that does not cover: real hardware and load, a cluster of several nodes, a live Azure Monitor Agent, and the cloud services that the shipper was only tested against stand-ins for. Read [Known gaps](#known-gaps) first.
 
 ## Contents
 
@@ -164,11 +164,11 @@ x86_64 and aarch64. The loader looks at what the running kernel offers, not at i
 | Kernel | What runs |
 |---|---|
 | With BTF (`/sys/kernel/btf/vmlinux`) and the BPF ring buffer: Linux 5.8 or later as a rule, and RHEL 8.4 or later, whose 4.18 has both | Every event type |
-| The same, before 6.0 (but not RHEL 9), and arm64 before 6.4 | Every event type. Files opened, created, deleted and so on [through io_uring](#known-gaps) are not seen |
+| The same, before 6.0 (but not the current kernel of RHEL 9), and arm64 before 6.4 | Every event type. Files opened, created, deleted and so on [through io_uring](#known-gaps) are not seen |
 | The same, before 5.18 | Every event type. Processes already running at start get their command lines from `/proc` (`Snapshot` = `lite`) |
 | Without them, down to 3.10 (with `--fallback`, which `install.sh` sets up by itself) | Process starts and ends, changed credentials and logons, and from Linux 3.16 on failed logons and accounts, from the kernel's proc connector and audit messages. Short-lived processes can be gone before their command line is read. No file, network or kernel events |
 
-These kernels ran the sensor and the acceptance test in the [kernel lab](exec-corpus/results/v12/kernel-lab.md):
+These kernels ran the sensor and the acceptance test in the [kernel lab](exec-corpus/results/v13/kernel-lab.md):
 
 | | Every event type | Fallback |
 |---|---|---|
@@ -1168,7 +1168,7 @@ auditd is the Linux Audit subsystem's user-space daemon. It is mature, ships eve
 | **When it cannot keep up** | When the backlog (default 64) fills, the auditing process **waits**, up to `backlog_wait_time` (default 60 s), and then the failure flag decides: silent, printk or panic. Losses show in the `lost` counter of `auditctl -s` [5] | Never slows the workload. A full ring drops the record and counts it, and every loss arrives in Sentinel as a `SensorDropped` event with a count and a reason, while `ReportId` gaps catch anything lost after the sensor |
 | **Sharing the host** | The kernel accepts one registered audit daemon and refuses to replace a live one. go-audit and osquery's audit mode compete with auditd for that socket. Since Linux 3.16 there is a best-effort, read-only multicast group, which needs `CAP_AUDIT_READ` and works only in the initial network namespace [6] | Reads with BPF where the messages enter, and joins that multicast group besides, so it displaces neither auditd nor an audit plugin |
 | **Containers** | Audit control is refused outside the initial user namespace. The "audit container identifier" patch series (last posted as v10 in December 2020) was never merged, so records carry no container ID [7] | `ContainerId` and `UnitName` from the cgroup path. The heartbeat reports `PidNamespace`, and `--procfs` supports running without the host's PID namespace |
-| **io_uring** | Syscall rules (`-S openat` and the like) do not see io_uring operations. Linux 5.16 added `AUDIT_URINGOP` records and a `uring` filter, but many operations opt out (READ, WRITE, SEND, RECV among them), so coverage is partial [8] | File operations through io_uring are reported like the system calls, marked `ViaIoUring`, from Linux 6.0 on (on RHEL 9 as well, whose 5.14 has a newer io_uring); extended attributes set that way and reads and writes are not. That a process set up a ring is reported on every kernel (`IoUringCreated`). TCP connections and UDP datagrams sent through io_uring are seen, because they are taken below the system call |
+| **io_uring** | Syscall rules (`-S openat` and the like) do not see io_uring operations. Linux 5.16 added `AUDIT_URINGOP` records and a `uring` filter, but many operations opt out (READ, WRITE, SEND, RECV among them), so coverage is partial [8] | File operations through io_uring are reported like the system calls, marked `ViaIoUring`, from Linux 6.0 on (and on the current kernel of RHEL 9, whose 5.14 has a newer io_uring); extended attributes set that way and reads and writes are not. That a process set up a ring is reported on every kernel (`IoUringCreated`). TCP connections and UDP datagrams sent through io_uring are seen, because they are taken below the system call |
 | **Health in the SIEM** | `auditctl -s` on the host reports the backlog and the `lost` counter [5]. Liveness and end-to-end checks in the SIEM have to be built around it | A heartbeat every 60 s with every counter, a self-check that proves the pipeline end to end, and silence, integrity and gap queries in Sentinel |
 | **Kernel support** | Any kernel with audit | Everything on Linux 5.8+ and RHEL 8.4+ with BTF, x86_64 and arm64; processes and logons down to 3.10 |
 | **Choosing what is logged** | Rules on system calls, paths and fields, given to the kernel with `auditctl` or a rules file [5]. Nothing is recorded until somebody has written them | Everything first; then a profile, event types and filters on any column, in one file. Event types that are off are not loaded |
@@ -1255,13 +1255,13 @@ With Yelloweye every event type can be switched, every column filtered and the f
 
 ## Testing and evidence
 
-Every measurement in this README comes from a test in this repository, and the raw output is committed under [`exec-corpus/results/`](exec-corpus/results/) (v2 to v12). Results of this version:
+Every measurement in this README comes from a test in this repository, and the raw output is committed under [`exec-corpus/results/`](exec-corpus/results/) (v2 to v13). v13 changed the programs about files, the loader and the daemon, and [its page](exec-corpus/results/v13/README.md) says which of these were run again for it; the others are from v12:
 
 | Test | Command | Result |
 |---|---|---|
 | Kit self-test (offline) | `python3 sentinel/tools/selftest_kit.py` | 33 passed, 0 failed |
 | Exec corpus (30 exec methods) | `exec-corpus/harness.sh` with `SENSOR_GLOB` | 30 of 30, against strace and an eBPF observer at the same time |
-| Distribution kernels (3.10 to 7.3, x86_64 and arm64) | `exec-corpus/kernel-lab/run.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback ([table](exec-corpus/results/v12/kernel-lab.md)) |
+| Distribution kernels (3.10 to 7.3, x86_64 and arm64) | `exec-corpus/kernel-lab/run.py` | 35 of 35 without a failure: 29 run every program, 6 the fallback ([table](exec-corpus/results/v13/kernel-lab.md)) |
 | Whole distributions: the one line, the service, logons, accounts, a restart, updating, uninstalling | `exec-corpus/distro-lab/run.py` | 23 of 23 images (21 releases, two of them also on arm64), 946 checks, 0 wrong ([table](exec-corpus/results/v12/distributions.md)) |
 | Every combination of settings | `exec-corpus/config-matrix/matrix.py` | 11,628 configurations checked, 125 mistakes tried, 67 live runs that cover every pair of 29 settings, here and on Ubuntu 24.04: 0 wrong |
 | Every destination of the shipper: an outage, a kill, refused credentials | `exec-corpus/shipping/lab.py` | 60 of 60: 15 destinations in 20 set-ups, in both formats, with two versions of Vector; every event arrived ([table](exec-corpus/results/v12/shipping.md)) |
@@ -1285,9 +1285,9 @@ Every measurement in this README comes from a test in this repository, and the r
 | Daemon unit tests | `cd sensor/daemon && go test .` | Pass, also with `-race` |
 | Planted bugs (mutation testing) | `python3 -I sensor/tools/mutation_check.py`, `exec-corpus/dev/diagnostics_mutations.py` | 283 of 283 caught (daemon), 63 of 63 (loader and diagnostics) |
 | Fuzzing | `go test -fuzz` over 13 targets | No failure in 6.5 million executions |
-| Loader decisions for other kernels | `./bin/ye-kern --self-test` | 10,758 of 10,758 |
+| Loader decisions for other kernels | `./bin/ye-kern --self-test` | 10,796 of 10,796 |
 
-Most of these ran on one machine whose kernel refuses the two UDP programs; UDP and DNS events were tested on the lab's kernels. What was not run again for v12 is listed in [`exec-corpus/results/v12/README.md`](exec-corpus/results/v12/README.md).
+Most of these ran on one machine whose kernel refuses the two UDP programs; UDP and DNS events were tested on the lab's kernels. Every pull request runs a good part of them on GitHub ([`tests.yml`](.github/workflows/tests.yml)): all that need no root, and on real virtual machines the installer, telemetry, loss accounting, syslog outages and hardening, the shipper with all its destinations, and Kubernetes. The labs that boot other kernels and whole distributions are run by hand.
 
 The tests that load BPF programs run as root and flood the host with events. **Run them on lab VMs only.** Several refuse to start next to a running sensor (`sudo systemctl stop yelloweyed` first).
 
@@ -1299,7 +1299,7 @@ The file, kernel and accept paths hook the system call, not the kernel object, b
 
 **What a process can do without the sensor seeing it**
 
-- **File work through io_uring before Linux 6.0.** It never passes the system call hooks. From 6.0 on the sensor sits on the kernel's own functions for it: files opened, created, changed, cut, deleted, renamed and linked that way, and directories, are reported with the marker `ViaIoUring`, in whatever way the kernel carries them out and also when it was told to keep quiet about the result. RHEL 9 has that too. Not covered: 5.8 to 5.19 (Ubuntu 22.04 with 5.15, Debian 11, Amazon Linux 2), arm64 before 6.4, and extended attributes set through a ring. There `IoUringCreated` says which processes have a ring, and the heartbeat has `ye_uring` under `Kern.skipped`. Few server programs use one, so a rule on it is practical.
+- **File work through io_uring before Linux 6.0.** It never passes the system call hooks. From 6.0 on the sensor sits on the kernel's own functions for it: files opened, created, changed, cut, deleted, renamed and linked that way, and directories, are reported with the marker `ViaIoUring`, in whatever way the kernel carries them out and also when it was told to keep quiet about the result. The current kernel of RHEL 9 has that too (the one of 9.0 has no io_uring at all). Not covered: 5.8 to 5.19 (Ubuntu 22.04 with 5.15, Debian 11, Amazon Linux 2), arm64 before 6.4, and extended attributes set through a ring. There `IoUringCreated` says which processes have a ring, and the heartbeat has `ye_uring` under `Kern.skipped`. Few server programs use one, so a rule on it is practical.
 - **The address of an ssh logon where sshd looks names up.** With `UseDNS yes` in `sshd_config` (Amazon Linux 2 ships it so), sshd hands on the name of the client, and the audit record then has the address this name resolves to. Whoever runs the DNS of that name can add addresses to it. `RemoteDeviceName` is set on such events; `InboundConnectionAccepted` from sshd has the address of the connection itself. `UseDNS no` puts it into the logon as well.
 - **DNS other than UDP port 53.** DNS over TCP, TLS and HTTPS shows up as a connection, without the name.
 - **Calls through io_uring that are not file work either.** `accept`, `listen` and `bind` have operations there as well, and `InboundConnectionAccepted` and `ListeningConnectionCreated` do not see them; nor does `UnixSocketConnected` see a connection to a unix socket, or `RawSocketCreated` a socket, made that way. TCP and UDP going out are seen.
@@ -1366,6 +1366,12 @@ On an arm64 host the same command builds for arm64, into `bin/aarch64/`. `./buil
 ---
 
 ## Upgrading
+
+**From kit v12.** Run the one-line installer, or `sudo ./install.sh --enable`. The configuration, the table and the queries stay as they are; no event type and no column was added or renamed. Three things are different afterwards:
+
+- From Linux 6.0 on, files opened, created, changed, deleted, renamed and linked [through io_uring](#known-gaps) are reported, with `ViaIoUring` in `AdditionalFields`. Few programs work that way, so expect few more events.
+- `SensorDropped` can have the reason `io_uring`. [`sensor-loss.kql`](sentinel/queries/sensor-loss.kql) knows it now; a copy of your own that lists the reasons needs the word.
+- On a kernel without these functions the heartbeat has `ye_uring` under `Kern.skipped`. That is no fault of the host and sets no health flag.
 
 **From kit v11.** Run the one-line installer, or `sudo ./install.sh --enable`. A configuration of your own stays as it is; the table has no new column, and no event type was renamed. What is different afterwards:
 
