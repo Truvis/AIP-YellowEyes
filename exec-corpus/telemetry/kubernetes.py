@@ -218,15 +218,25 @@ def run(o, d, addr, env, kubectl):
     row(b.get("PidNamespace") == "host" and b.get("ProcLookups") == "on" and b.get("Snapshot") in ("full", "lite") and not b.get("ModulesMissing"), "the heartbeat", {k: b.get(k) for k in ("PidNamespace", "ProcLookups", "Snapshot", "ProgramsMissing", "ModulesMissing", "KernelDropped")})
 
     # ---- a shipper that is replaced, while a sensor hangs
+    def starts():
+        """The sensors that have written their first heartbeat on this node, by the id of their start."""
+        return {e.get("SensorBootId") for f in os.listdir("/var/log/yelloweye") for l in open(f"/var/log/yelloweye/{f}", errors="replace")
+                if '"SensorHeartbeat"' in l and l.endswith("}\n") and more(e := json.loads(l)).get("Reason") == "start"}
+    before = starts()
     kern = procs["ye-kern"][0]; os.kill(kern, signal.SIGSTOP); hung = time.time()
     old = pods("ship")[0]["metadata"]["name"]
     kubectl("-n", "yelloweye", "delete", "pod", old)
     r = kubectl("-n", "yelloweye", "rollout", "status", "daemonset/yelloweye-ship", "--timeout", "60s")
     row(r.returncode == 0 and pods("ship")[-1]["metadata"]["name"] != old, "the shipper's pod was replaced")
     count = lambda: next((c["restartCount"] for p in pods("sensor") for c in p["status"].get("containerStatuses", [])), 0)
-    row(wait(lambda: count() >= 1 and pods("sensor")[0]["status"]["containerStatuses"][0]["ready"], 240, 2), "a sensor whose loader hangs is started again", f"after {time.time() - hung:.0f} s")
+    # Not by "ready": from 1.35 on a container that was started again can have that from the one before it, until
+    # its own startup probe has run (kubelet_pods.go takes "started" over by the name of the container).
+    ready = wait(lambda: count() >= 1 and pods("sensor")[0]["status"]["containerStatuses"][0]["ready"] and time.time() - hung, 240, 1)
+    works = wait(lambda: starts() - before and time.time() - hung, 60, 0.2)
+    row(ready and works, "a sensor whose loader hangs is started again", f"ready for Kubernetes after {ready or 0:.0f} s, its first heartbeat seen after {works or 0:.0f} s")
     subprocess.run(["/bin/true", "yelab-after"])
-    row(wait(lambda: events(lambda e: line(e) == "/bin/true yelab-after"), 60), "and what happens then arrives, through the new shipper")
+    row(wait(lambda: events(lambda e: line(e) == "/bin/true yelab-after"), 60), "and what happens then arrives, through the new shipper",
+        "" if events(lambda e: line(e) == "/bin/true yelab-after") else "on the node: " + str(sum("yelab-after" in l for f in os.listdir("/var/log/yelloweye") for l in open(f"/var/log/yelloweye/{f}", errors="replace"))) + " events; the shipper: " + kubectl("-n", "yelloweye", "logs", "daemonset/yelloweye-ship", "--tail=5").stdout[-400:])
     with lock:
         ids = collections.Counter((e.get("SensorBootId"), e.get("ReportId")) for e in got)
     by = collections.defaultdict(list)

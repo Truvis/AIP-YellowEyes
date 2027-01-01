@@ -58,7 +58,7 @@ kubectl -n yelloweye logs daemonset/yelloweye
 kubectl -n yelloweye logs daemonset/yelloweye-ship
 ```
 
-The line `started:` says what is on, and one with `DEGRADED` what this node's kernel cannot do. A pod is `Ready` only when both halves of the sensor work. After that the [heartbeat](../README.md#example-events) in your SIEM is what to watch: one a minute from every node, with `PidNamespace` = `host`. A node without heartbeats has no sensor, whatever the cluster says.
+The line `started:` says what is on, and one with `DEGRADED` what this node's kernel cannot do. A pod becomes `Ready` when both halves of the sensor work. (After a container was started again, Kubernetes 1.35 and later can show it as ready some seconds before that.) After that the [heartbeat](../README.md#example-events) in your SIEM is what to watch: one a minute from every node, with `PidNamespace` = `host`. A node without heartbeats has no sensor, whatever the cluster says.
 
 To find the pod for an event:
 
