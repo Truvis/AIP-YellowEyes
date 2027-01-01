@@ -1715,6 +1715,11 @@ static struct bpf_object *load_best(struct plan *pl, const struct feat *f, __u32
 
     capture(1);
     struct bpf_object *obj = load_set(pl->set, ring_bytes, NULL, &err);
+    if (!obj && (cfg.flags & YE_CFG_UR_GUARD) && (pl->set & P_URING)) {
+        /* 6.10 to about 6.14 refuse a call of a global function with preemption off. The lock does then. */
+        cfg.flags &= ~(__u32)YE_CFG_UR_GUARD;
+        obj = load_set(pl->set, ring_bytes, NULL, &err);
+    }
     if (obj) {
         capture(0);
         return obj;
@@ -1896,6 +1901,10 @@ static void pick_variants(const struct feat *f, const char *release, const char 
      * says so, though not whether PREEMPT_DYNAMIC was switched to another mode at boot. */
     if (!compat_sys && ((cfg.flags & YE_CFG_NOPREEMPT) || strstr(version, "PREEMPT")))
         cfg.flags |= YE_CFG_TWICE_UDP;
+    /* The programs about io_uring share a buffer, and the switch is there since 6.10. Whether the kernel takes
+     * it around the functions they call shows only at the load: load_best() goes on without it if not. */
+    if ((cfg.flags & YE_CFG_TWICE_UDP) && !needs_guard && f->no_preempt)
+        cfg.flags |= YE_CFG_UR_GUARD;
 }
 
 /* What the lookups of the programs came to against the type information of another kernel. total: how
@@ -2342,7 +2351,7 @@ static int self_test(void)
     cfg.flags = 0;
     udp_kprobe = 0;
     pick_variants(&cur, "6.8.0", "#1 SMP PREEMPT_DYNAMIC Fri");
-    EXPECT(cfg.flags == YE_CFG_TWICE_UDP && twice() == (UDP | P_URING) && obj_bit("ye_udp6_t") == P_UDP6 && !obj_bit("ye_exec_t"), "a preemptible kernel before 7.0: second copies of the programs at functions alone");
+    EXPECT(cfg.flags == (YE_CFG_TWICE_UDP | YE_CFG_UR_GUARD) && twice() == (UDP | P_URING) && obj_bit("ye_udp6_t") == P_UDP6 && !obj_bit("ye_exec_t"), "a preemptible kernel before 7.0: second copies of the programs at functions alone");
     udp_kprobe = 1;
     EXPECT(twice() == P_URING && !obj_bit("ye_udp4_t") && obj_bit("ye_udp4_k") == P_UDP4 && !obj_bit("ye_udp4"), "kprobes instead of function entries: no second copies of these, and the other variant");
     EXPECT(has_kprobe(P_UDP4 | P_EXEC) && !has_kprobe(P_AUDIT | P_EXEC) && has_kprobe(P_CREATE), "which programs are kprobes");
@@ -2351,7 +2360,7 @@ static int self_test(void)
     pick_variants(&cur, "6.12.4", "#1 SMP");
     EXPECT(!compat_sys && !obj_bit("ye_sys_exit_c") && obj_bit("ye_sys_exit") == P_SYS_EXIT && !(cfg.flags & YE_CFG_NOPREEMPT), "6.12: the current variant, preemption left alone");
     pick_variants(&cur, "7.0.0-rc1", "");
-    EXPECT(cfg.flags & YE_CFG_NOPREEMPT && needs_guard, "7.0: the programs switch preemption off");
+    EXPECT(cfg.flags & YE_CFG_NOPREEMPT && needs_guard && !(cfg.flags & YE_CFG_UR_GUARD), "7.0: the programs switch preemption off, all of them");
     EXPECT(twice() == (P_CORE | P_SYS_EXIT | P_SYS_ENTER | P_TCP | UDP | P_URING) && obj_bit("ye_tcp_state_t") == P_TCP && !obj_bit("ye_create_n_t"), "7.0: second copies of all programs that run often");
     EXPECT(attach_round("ye_udp4_t", P_UDP4) < attach_round("ye_udp4", P_UDP4) && attach_round("ye_exec_t", P_CORE) == attach_round("ye_exec", P_CORE) &&
                attach_round("ye_sys_exit", P_SYS_EXIT) > attach_round("ye_udp6", P_UDP6), "the second copies of the UDP programs are attached first");

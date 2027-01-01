@@ -216,6 +216,7 @@ const (
 	YE_CFG_WATCH        = 0x4    // look the name of every opened file up in ye_watch
 	YE_CFG_MADE         = 0x8    // the kernel does not mark a file it just created (before 4.19): ye_create does
 	YE_CFG_CLONE_NS     = 0x20   // compare the namespaces of a new process with its parent's
+	YE_CFG_UR_GUARD     = 0x40   // the programs about io_uring switch preemption off while they use their buffer, although the others need not: see ye_ur_take
 	YE_CFG_TWICE_UDP    = 0x10   // the UDP programs can be preempted here and have a second copy: see ye_done_by_first
 	YE_WATCH_NAME       = 32     // bytes of a key
 	YE_W_READ_BASE      = 0x1    // a file of this name opened for reading

@@ -3257,12 +3257,12 @@ static __always_inline int ye_ur_forget(void)
 }
 
 /* The third buffer of this CPU. Another task can get the CPU while a record is being built and come here
- * too. Where preemption can be switched off it cannot. Elsewhere there is a lock: making an entry that
+ * too. Where preemption can be switched off it cannot (ye-kern tries that out). Elsewhere there is a lock: making an entry that
  * must not exist yet is one step for everybody on this CPU. */
 static __always_inline int ye_ur_take(void)
 {
-    if (ye_c.flags & YE_CFG_NOPREEMPT) {
-        ye_enter();
+    if (ye_c.flags & (YE_CFG_NOPREEMPT | YE_CFG_UR_GUARD)) {
+        bpf_preempt_disable();
         return 1;
     }
     __u32 cpu = bpf_get_smp_processor_id(), one = YE_UR_BUSY;
@@ -3274,8 +3274,8 @@ static __always_inline int ye_ur_take(void)
 }
 static __always_inline void ye_ur_give(void)
 {
-    if (ye_c.flags & YE_CFG_NOPREEMPT) {
-        ye_leave();
+    if (ye_c.flags & (YE_CFG_NOPREEMPT | YE_CFG_UR_GUARD)) {
+        bpf_preempt_enable();
         return;
     }
     __u32 cpu = bpf_get_smp_processor_id();

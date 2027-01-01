@@ -17,6 +17,11 @@
 # No -e on purpose: a round in which something goes wrong is recorded and scored. It is not a
 # reason to stop. umask 077: the work files hold the command lines of the whole host.
 set -uo pipefail
+# Under nohup every program starts with SIGHUP ignored, and until the sensor asks for it that signal means
+# nothing to it: a round that ends with it would hang. A shell cannot take that back, so another program does.
+if (( 16#$(awk '/^SigIgn/ {print $2}' /proc/self/status) & 1 )); then
+  exec python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+fi
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../lib/xcbase.sh
